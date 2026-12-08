@@ -314,7 +314,9 @@ come from the hold loop (§4.6).
   from one send to the next; a 15-byte variant `170008237b41505000000000000002` also exists.
 - What `0x03/0xDA` means is unknown, but registration is not reliable without it.
 - The `0x00/0x99` subscriptions only feed a status indicator; we do not send them.
-- **Verified on the A5P:** `0x00/0x81` and `0x03/0xDA` get no answer, `0x00/0x88` answers `18000000`. The
+- **Verified on the A5P:** `0x03/0xDA` gets no answer and `0x00/0x88` answers `18000000`. `0x00/0x81`
+  usually gets no answer; once, in a session opened right after the previous one, it answered with 64
+  bytes starting with ASCII `ac204` (`6163323034 00…00 0208 000000000000 0208 00…`), meaning unknown. The
   `0x00/0x88` reply came in every healthy session. Without it the session is deaf (§4.8): the datalink is
   reopened, once, with a new sessionId and base.
 
@@ -600,7 +602,9 @@ modes and parameters are refused under every flag combination.
 | scan, GATT | advertises `OsmoAction`, id `0x15`; `fff3/fff4/fff5`; writes up to 512 bytes |
 | pairing | `00 02` → confirmation → `0x07/0x46`; then `00 01`; wake answers `e0` |
 | Wi-Fi | joins on the first or second attempt, address `192.168.2.132`; restored by power-cycling Wi-Fi |
-| datalink | handshake on 9004 at the first attempt; only `0x00/0x88` is answered; playback confirmed at the first attempt |
+| datalink | handshake on 9004 at the first attempt; `0x00/0x88` always answered, `0x00/0x81` once (below); playback confirmed at the first attempt |
+| hold loop | one continuous loop (presence every ~1.5 s, playback every ~16.5 s) held a session through a ~8-minute, 26 GiB download of 30 files |
+| channel drift | in a session opened shortly after the previous one, @8 had already moved from the base (`e698` → `f238`); with seq following the first channel the session was healthy (§4.4 step 5) |
 | list | 37–49 internal files in ~2 s, one page; SD without a card: `d8` + EMPTY |
 | series | a 9-frame burst expanded with one query |
 | >4 GiB | the `14 <u64>` field matched `Content-Length` |

@@ -38,6 +38,9 @@ type Options struct {
 	Log      *debuglog.Logger
 	Say      func(format string, a ...any)
 	SyncTime bool // send 0x00/0x6A after registration (--sync-time)
+	// Port, if set, is the only UDP port tried, without the TCP poke (fake cameras).
+	// Zero: the camera's own ports (docs/PROTOCOL.md §4.1).
+	Port int
 
 	plans []portPlan // tests only; portPlans if nil
 }
@@ -74,6 +77,9 @@ func Open(ctx context.Context, opt Options) (*Session, error) {
 		opt.IP = CameraIP
 	}
 	plans := opt.plans
+	if opt.Port != 0 {
+		plans = []portPlan{{opt.Port, false}}
+	}
 	if plans == nil {
 		plans = portPlans
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"sync"
 	"time"
 
 	"osmo-sync/internal/debuglog"
@@ -22,9 +23,15 @@ type Datagram struct {
 }
 
 // Transport is the UDP socket plus the datalink's sequencing state.
-// It is NOT safe for concurrent use: all sends must come from one goroutine, or
-// the counters interleave and the camera drops the out-of-order writes.
+//
+// Every write goes through send, under mu: choosing the seq, writing the packet and
+// advancing the counters happen as one step, so seq, ackSeq, the command counter and
+// the DUML seq stay monotonic on the wire whatever goroutines send. (In practice one
+// goroutine sends: the session's hold loop. The camera silently drops out-of-order
+// writes, docs/PROTOCOL.md §4.3, so the lock makes that a guarantee, not a convention.)
+// Recv is meant for one goroutine at a time.
 type Transport struct {
+	mu     sync.Mutex // guards the counters and the learned cursors below
 	conn   *net.UDPConn
 	port   int
 	log    *debuglog.Logger
@@ -87,8 +94,13 @@ func (t *Transport) Close() error { return t.conn.Close() }
 func (t *Transport) Port() int { return t.port }
 
 // Channel is the camera's sequence channel learned so far.
-func (t *Transport) Channel() uint16 { return t.camChannel }
+func (t *Transport) Channel() uint16 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.camChannel
+}
 
+// write sends one packet; the caller holds mu.
 func (t *Transport) write(pktType uint8, seq uint16, payload []byte) error {
 	pkt := append(UDPHeader(pktType, len(payload), t.Session, seq), payload...)
 	h, _ := ParseHeader(pkt)
@@ -99,6 +111,8 @@ func (t *Transport) write(pktType uint8, seq uint16, payload []byte) error {
 
 // sendRaw sends a type-0x00 packet and advances seq.
 func (t *Transport) sendRaw(pktType uint8, payload []byte) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	if err := t.write(pktType, t.seq, payload); err != nil {
 		return err
 	}
@@ -107,14 +121,17 @@ func (t *Transport) sendRaw(pktType uint8, payload []byte) error {
 }
 
 // Ack sends the window acknowledgement with seq 0; seq does not advance.
-
 func (t *Transport) Ack() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	return t.write(TypeAck, 0, AckPayload(t.peerVideo, t.peerDownload, t.Base))
 }
 
 // SendDUML stamps f with our DUML seq and sends it as a type-0x05 command, after the
 // safety check.
 func (t *Transport) SendDUML(f duml.Frame) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	f.Sender = duml.AddrApp
 	f.Seq = t.dumlSeq
 	raw, err := f.Encode()
@@ -159,6 +176,7 @@ func (t *Transport) Recv(d time.Duration) []Datagram {
 		raw := append([]byte(nil), t.buf[:n]...)
 		h, _ := ParseHeader(raw)
 		t.log.Bytes("UDP<", fmt.Sprintf("udp/%d %s", t.port, h), raw)
+		t.mu.Lock()
 		if n >= 10 {
 			if ch := binary.LittleEndian.Uint16(raw[8:10]); ch != 0 {
 				t.camChannel = ch
@@ -171,6 +189,7 @@ func (t *Transport) Recv(d time.Duration) []Datagram {
 			t.peerVideo = binary.LittleEndian.Uint16(raw[10:12])
 			t.peerDownload = binary.LittleEndian.Uint16(raw[18:20])
 		}
+		t.mu.Unlock()
 		dg := Datagram{At: time.Now(), Raw: raw, Header: h}
 		if n > HeaderLen {
 			dg.Frames = duml.Scan(raw[HeaderLen:])
@@ -204,10 +223,17 @@ func (t *Transport) Handshake(attempts int) (bool, error) {
 // We sync to the first channel the camera sends, not the last one seen: in one A5P session the camera began streaming during the drain, the last @8 had
 // run 0x0c30 past our base, and the camera dropped every command we sent (docs §4.8).
 // The two agree whenever the camera has not started streaming yet.
-func (t *Transport) SyncSeqToChannel() { t.seq = t.SyncChannel() + 8 }
+func (t *Transport) SyncSeqToChannel() {
+	ch := t.SyncChannel()
+	t.mu.Lock()
+	t.seq = ch + 8
+	t.mu.Unlock()
+}
 
 // SyncChannel is the channel our send seq follows: the first one seen, else the last.
 func (t *Transport) SyncChannel() uint16 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	if t.haveFirst {
 		return t.firstChannel
 	}

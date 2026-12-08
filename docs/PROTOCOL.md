@@ -274,8 +274,9 @@ routing hdr:
 - The DUML seq (frame bytes 6–7) starts at `0xA000` and grows by 1 per frame.
 
 The camera **silently drops** packets outside its receive window: reads and pushes keep flowing, the
-session looks alive, but commands get no answer. That is why every send goes out from one goroutine;
-otherwise the counters interleave.
+session looks alive, but commands get no answer. So the counters must never interleave: osmo-sync
+picks the seq, writes the packet and advances the counters under one lock, and in practice all sends
+come from the hold loop (§4.6).
 
 ### 4.4 Bringing a session up
 

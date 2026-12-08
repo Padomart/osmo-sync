@@ -201,7 +201,9 @@ func TestSessionAgainstFakeCamera(t *testing.T) {
 // A camera that ignores our commands: Register says so, so the caller can reopen.
 func TestRegisterReportsSilence(t *testing.T) {
 	cam := startFake(t)
+	cam.mu.Lock()
 	cam.deaf = true
+	cam.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	s, err := Open(ctx, Options{IP: "127.0.0.1", plans: []portPlan{{cam.port(), false}}})

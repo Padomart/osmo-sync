@@ -128,6 +128,23 @@ func (t *Transport) Requests() []string {
 	return append([]string(nil), t.requests...)
 }
 
+// SetFiles replaces the files on the camera, as if some were shot or deleted.
+func (t *Transport) SetFiles(files []osmo.File) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.cam.Files = append([]osmo.File(nil), files...)
+}
+
+func (t *Transport) files() []osmo.File {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return append([]osmo.File(nil), t.cam.Files...)
+}
+
+// Server is the base URL and client of the fake camera's HTTP file server, for tests
+// that pair it with another datalink.
+func (t *Transport) Server() (string, *http.Client) { return t.srv.URL, t.srv.Client() }
+
 // Content returns the bytes the fake camera serves for a file of the given size.
 func Content(name string, size int64) []byte {
 	b, _ := io.ReadAll(io.NewSectionReader(content{name: name, size: size}, 0, size))
@@ -262,8 +279,9 @@ func (s *session) List(ctx context.Context, req osmo.ListRequest) ([]osmo.File, 
 	if req.Dump != nil && s.t.cam.Dump != nil {
 		req.Dump.Write(s.t.cam.Dump)
 	}
+	files := s.t.files()
 	series := map[string]bool{}
-	for _, f := range s.t.cam.Files {
+	for _, f := range files {
 		if f.Series != "" {
 			series[f.Series] = true
 		}
@@ -271,10 +289,10 @@ func (s *session) List(ctx context.Context, req osmo.ListRequest) ([]osmo.File, 
 	if len(series) > 0 && req.Expanding != nil {
 		req.Expanding(len(series))
 	}
-	return append([]osmo.File(nil), s.t.cam.Files...), nil
+	return files, nil
 }
 
-func (s *session) HTTP() (string, *http.Client) { return s.t.srv.URL, s.t.srv.Client() }
+func (s *session) HTTP() (string, *http.Client) { return s.t.Server() }
 
 func (s *session) Status() osmo.Status {
 	b := s.t.cam.Battery
@@ -293,7 +311,7 @@ func (s *session) Close() error {
 
 // sizeOf finds the size of path among the camera's files and their proxies.
 func (t *Transport) sizeOf(path string) (int64, bool) {
-	for _, f := range t.cam.Files {
+	for _, f := range t.files() {
 		size := f.Size
 		if size == 0 {
 			size = f.SizeHint

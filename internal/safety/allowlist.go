@@ -11,6 +11,7 @@ package safety
 
 import (
 	"bytes"
+	"encoding/hex"
 	"errors"
 	"fmt"
 
@@ -173,8 +174,13 @@ var appDeviceInfo = func() []byte {
 //	release 4a 04 0e 10 <ctr u16> 00 00 00 00 01 00 00 00                              (14 B, MP:236, CameraSession.kt:272)
 //	proceed 4a 02 0f 10 <ctr u16> 00 00 00 00 00 00 00 00 00                           (15 B, CameraSession.kt:273)
 //
-// Burst/group expand (@16 = 0x10, @39 = 0x01, MP:277-286) is refused: it is a read,
-// but not needed in this version.
+// plus the group-expand query, which lists the frames of a burst / interval series or the
+// chapters of a looping recording (MP:272-298, CameraSession.kt:677-686):
+//
+//	group   4a 00 2a 10 01 00 00 00 00 00 <handle u32> <limit> 00 10 01 00 ff×8 00 01 00×11 01 00 00   (42 B)
+//
+// It differs from the list query only in @10–13 (group handle), @14 (frame limit), @16
+// (0x10, group mode) and @39 (0x01). Counter 1 only, as the reference sends it.
 func listPayload(_ Policy, b []byte) error {
 	if len(b) < 6 || b[0] != 0x4A {
 		return fmt.Errorf("0x00/0x26 payload %x does not start with 4a", b)
@@ -186,6 +192,12 @@ func listPayload(_ Policy, b []byte) error {
 	switch b[1] {
 	case 0x00:
 		tmpl := listQueryTemplate
+		if len(b) == len(groupQueryTemplate) && b[16] == 0x10 {
+			if ctr != 1 {
+				return fmt.Errorf("group query counter %d, want 1", ctr)
+			}
+			tmpl = groupQueryTemplate
+		}
 		if len(b) != len(tmpl) {
 			return fmt.Errorf("list query is %d bytes, want %d", len(b), len(tmpl))
 		}
@@ -209,7 +221,7 @@ func listPayload(_ Policy, b []byte) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("0x00/0x26 payload %x is not query/proceed/release", b)
+	return fmt.Errorf("0x00/0x26 payload %x is not query/group/proceed/release", b)
 }
 
 // listQueryTemplate: the MP:149 capture = CameraSession.kt:533. Bytes @4 (counter),
@@ -290,3 +302,10 @@ func flagName(fl uint8) string {
 	}
 	return fmt.Sprintf("flags=%02x", fl)
 }
+
+// groupQueryTemplate: CameraSession.kt:678, with the counter at @4 set to 1 as every
+// call site does (:656, :694). @10–14 vary.
+var groupQueryTemplate = func() []byte {
+	b, _ := hex.DecodeString("4a002a10010000000000804710400600100100ffffffffffffffff000100000000000000000000010000")
+	return b
+}()

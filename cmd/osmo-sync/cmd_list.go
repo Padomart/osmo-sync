@@ -48,17 +48,20 @@ func init() {
 
 // listFiles walks both stores inside the playback hold loop.
 func listFiles(ctx context.Context, s *datalink.Session, log *debuglog.Logger, dump string) ([]manifest.File, error) {
-	l := manifest.NewLister()
-	l.Log = func(format string, a ...any) {
+	say := func(format string, a ...any) {
 		log.Eventf("list: "+format, a...)
 		fmt.Printf("  "+format+"\n", a...)
 	}
+	l := manifest.NewLister()
+	l.Log = say
+	var dumpFile *os.File
 	if dump != "" {
 		f, err := os.OpenFile(dump, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 		if err != nil {
 			return nil, err
 		}
 		defer f.Close()
+		dumpFile = f
 		l.Dump = f
 		s.T.OnSend = l.Sent
 		defer func() { s.T.OnSend = nil }()
@@ -71,11 +74,27 @@ func listFiles(ctx context.Context, s *datalink.Session, log *debuglog.Logger, d
 	if l.Truncated {
 		fmt.Println("  WARNING: a page did not finish in time; the list may be incomplete")
 	}
+	files := l.Files()
+	// Bursts, interval series and looping recordings are listed by their first member
+	// only; expand each into all of its files (MP:272-298).
+	if leads := manifest.Leads(files); len(leads) > 0 {
+		e := manifest.NewExpander(leads)
+		e.Log = say
+		if dumpFile != nil {
+			e.Dump = dumpFile
+			s.T.OnSend = e.Sent
+		}
+		fmt.Printf("expanding %d series...\n", len(leads))
+		if err := s.Hold(ctx, e.Tick); err != nil {
+			return e.Apply(files), err
+		}
+		files = e.Apply(files)
+	}
 	st := s.Status
 	if st.StorageTotal > 0 {
 		fmt.Printf("  camera storage (active store): %s free of %s\n", pull.Human(int64(st.StorageFree)<<20), pull.Human(int64(st.StorageTotal)<<20))
 	}
-	return l.Files(), nil
+	return files, nil
 }
 
 func printFiles(files []manifest.File) {

@@ -399,11 +399,14 @@ func storeHasOlderPage(sliceSize int, cursorMoved bool, info SliceInfo) bool {
 }
 
 // Replay decodes a --dump-manifest file offline: every query we sent (0x00/0x26 from
-// the app, sub-type 0x00) opens a new answer for its counter; each answer is decoded on
-// its own and the records deduplicated by store and path, as during a live run.
+// the app, sub-type 0x00) opens a new answer for its counter; list answers are decoded on
+// their own and deduplicated by store and path, as during a live run, then each group
+// answer replaces its lead by the series members.
 func Replay(raw []byte) []File {
 	type answer struct {
 		store  int
+		group  bool
+		handle uint32
 		frames []duml.Frame
 	}
 	var answers []*answer
@@ -411,12 +414,14 @@ func Replay(raw []byte) []File {
 	for _, f := range Frames(raw) {
 		p := f.Payload
 		switch {
-		case f.CmdSet == 0x00 && f.CmdID == 0x26 && f.Sender == duml.AddrApp && len(p) >= 5 && p[0] == 0x4A && p[1] == 0x00:
-			st := StoreSD
+		case f.CmdSet == 0x00 && f.CmdID == 0x26 && f.Sender == duml.AddrApp && len(p) >= 15 && p[0] == 0x4A && p[1] == 0x00:
+			a := &answer{store: StoreSD}
 			if int(p[4]) == CtrInternal {
-				st = StoreInternal
+				a.store = StoreInternal
 			}
-			a := &answer{store: st}
+			if isGroupQuery(p) {
+				a.group, a.handle = true, binary.LittleEndian.Uint32(p[10:])
+			}
 			answers = append(answers, a)
 			open[int(p[4])] = a
 		case IsList(f):
@@ -431,6 +436,9 @@ func Replay(raw []byte) []File {
 	seen := map[string]bool{}
 	var out []File
 	for _, a := range answers {
+		if a.group {
+			continue
+		}
 		for _, f := range Decode(Bytes(a.frames, ctrOf(a.store)), a.store) {
 			if key := fmt.Sprintf("%d:%s", a.store, f.Path); !seen[key] {
 				seen[key] = true
@@ -438,5 +446,18 @@ func Replay(raw []byte) []File {
 			}
 		}
 	}
-	return out
+	members := map[string][]File{}
+	for _, a := range answers {
+		if !a.group {
+			continue
+		}
+		for _, lead := range Leads(out) {
+			if lead.CmdHandle == a.handle {
+				if m := GroupFrames(Decode(Bytes(a.frames, -1), lead.Store), lead); len(m) > 0 {
+					members[fmt.Sprintf("%d:%s", lead.Store, lead.Path)] = m
+				}
+			}
+		}
+	}
+	return applyMembers(out, members)
 }

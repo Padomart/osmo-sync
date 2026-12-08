@@ -17,6 +17,7 @@ type File struct {
 	Size      int64     // bytes, 0 = unknown
 	Duration  int       // seconds, videos
 	Handle    uint32    // camera handle; 0 = none. Only used as a page cursor, never to delete.
+	CmdHandle uint32    // base + seq*step fitted over the list ($CS:1999-2058); the group-expand handle
 	Candidate uint32    // handle at the fixed tag position, trusted only when the fit agrees
 	MediaType int       // 0x00 still, 0x03 video, 0x04 panorama, -1 unknown
 	Store     int       // 0 SD, 1 internal (from the query counter), -1 unknown
@@ -45,9 +46,30 @@ func (f File) ProxyPath() string {
 // IsVideo by extension.
 func (f File) IsVideo() bool { return videoExts[f.Ext] }
 
+// GroupKey is the series base of `<base>_NNN.<ext>` (burst, interval, loop chapters),
+// "" for a single file. $SRC/core/CameraFile.kt:159.
+func (f File) GroupKey() string {
+	if m := groupRe.FindStringSubmatch(f.Name()); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+// SubIndex is the NNN of a series member, 0 otherwise. $SRC/core/CameraFile.kt:157.
+func (f File) SubIndex() int {
+	m := subRe.FindStringSubmatch(f.Name())
+	if m == nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(m[1])
+	return n
+}
+
 var (
-	stampRe = regexp.MustCompile(`_(\d{14})_`) // $SRC/core/CameraFile.kt:135
-	seqRe   = regexp.MustCompile(`_(\d{4})_D`) // $SRC/core/CameraFile.kt:141-142
+	groupRe = regexp.MustCompile(`^(.+)_\d{3}\.\w+$`) // CameraFile.kt:159
+	subRe   = regexp.MustCompile(`_(\d{3})\.\w+$`)    // CameraFile.kt:157
+	stampRe = regexp.MustCompile(`_(\d{14})_`)        // $SRC/core/CameraFile.kt:135
+	seqRe   = regexp.MustCompile(`_(\d{4})_D`)        // $SRC/core/CameraFile.kt:141-142
 )
 
 // Taken is the capture time encoded in the name (`<prefix>_YYYYMMDDhhmmss_NNNN_…`), in
@@ -341,6 +363,7 @@ func fitGroup(all []File, idx []int) {
 			continue
 		}
 		fitted := base + s*step
+		all[idx[k]].CmdHandle = uint32(fitted)
 		switch {
 		case f.Handle == 0 && f.Candidate != 0 && int64(f.Candidate) == fitted:
 			all[idx[k]].Handle = f.Candidate

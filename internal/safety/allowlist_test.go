@@ -118,8 +118,8 @@ func TestRefused(t *testing.T) {
 		tr   Transport
 		f    duml.Frame
 	}{
-		// CameraSession.kt:678 — group expand: ctr 0x19, @16 = 0x10, @39 = 0x01.
-		{"burst expand", UDP, frame(0x00, 0x26, duml.AddrCamera, duml.FlagRequest, hexb(t, "4a002a10190000000000804710400600100100ffffffffffffffff000100000000000000000000010000"))},
+		// CameraSession.kt:678 — the raw group template, counter still 0x19 (every call site sets 1).
+		{"group expand with ctr 0x19", UDP, frame(0x00, 0x26, duml.AddrCamera, duml.FlagRequest, hexb(t, "4a002a10190000000000804710400600100100ffffffffffffffff000100000000000000000000010000"))},
 		{"query with @16=0x10", UDP, frame(0x00, 0x26, duml.AddrCamera, duml.FlagRequest, hexb(t, "4a002a10010000000000010000002d00100100ffffffffffffffff000100000000000000000000000000"))},
 		{"query ctr 3", UDP, frame(0x00, 0x26, duml.AddrCamera, duml.FlagRequest, hexb(t, "4a002a10030000000000010000002d000d0100ffffffffffffffff000100000000000000000000000000"))},
 		{"list subtype 01", UDP, frame(0x00, 0x26, duml.AddrCamera, duml.FlagRequest, hexb(t, "4a010e1001000000000001000000"))},
@@ -143,5 +143,35 @@ func TestRefused(t *testing.T) {
 	}
 	if err := (Policy{}).CheckRaw(BLE, []byte{0x55, 0x00}); !errors.Is(err, ErrBlocked) {
 		t.Errorf("garbage bytes: err = %v", err)
+	}
+}
+
+// The group-expand query (MP:272-298, CameraSession.kt:677-686) is allowed with any
+// handle and limit, counter 1 only, and nothing else may change.
+func TestGroupExpandQuery(t *testing.T) {
+	mk := func(edit func(b []byte)) duml.Frame {
+		b := append([]byte(nil), groupQueryTemplate...)
+		b[10], b[11], b[12], b[13], b[14] = 0x70, 0x08, 0x04, 0x40, 120 // handle 0x40040870, limit 120
+		if edit != nil {
+			edit(b)
+		}
+		return duml.Frame{Sender: duml.AddrApp, Receiver: duml.AddrCamera, Flags: duml.FlagRequest, CmdSet: 0x00, CmdID: 0x26, Payload: b}
+	}
+	if err := (Policy{}).Check(UDP, mk(nil)); err != nil {
+		t.Fatalf("group query refused: %v", err)
+	}
+	for name, edit := range map[string]func([]byte){
+		"counter 2":    func(b []byte) { b[4] = 2 },
+		"byte 15":      func(b []byte) { b[15] = 1 },
+		"byte 39 off":  func(b []byte) { b[39] = 0 },
+		"byte 40":      func(b []byte) { b[40] = 1 },
+		"subtype 0x05": func(b []byte) { b[1] = 0x05 },
+	} {
+		if err := (Policy{}).Check(UDP, mk(edit)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if err := (Policy{}).Check(BLE, mk(nil)); err == nil {
+		t.Error("group query allowed over BLE")
 	}
 }

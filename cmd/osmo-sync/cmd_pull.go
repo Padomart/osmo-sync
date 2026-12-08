@@ -68,8 +68,8 @@ func init() {
 }
 
 // fetchHolding downloads over HTTP on its own goroutine while this one keeps the
-// datalink in its hold loop, as the reference keeps its keep-alive running during
-// downloads ($SRC/ui/MainActivity.kt:1466-1471). All UDP sends stay on one goroutine.
+// datalink in its hold loop: without the presence beat the camera drops out of
+// playback within seconds. All UDP sends stay on one goroutine.
 func fetchHolding(ctx context.Context, s *datalink.Session, log *debuglog.Logger, items []pull.Item, dryRun bool) (pull.Summary, error) {
 	st, _ := os.Stdout.Stat()
 	r := &pull.Runner{

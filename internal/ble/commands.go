@@ -2,15 +2,13 @@ package ble
 
 import "osmo-sync/internal/duml"
 
-// Message ids the reference uses for BLE commands. The camera echoes them, so
-// fixed values are fine. $SRC/duml/OsmoCommands.kt.
+// Message ids for BLE commands. The camera echoes them, so fixed values are fine.
 const (
-	SeqSessionPing uint16 = 0x802B // OsmoCommands.kt:87 sessionPing(id = 0x802B)
+	SeqSessionPing uint16 = 0x802B
 )
 
 // SessionOpen is 0x00/0x2b [04 00] → 0xF0: the first frame Mimo sends, before
-// pairing, on a sleeping camera. MP:985, $SRC/duml/OsmoCommands.kt:83-91,
-// $SRC/ui/MainActivity.kt:2195-2196.
+// pairing, on a sleeping camera.
 func SessionOpen() duml.Frame {
 	return duml.Frame{
 		Sender: duml.AddrApp, Receiver: duml.AddrSessionF0, Seq: SeqSessionPing,

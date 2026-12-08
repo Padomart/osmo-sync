@@ -6,7 +6,6 @@ import (
 	"testing"
 )
 
-// $TEST/java/dev/konraditurbe/osmosis/net/DumlTransportTest.kt:30-50.
 func TestUDPHeader(t *testing.T) {
 	h := UDPHeader(0x05, 40, 0x2965, 0x87C0)
 	want := []byte{0x30, 0x80, 0x65, 0x29, 0xC0, 0x87, 0x05}
@@ -26,7 +25,7 @@ func TestUDPHeader(t *testing.T) {
 	}
 }
 
-// DumlTransportTest.kt:55-80: ack trails our own seq by 8, wraps, byte 10 = 0 for cameras.
+// The ack trails our own seq by 8 and wraps; byte 10 is 0 for cameras.
 func TestRoutingHeader(t *testing.T) {
 	r := RoutingHeader(0x1570, 3)
 	if hex.EncodeToString(r) != "68157015000000000301"+"0000" {
@@ -39,7 +38,7 @@ func TestRoutingHeader(t *testing.T) {
 
 func TestHandshakePayload(t *testing.T) {
 	p := HandshakePayload(0x1238)
-	// DumlSession.kt:80-82 with the base in bytes 0-1.
+	// The captured handshake with our base in bytes 0-1.
 	if hex.EncodeToString(p) != "381264006400c005140000640000019001c005140000640014006400c00514000064000101040102" || len(p) != 40 {
 		t.Fatalf("handshake %x", p)
 	}

@@ -5,8 +5,8 @@
 // written to the BLE characteristic, TCP poke socket or UDP datalink. Anything not
 // explicitly listed here is refused.
 //
-// The allowlist mirrors docs/protocol-notes.md §6; each rule cites the reference
-// (Osmosis, MIT, Konrad Iturbe — see THIRD_PARTY_LICENSES).
+// The allowlist mirrors docs/protocol-notes.md §8; each rule
+// names the captured frame (internal/duml/testdata/frames.txt) it is pinned to.
 package safety
 
 import (
@@ -53,21 +53,20 @@ type cmd struct{ set, id uint8 }
 func (c cmd) String() string { return fmt.Sprintf("%02x/%02x", c.set, c.id) }
 
 // denied are commands that change camera state. They are refused in any direction,
-// including as 0xC0 responses. References: docs/protocol-notes.md §6, MEDIA_PROTOCOL.md.
+// including as 0xC0 responses. See docs/protocol-notes.md §8.
 var denied = map[cmd]string{
-	{0x00, 0x28}: "delete files (MP:565-591)",
-	{0x02, 0xBF}: "set favourite (MP:592-603)",
-	{0x02, 0x01}: "shoot photo (MP:765-771)",
-	{0x02, 0x02}: "start/stop recording, work mode (MP:772-794)",
-	{0x02, 0xE1}: "shooting mode (MP:795-810)",
-	{0x02, 0x8E}: "camera parameters GET/SET; polling it also knocks the camera out of playback (MP:825-847, CameraSession.kt:80-84)",
-	{0x00, 0x6A}: "set camera clock (MP:857-873); allowed only with --sync-time",
-	{0x01, 0x01}: "Pocket 3 playback control (MP:811-824)",
-	{0x08, 0x78}: "RTMP livestream (OsmoCommands.kt:110-118)",
-	// ConnectToWiFi: not in Mimo's flow, and on a sleeping camera it correlated with the link
-	// dropping; the reference only sends it when it has no password at all
-	// ($SRC/ui/MainActivity.kt:1284-1291, OsmoCommands.kt:60-61). Not needed for a read-only client.
-	{0x07, 0x47}: "ConnectToWiFi (MP:1016-1020); unused by osmo-sync",
+	{0x00, 0x28}: "delete files",
+	{0x02, 0xBF}: "set favourite",
+	{0x02, 0x01}: "shoot photo",
+	{0x02, 0x02}: "start/stop recording, work mode",
+	{0x02, 0xE1}: "shooting mode",
+	{0x02, 0x8E}: "camera parameters GET/SET; polling it also knocks the camera out of playback",
+	{0x00, 0x6A}: "set camera clock; allowed only with --sync-time",
+	{0x01, 0x01}: "Pocket 3 playback control",
+	{0x08, 0x78}: "RTMP livestream",
+	// ConnectToWiFi: not in Mimo's flow, and on a sleeping camera it correlated with the
+	// link dropping. Not needed: the camera hands out its own SSID and password.
+	{0x07, 0x47}: "ConnectToWiFi; unused by osmo-sync",
 }
 
 type rule struct {
@@ -106,7 +105,7 @@ func twoPackStrings(_ Policy, b []byte) error {
 }
 
 var allowed = map[cmd]rule{
-	// BLE session open; [01 01] is the keepalive, opt-in. MP:976-989, OsmoCommands.kt:66-72.
+	// BLE session open; [01 01] is the keepalive, opt-in.
 	{0x00, 0x2B}: {duml.AddrSessionF0, duml.FlagRequest, []Transport{BLE}, func(p Policy, b []byte) error {
 		if bytes.Equal(b, []byte{0x04, 0x00}) {
 			return nil
@@ -118,35 +117,35 @@ var allowed = map[cmd]rule{
 			return errors.New("keepalive 01 01 needs --keepalive")
 		}
 		return fmt.Errorf("payload %x is not 04 00 / 01 01", b)
-	}, "MP:985-986"},
-	// Pairing: PackString(identifier) + PackString(pin). MP:995, Payloads.kt:52-62, DumlSession.kt:101.
-	{0x07, 0x45}: {duml.AddrWiFi, duml.FlagRequest, []Transport{BLE, TCPPoke}, twoPackStrings, "MP:995"},
-	// Wake. OsmoCommands.kt:66-72, SessionCommandsTest.kt:14.
-	{0x53, 0x10}: {duml.AddrSession1C, duml.FlagRequest, []Transport{BLE}, exact([]byte{0, 0, 0, 0}), "SessionCommandsTest.kt:14"},
-	// Wi-Fi SSID / password queries, empty payload. MP:1025, MP:1030.
-	{0x07, 0x07}: {duml.AddrWiFi, duml.FlagRequest, []Transport{BLE}, exact([]byte{}), "MP:1025"},
-	{0x07, 0x0E}: {duml.AddrWiFi, duml.FlagRequest, []Transport{BLE}, exact([]byte{}), "MP:1030"},
+	}, "captures ble-session-open, ble-keepalive"},
+	// Pairing: PackString(identifier) + PackString(pin).
+	{0x07, 0x45}: {duml.AddrWiFi, duml.FlagRequest, []Transport{BLE, TCPPoke}, twoPackStrings, "capture ble-pair"},
+	// Wake.
+	{0x53, 0x10}: {duml.AddrSession1C, duml.FlagRequest, []Transport{BLE}, exact([]byte{0, 0, 0, 0}), "Mimo capture of 53/10"},
+	// Wi-Fi SSID / password queries, empty payload.
+	{0x07, 0x07}: {duml.AddrWiFi, duml.FlagRequest, []Transport{BLE}, exact([]byte{}), "capture ble-get-ssid"},
+	{0x07, 0x0E}: {duml.AddrWiFi, duml.FlagRequest, []Transport{BLE}, exact([]byte{}), "capture ble-get-password"},
 
-	// Registration, byte-for-byte as the reference. CameraSession.kt:297-305.
-	{0x00, 0x81}: {duml.AddrDM368ID2, duml.FlagCmdType4, []Transport{UDP}, exact(appDeviceInfo), "MP:687-689, OsmoCommands.kt:106-108"},
+	// Registration, byte-for-byte as captured.
+	{0x00, 0x81}: {duml.AddrDM368ID2, duml.FlagCmdType4, []Transport{UDP}, exact(appDeviceInfo), "capture device-info"},
 	{0x00, 0x88}: {duml.AddrDM368, duml.FlagRequest, []Transport{UDP}, func(_ Policy, b []byte) error {
-		// "Presence" sub-command 0x17 with ASCII APP at bytes 5-7. Code sends 14 bytes
-		// (CameraSession.kt:91-100), the doc capture has 15 (MP:694); both are this one
-		// sub-command, bytes 2-4 vary between Mimo's own sends.
+		// "Presence" sub-command 0x17 with ASCII APP at bytes 5-7. We send 14 bytes, the
+		// register-15b capture has 15; both are this one sub-command, and bytes 2-4 vary
+		// between Mimo's own sends.
 		if (len(b) == 14 || len(b) == 15) && b[0] == 0x17 && string(b[5:8]) == "APP" {
 			return nil
 		}
 		return fmt.Errorf("payload %x is not the 0x17 APP presence", b)
-	}, "CameraSession.kt:77-100"},
-	{0x03, 0xDA}: {duml.AddrGimbal, duml.FlagRequest, []Transport{UDP}, exact([]byte{0x05, 0xFF, 0xFF, 0xFF, 0xFF}), "MP:699, CameraSession.kt:305"},
+	}, "capture register-15b"},
+	{0x03, 0xDA}: {duml.AddrGimbal, duml.FlagRequest, []Transport{UDP}, exact([]byte{0x05, 0xFF, 0xFF, 0xFF, 0xFF}), "capture gimbal-init"},
 
-	// Enter / exit playback only — 0x02/0x0c takes other mode values we never send. MP:615-648.
-	{0x02, 0x0C}: {duml.AddrCamera, duml.FlagRequest, []Transport{UDP}, exact([]byte{1, 1, 0, 1}, []byte{1, 1, 0, 0}), "MP:627"},
+	// Enter / exit playback only — 0x02/0x0c takes other mode values we never send.
+	{0x02, 0x0C}: {duml.AddrCamera, duml.FlagRequest, []Transport{UDP}, exact([]byte{1, 1, 0, 1}, []byte{1, 1, 0, 0}), "capture playback-enter"},
 
-	// Media list: query / proceed / release only. MP:146-240, CameraSession.kt:268-275.
-	{0x00, 0x26}: {duml.AddrCamera, duml.FlagRequest, []Transport{UDP}, listPayload, "MP:149, MP:236"},
+	// Media list: query / proceed / release only.
+	{0x00, 0x26}: {duml.AddrCamera, duml.FlagRequest, []Transport{UDP}, listPayload, "captures list-query-sd, list-release-sd"},
 
-	// SetTime, only with --sync-time. MP:858-871, CameraSession.kt:2518-2539.
+	// SetTime, only with --sync-time.
 	{0x00, 0x6A}: {duml.AddrDM368, duml.FlagRequest, []Transport{UDP}, func(p Policy, b []byte) error {
 		if !p.SyncTime {
 			return errors.New("set-time needs --sync-time")
@@ -156,11 +155,11 @@ var allowed = map[cmd]rule{
 			return fmt.Errorf("malformed SetTime payload %x", b)
 		}
 		return nil
-	}, "MP:871"},
+	}, "capture set-time"},
 }
 
 // appDeviceInfo is the 62-byte 0x00/0x81 payload: 00 "APP" 00×37 02 00×8 02 08 00×10.
-// $SRC/duml/OsmoCommands.kt:106-108, MP:688.
+
 var appDeviceInfo = func() []byte {
 	b := make([]byte, 62)
 	copy(b[1:4], "APP")
@@ -170,17 +169,17 @@ var appDeviceInfo = func() []byte {
 
 // listPayload accepts the three 0x00/0x26 shapes osmo-sync sends, and nothing else:
 //
-//	query   4a 00 2a 10 <ctr u16> 00×4 <cursor u32> 2d 00 0d 01 00 ff×8 00 01 00×13   (42 B, MP:149)
-//	release 4a 04 0e 10 <ctr u16> 00 00 00 00 01 00 00 00                              (14 B, MP:236, CameraSession.kt:272)
-//	proceed 4a 02 0f 10 <ctr u16> 00 00 00 00 00 00 00 00 00                           (15 B, CameraSession.kt:273)
+//	query   4a 00 2a 10 <ctr u16> 00×4 <cursor u32> 2d 00 0d 01 00 ff×8 00 01 00×13   (42 B)
+//	release 4a 04 0e 10 <ctr u16> 00 00 00 00 01 00 00 00                              (14 B)
+//	proceed 4a 02 0f 10 <ctr u16> 00 00 00 00 00 00 00 00 00                           (15 B)
 //
 // plus the group-expand query, which lists the frames of a burst / interval series or the
-// chapters of a looping recording (MP:272-298, CameraSession.kt:677-686):
+// chapters of a looping recording:
 //
 //	group   4a 00 2a 10 01 00 00 00 00 00 <handle u32> <limit> 00 10 01 00 ff×8 00 01 00×11 01 00 00   (42 B)
 //
 // It differs from the list query only in @10–13 (group handle), @14 (frame limit), @16
-// (0x10, group mode) and @39 (0x01). Counter 1 only, as the reference sends it.
+// (0x10, group mode) and @39 (0x01). Counter 1 only: that is the counter group queries go on.
 func listPayload(_ Policy, b []byte) error {
 	if len(b) < 6 || b[0] != 0x4A {
 		return fmt.Errorf("0x00/0x26 payload %x does not start with 4a", b)
@@ -224,7 +223,7 @@ func listPayload(_ Policy, b []byte) error {
 	return fmt.Errorf("0x00/0x26 payload %x is not query/group/proceed/release", b)
 }
 
-// listQueryTemplate: the MP:149 capture = CameraSession.kt:533. Bytes @4 (counter),
+// listQueryTemplate: the list-query-sd capture. Bytes @4 (counter),
 // @10-13 (cursor) and @14 (page size) vary.
 var listQueryTemplate = []byte{
 	0x4a, 0x00, 0x2a, 0x10, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -244,7 +243,7 @@ func (p Policy) Check(tr Transport, f duml.Frame) error {
 		return block("%s", why)
 	}
 
-	// Responses to the camera's own requests (BLE only): $SRC/ui/MainActivity.kt:2223-2233.
+	// Responses to the camera's own requests (BLE only):
 	// Addresses are the request's, swapped, so the sender need not be the app.
 	if f.Flags == duml.FlagResponse {
 		if tr != BLE {
@@ -303,8 +302,7 @@ func flagName(fl uint8) string {
 	return fmt.Sprintf("flags=%02x", fl)
 }
 
-// groupQueryTemplate: CameraSession.kt:678, with the counter at @4 set to 1 as every
-// call site does (:656, :694). @10–14 vary.
+// groupQueryTemplate: the group-expand query with the counter at @4 = 1. @10–14 vary.
 var groupQueryTemplate = func() []byte {
 	b, _ := hex.DecodeString("4a002a10010000000000804710400600100100ffffffffffffffff000100000000000000000000010000")
 	return b

@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"encoding/hex"
 	"errors"
+	"os"
+	"strings"
 	"testing"
-
-	"osmo-sync/internal/docframes"
 )
 
 func mustHex(t *testing.T, s string) []byte {
@@ -18,79 +18,110 @@ func mustHex(t *testing.T, s string) []byte {
 	return b
 }
 
-// Every example frame in MEDIA_PROTOCOL.md must decode, re-encode byte-for-byte, and
-// be found by Scan. This pins the length/version packing and both CRCs on real
-// captures from several Osmo models.
-func TestDocVectorsRoundTrip(t *testing.T) {
-	if len(docframes.Vectors) != 39 {
-		t.Fatalf("expected 39 doc vectors, have %d", len(docframes.Vectors))
+// namedFrame is one captured frame from testdata/frames.txt.
+type namedFrame struct {
+	Name string
+	Raw  []byte
+}
+
+// loadFrames reads testdata/frames.txt: "<name> <hex>" per line, # comments.
+func loadFrames(t *testing.T) []namedFrame {
+	t.Helper()
+	data, err := os.ReadFile("testdata/frames.txt")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, v := range docframes.Vectors {
-		raw := v.Bytes()
+	var out []namedFrame
+	for _, ln := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(ln)
+		if len(fields) == 0 || strings.HasPrefix(fields[0], "#") {
+			continue
+		}
+		b, err := hex.DecodeString(fields[1])
+		if len(fields) != 2 || err != nil {
+			t.Fatalf("bad line %q", ln)
+		}
+		out = append(out, namedFrame{fields[0], b})
+	}
+	return out
+}
+
+// Every captured frame must decode, re-encode byte-for-byte, and be found by Scan.
+// This pins the length/version packing and both CRCs on real captures from several
+// Osmo models.
+func TestCapturedFramesRoundTrip(t *testing.T) {
+	frames := loadFrames(t)
+	if len(frames) != 39 {
+		t.Fatalf("expected 39 captured frames, have %d", len(frames))
+	}
+	for _, v := range frames {
+		raw := v.Raw
 		f, err := Decode(raw)
 		if err != nil {
-			t.Errorf("MP:%d %s: decode: %v", v.Line, v.Note, err)
+			t.Errorf("%s: decode: %v", v.Name, err)
 			continue
 		}
 		enc, err := f.Encode()
 		if err != nil {
-			t.Errorf("MP:%d: encode: %v", v.Line, err)
+			t.Errorf("%s: encode: %v", v.Name, err)
 			continue
 		}
 		if !bytes.Equal(enc, raw) {
-			t.Errorf("MP:%d: re-encode mismatch\n got %x\nwant %x", v.Line, enc, raw)
+			t.Errorf("%s: re-encode mismatch\n got %x\nwant %x", v.Name, enc, raw)
 		}
 		found := Scan(raw)
 		want := 1
-		if v.Line == 1072 { // drone 0x51/0x01 tunnel: the outer frame carries a whole inner frame
+		if v.Name == "drone-session-open" { // drone 0x51/0x01 tunnel: the outer frame carries a whole inner frame
 			want = 2
 		}
 		if len(found) != want || found[0].Offset != 0 || !bytes.Equal(found[0].Raw, raw) {
-			t.Errorf("MP:%d: Scan found %d frames, want %d", v.Line, len(found), want)
+			t.Errorf("%s: Scan found %d frames, want %d", v.Name, len(found), want)
 		}
 	}
 }
 
-func vectorAt(t *testing.T, line int) []byte {
+func frameNamed(t *testing.T, name string) []byte {
 	t.Helper()
-	b := docframes.At(line)
-	if b == nil {
-		t.Fatalf("no doc vector at MP:%d", line)
+	for _, f := range loadFrames(t) {
+		if f.Name == name {
+			return f.Raw
+		}
 	}
-	return b
+	t.Fatalf("no captured frame %q", name)
+	return nil
 }
 
 // Field-level decode of specific captures.
 func TestDecodeFields(t *testing.T) {
 	cases := []struct {
-		line int
+		name string
 		want Frame
 	}{
-		// MP:985 — BLE session open 0x00/0x2b [04 00] → 0xF0.
-		{985, Frame{Sender: 0x02, Receiver: 0xF0, Seq: 0xCB1B, Flags: 0x40, CmdSet: 0x00, CmdID: 0x2B, Payload: []byte{0x04, 0x00}}},
-		// MP:627 — enter playback 0x02/0x0c [01 01 00 01] → camera.
-		{627, Frame{Sender: 0x02, Receiver: 0x01, Seq: 0xA000, Flags: 0x40, CmdSet: 0x02, CmdID: 0x0C, Payload: []byte{1, 1, 0, 1}}},
-		// MP:699 — gimbal init 0x03/0xDA [05 ff ff ff ff].
-		{699, Frame{Sender: 0x02, Receiver: 0x03, Seq: 0xA000, Flags: 0x40, CmdSet: 0x03, CmdID: 0xDA, Payload: []byte{5, 0xFF, 0xFF, 0xFF, 0xFF}}},
-		// MP:740 — a cmd_type-4 frame to DM368 id 2 with an empty payload.
-		{740, Frame{Sender: 0x02, Receiver: 0x48, Seq: 0xA000, Flags: 0x80, CmdSet: 0x00, CmdID: 0x00, Payload: []byte{}}},
-		// MP:1025 — SSID query 0x07/0x07, empty payload.
-		{1025, Frame{Sender: 0x02, Receiver: 0x07, Seq: 0xA000, Flags: 0x40, CmdSet: 0x07, CmdID: 0x07, Payload: []byte{}}},
+		// BLE session open 0x00/0x2b [04 00] → 0xF0.
+		{"ble-session-open", Frame{Sender: 0x02, Receiver: 0xF0, Seq: 0xCB1B, Flags: 0x40, CmdSet: 0x00, CmdID: 0x2B, Payload: []byte{0x04, 0x00}}},
+		// enter playback 0x02/0x0c [01 01 00 01] → camera.
+		{"playback-enter", Frame{Sender: 0x02, Receiver: 0x01, Seq: 0xA000, Flags: 0x40, CmdSet: 0x02, CmdID: 0x0C, Payload: []byte{1, 1, 0, 1}}},
+		// gimbal init 0x03/0xDA [05 ff ff ff ff].
+		{"gimbal-init", Frame{Sender: 0x02, Receiver: 0x03, Seq: 0xA000, Flags: 0x40, CmdSet: 0x03, CmdID: 0xDA, Payload: []byte{5, 0xFF, 0xFF, 0xFF, 0xFF}}},
+		// a cmd_type-4 frame to DM368 id 2 with an empty payload.
+		{"get-version", Frame{Sender: 0x02, Receiver: 0x48, Seq: 0xA000, Flags: 0x80, CmdSet: 0x00, CmdID: 0x00, Payload: []byte{}}},
+		// SSID query 0x07/0x07, empty payload.
+		{"ble-get-ssid", Frame{Sender: 0x02, Receiver: 0x07, Seq: 0xA000, Flags: 0x40, CmdSet: 0x07, CmdID: 0x07, Payload: []byte{}}},
 	}
 	for _, c := range cases {
-		f, err := Decode(vectorAt(t, c.line))
+		f, err := Decode(frameNamed(t, c.name))
 		if err != nil {
-			t.Fatalf("MP:%d: %v", c.line, err)
+			t.Fatalf("%s: %v", c.name, err)
 		}
 		if f.Sender != c.want.Sender || f.Receiver != c.want.Receiver || f.Seq != c.want.Seq ||
 			f.Flags != c.want.Flags || f.CmdSet != c.want.CmdSet || f.CmdID != c.want.CmdID ||
 			!bytes.Equal(f.Payload, c.want.Payload) {
-			t.Errorf("MP:%d:\n got %v\nwant %v", c.line, f, c.want)
+			t.Errorf("%s:\n got %v\nwant %v", c.name, f, c.want)
 		}
 	}
 }
 
-// Frames captured from Mimo, pinned in $TEST/.../duml/SessionCommandsTest.kt:13-14.
+// Frames captured from DJI Mimo.
 func TestEncodeMatchesMimoCaptures(t *testing.T) {
 	cases := []struct {
 		f    Frame
@@ -110,9 +141,9 @@ func TestEncodeMatchesMimoCaptures(t *testing.T) {
 }
 
 // The pairing frame: 51 bytes, payload = PackString(identifier) + PackString("osmo").
-// DjiCrcTest.kt:124-142 and MP:995.
+
 func TestPairingFrame(t *testing.T) {
-	raw := vectorAt(t, 995)
+	raw := frameNamed(t, "ble-pair")
 	if len(raw) != 51 {
 		t.Fatalf("pair frame is %d bytes, want 51", len(raw))
 	}
@@ -145,7 +176,6 @@ func TestPairingFrame(t *testing.T) {
 }
 
 // Frames over 255 bytes use bits 8-9 of the length word, so byte 2 becomes 0x05..0x07
-// ($SRC/net/DumlTransport.kt:342-356, DumlTransportTest "a frame over 255 bytes").
 func TestLongFrame(t *testing.T) {
 	for _, n := range []int{242, 243, 300, 600, 900, MaxPayload} {
 		f := Frame{Sender: AddrCamera, Receiver: AddrApp, Seq: 7, Flags: FlagPush, CmdSet: 0x00, CmdID: 0x27, Payload: ramp(n)}
@@ -173,7 +203,7 @@ func TestLongFrame(t *testing.T) {
 // Any single-bit flip must make the frame undecodable (CRC16 catches every single-bit
 // error) and invisible to Scan — DumlTransportTest "scanFrames finds a frame and verifies both CRCs".
 func TestSingleBitCorruptionRejected(t *testing.T) {
-	raw := vectorAt(t, 149)
+	raw := frameNamed(t, "list-query-sd")
 	for i := range raw {
 		for bit := 0; bit < 8; bit++ {
 			c := append([]byte(nil), raw...)
@@ -191,7 +221,7 @@ func TestSingleBitCorruptionRejected(t *testing.T) {
 }
 
 func TestDecodeErrors(t *testing.T) {
-	good := vectorAt(t, 985)
+	good := frameNamed(t, "ble-session-open")
 	mut := func(f func(b []byte) []byte) []byte { return f(append([]byte(nil), good...)) }
 	cases := []struct {
 		name string
@@ -217,9 +247,9 @@ func TestDecodeErrors(t *testing.T) {
 // notification may carry several. Scan must find them all, skip junk, and ignore a
 // truncated tail.
 func TestScanStream(t *testing.T) {
-	a := vectorAt(t, 985)
-	b := vectorAt(t, 627)
-	c := vectorAt(t, 149)
+	a := frameNamed(t, "ble-session-open")
+	b := frameNamed(t, "playback-enter")
+	c := frameNamed(t, "list-query-sd")
 	junk := []byte{0x80, 0x1C, 0x65, 0x29, 0xC0, 0x87, 0x05, 0x00, 0x55, 0x55, 0x00}
 	stream := bytes.Join([][]byte{junk, a, b, {0x55, 0x0f}, c, c[:20]}, nil)
 	got := Scan(stream)
@@ -237,7 +267,7 @@ func TestScanStream(t *testing.T) {
 }
 
 // Auto-response to a camera request: swapped addresses, same seq, flags 0xC0.
-// $SRC/ui/MainActivity.kt:2227-2232.
+
 func TestReply(t *testing.T) {
 	req := Frame{Sender: AddrWiFi, Receiver: AddrApp, Seq: 0x1234, Flags: FlagRequest, CmdSet: 0x07, CmdID: 0x46, Payload: []byte{1}}
 	r := req.Reply(req.Payload)
@@ -271,7 +301,7 @@ func TestPackString(t *testing.T) {
 }
 
 func TestAddr(t *testing.T) {
-	// SessionCommandsTest.kt: 0xF0 = type 0x10 id 7; 0x1C = type 0x1C id 0; MP:32-44.
+	// 0xF0 = type 0x10 id 7; 0x1C = type 0x1C id 0
 	cases := []struct{ id, typ, want uint8 }{
 		{7, 0x10, AddrSessionF0}, {0, 0x1C, AddrSession1C}, {1, 0x08, AddrDM368}, {2, 0x08, AddrDM368ID2},
 		{0, 0x02, AddrApp}, {0, 0x01, AddrCamera}, {0, 0x07, AddrWiFi}, {0, 0x03, AddrGimbal},
@@ -283,11 +313,10 @@ func TestAddr(t *testing.T) {
 	}
 }
 
-// A frame nested in another frame's payload (drone 0x51/0x01 tunnel carrying 0x51/0x02, MP:1072) is
-// still found, because Scan advances one byte at a time like the reference
-// scanFrames ($SRC/net/DumlTransport.kt:339-347).
+// A frame nested in another frame's payload (drone 0x51/0x01 tunnel carrying 0x51/0x02) is
+// still found, because Scan advances one byte at a time.
 func TestScanFindsNestedFrame(t *testing.T) {
-	got := Scan(vectorAt(t, 1072))
+	got := Scan(frameNamed(t, "drone-session-open"))
 	if len(got) != 2 {
 		t.Fatalf("found %d frames, want 2", len(got))
 	}

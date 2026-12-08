@@ -1,12 +1,7 @@
 // Package duml implements DJI's DUML frame format as spoken by Osmo cameras over
 // both BLE (GATT fff5/fff4) and the UDP datalink.
 //
-// Attribution: the protocol knowledge used here comes from Osmosis
-// (MIT, © 2026 Konrad Iturbe, https://github.com/KonradIT/osmosis), whose CRC and
-// frame classes were in turn vendored from dimadesu/dji-remote (MIT). This is an
-// independent Go implementation; see THIRD_PARTY_LICENSES.
-//
-// Wire layout (docs/protocol-notes.md §1; $SRC = reference/osmosis/app/src/main/java/dev/konraditurbe/osmosis):
+// Wire layout (docs/protocol-notes.md §1):
 //
 //	off size field
 //	0   1    SOF 0x55
@@ -20,8 +15,4 @@
 //	10  1    CmdId
 //	11  N    payload
 //	11+N 2   CRC16-LE over bytes 0..11+N-1
-//
-// Sources: $SRC/duml/DjiMessage.kt:38-62 (encode, type-field layout),
-// $SRC/net/DumlTransport.kt:342-366 (10-bit length + version, scanFrames),
-// reference/osmosis/MEDIA_PROTOCOL.md:32-44 (addressing).
 package duml

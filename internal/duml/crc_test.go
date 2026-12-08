@@ -2,7 +2,7 @@ package duml
 
 import "testing"
 
-// Bit-by-bit CRCs exactly as in $SRC/duml/DjiCrc.kt:9-31, used to cross-check the
+// Bit-by-bit CRCs, straight from the parameters, used to cross-check the
 // table-driven versions.
 func bitCRC8(data []byte) uint8 {
 	c := uint8(0x77)
@@ -42,16 +42,16 @@ func ramp(n int) []byte {
 	return b
 }
 
-// Known value: $TEST/java/dev/konraditurbe/osmosis/duml/DjiCrcTest.kt:118-121.
+// A known CRC8 value: the header of a 51-byte frame.
 func TestCRC8KnownValue(t *testing.T) {
 	if got := CRC8([]byte{0x55, 0x33, 0x04}); got != 0xC2 {
 		t.Fatalf("CRC8(55 33 04) = %#02x, want 0xC2", got)
 	}
 }
 
-// Spot entries from the lookup tables in DjiCrcTest.kt:12-80 (from the osmo-download
-// Python reference). Our tables are generated from the polynomial; these pin them.
-func TestCRCTablesMatchReference(t *testing.T) {
+// Spot entries from the well-known DJI CRC lookup tables. Our tables are generated
+// from the polynomial; these pin them.
+func TestCRCTablesPinned(t *testing.T) {
 	want8 := map[int]uint8{0: 0x00, 1: 0x5E, 2: 0xBC, 8: 0xC2, 0x10: 0x9D, 0x80: 0x8C, 0xC0: 0xCA, 0xFF: 0x35}
 	for i, w := range want8 {
 		if crc8Table[i] != w {
@@ -66,8 +66,8 @@ func TestCRCTablesMatchReference(t *testing.T) {
 	}
 }
 
-// Cross-verification vectors: DjiCrcTest.kt:96-116.
-func TestCRCMatchesBitwiseReference(t *testing.T) {
+// Table-driven and bitwise CRCs agree on assorted frames.
+func TestCRCMatchesBitwise(t *testing.T) {
 	vectors := [][]byte{
 		{0x55, 0x33, 0x04},
 		{0x55, 0x0D, 0x04},

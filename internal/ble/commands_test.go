@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"testing"
 
-	"osmo-sync/internal/docframes"
 	"osmo-sync/internal/duml"
 	"osmo-sync/internal/safety"
 )
@@ -12,9 +11,9 @@ import (
 func TestSessionOpen(t *testing.T) {
 	f := SessionOpen()
 	raw := f.MustEncode()
-	// Same header/payload as the Mimo capture MP:985, only the message id differs
-	// (Mimo used 0xcb1b, Osmosis 0x802b).
-	want := docframes.At(985)
+	// Same header/payload as the Mimo capture, only the message id differs
+	// (Mimo used 0xcb1b, we use 0x802b).
+	want := sessionOpenCapture
 	if !bytes.Equal(raw[4:6], want[4:6]) || !bytes.Equal(raw[8:13], want[8:13]) {
 		t.Fatalf("got %x, capture %x", raw, want)
 	}
@@ -36,3 +35,6 @@ func TestAppDeviceInfoAllowedAsReply(t *testing.T) {
 		t.Fatalf("bad device info %x", b)
 	}
 }
+
+// sessionOpenCapture is 0x00/0x2b [04 00] → 0xF0 as captured from DJI Mimo.
+var sessionOpenCapture = []byte{0x55, 0x0f, 0x04, 0xa2, 0x02, 0xf0, 0x1b, 0xcb, 0x40, 0x00, 0x2b, 0x04, 0x00, 0x9a, 0xb9}

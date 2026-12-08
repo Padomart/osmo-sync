@@ -15,8 +15,8 @@ import (
 	"time"
 )
 
-// camera is a /v2 server that can cut transfers, refuse, or ignore Range, the way the
-// reference describes the firmware (MediaDownloader.kt:108-150, HttpClient.kt:121-126).
+// camera is a /v2 server that can cut transfers, refuse, or ignore Range, as the
+// camera's firmware does.
 type camera struct {
 	mu      sync.Mutex
 	files   map[string][]byte

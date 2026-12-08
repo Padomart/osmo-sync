@@ -11,7 +11,7 @@ import (
 	"osmo-sync/internal/duml"
 )
 
-// Stores and their query counters. $CS:143-147, 264-268.
+// Stores and their query counters.
 const (
 	StoreSD       = 0
 	StoreInternal = 1
@@ -22,10 +22,10 @@ const (
 	NewestSD       uint32 = 0x00000001
 	NewestInternal uint32 = 0x40000001
 
-	PageSize = 45 // Mimo's mCount, $CS:149-156
+	PageSize = 45 // Mimo's mCount
 )
 
-// Transfer limits in keep-alive ticks (the inline page path). $CS:436-443, 2572-2600.
+// Transfer limits in keep-alive ticks (the inline page path).
 const (
 	quietTicks       = 5
 	proceedWaitTicks = 15
@@ -58,7 +58,7 @@ func newest(store int) uint32 {
 	return NewestInternal
 }
 
-// QueryPayload is the 42-byte 0x00/0x26 list query. $CS:532-540, MP:146-162.
+// QueryPayload is the 42-byte 0x00/0x26 list query.
 func QueryPayload(ctr int, cursor uint32) []byte {
 	b, _ := hex.DecodeString("4a002a10010000000000010000002d000d0100ffffffffffffffff000100000000000000000000000000")
 	b[4] = byte(ctr)
@@ -67,7 +67,7 @@ func QueryPayload(ctr int, cursor uint32) []byte {
 	return b
 }
 
-// ReleasePayload and ProceedPayload are the transfer control frames. $CS:269-276.
+// ReleasePayload and ProceedPayload are the transfer control frames.
 func ReleasePayload(ctr int) []byte {
 	b, _ := hex.DecodeString("4a040e1001000000000001000000")
 	b[4] = byte(ctr)
@@ -92,7 +92,7 @@ const (
 	actRelease
 )
 
-// transfer decides when to release one query's transfer. $CS:203-261 (ListTransfer).
+// transfer decides when to release one query's transfer.
 type transfer struct {
 	ctr, minStep, quietSteps, proceedWait, maxSteps int
 	hold                                            bool
@@ -166,9 +166,8 @@ type page struct {
 }
 
 // Lister walks both stores page by page inside the datalink's hold loop
-// (datalink.Session.Hold), the way the reference's inline pagination does
-// ($CS:553-597, 1184-1240): query SD, release its transfer once answered, query internal,
-// release, then step the per-store cursors ($CS:886-930) until no store has older files.
+// (datalink.Session.Hold): query SD, release its transfer once answered, query internal,
+// release, then step the per-store cursors until no store has older files.
 type Lister struct {
 	Log  func(format string, a ...any)
 	Dump io.Writer // if set: every 0x00/0x26 and 0x00/0x27 frame, raw, in order
@@ -244,7 +243,7 @@ func (l *Lister) Tick(tick int, dgs []datalink.Datagram) ([]duml.Frame, bool) {
 		if len(dg.Raw) <= datalink.HeaderLen {
 			continue
 		}
-		// Walked like the reference (skip by length), not dg.Frames, which also reports
+		// Walked frame by frame (skip by length), not dg.Frames, which also reports
 		// frames nested inside payloads.
 		for _, f := range Walk(dg.Raw[datalink.HeaderLen:]) {
 			if f.CmdSet != 0x00 || (f.CmdID != 0x26 && f.CmdID != 0x27) {
@@ -254,7 +253,7 @@ func (l *Lister) Tick(tick int, dgs []datalink.Datagram) ([]duml.Frame, bool) {
 				l.Dump.Write(f.Raw)
 			}
 			if f.CmdID == 0x26 && f.Flags&0x80 != 0 && len(f.Payload) > 0 && f.Payload[0] != 0x00 {
-				l.log("list query answered %x (d8 = not ready, MP:756-763)", f.Payload)
+				l.log("list query answered %x (d8 = not ready)", f.Payload)
 			}
 			if IsList(f.Frame) {
 				p.frames = append(p.frames, f.Frame)
@@ -272,7 +271,7 @@ func (l *Lister) Tick(tick int, dgs []datalink.Datagram) ([]duml.Frame, bool) {
 			p.t = newTransfer(ctr, q.hold)
 			p.askedAt, p.sendAt, p.from = tick, -1, len(p.frames)
 		case p.sendAt < 0:
-			// $CS:452-473 stepTransfer: records over the page's frames, the answer over this query's own.
+			// Records over the page's frames, the answer over this query's own.
 			b := Bytes(p.frames, ctr)
 			records := CountPaths(b)
 			a := State(p.frames[p.from:], ctr)
@@ -289,7 +288,7 @@ func (l *Lister) Tick(tick int, dgs []datalink.Datagram) ([]duml.Frame, bool) {
 				}
 				send = append(send, listFrame(ReleasePayload(ctr)))
 				p.idx++
-				p.sendAt = tick + 1 // the next query goes out on the following tick ($CS:1210-1214)
+				p.sendAt = tick + 1 // the next query goes out on the following tick
 			}
 		}
 	}
@@ -324,7 +323,7 @@ func (l *Lister) finish(tick int) {
 		}
 		n := 0
 		for _, f := range slice {
-			key := fmt.Sprintf("%d:%s", s, f.Path) // $CS:893
+			key := fmt.Sprintf("%d:%s", s, f.Path)
 			if !l.seen[key] {
 				l.seen[key] = true
 				l.files = append(l.files, f)
@@ -332,8 +331,8 @@ func (l *Lister) finish(tick int) {
 			}
 		}
 		fresh += n
-		// Next cursor: the oldest non-zero handle below the current one. $CS:886-889, 909-930.
-		// On the newest page there is no bound ($CS:334-335, below = Long.MAX_VALUE).
+		// Next cursor: the oldest non-zero handle below the current one.
+		// On the newest page there is no bound: its selector is not a handle.
 		below := q.cursor
 		if below == newest(s) {
 			below = ^uint32(0)
@@ -350,18 +349,18 @@ func (l *Lister) finish(tick int) {
 			l.cursor[s] = oldest
 		}
 		l.hasOlder[s] = older
-		if len(slice) > 0 && !older { // $CS:490-496
+		if len(slice) > 0 && !older {
 			l.ended[s] = true
 		}
 		l.log("%s: %s %d records (+%d new, answer %s, end marker %v), cursor 0x%08x, older pages: %v",
 			p.label, StoreName(s), len(slice), n, info.Answer, info.EndMarker, l.cursor[s], older)
-		// $CS:482-488: a store with older files that answered nothing is to be asked again.
+		// A store with older files that answered nothing is to be asked again.
 		if l.cursor[s] != newest(s) && !l.ended[s] && len(slice) == 0 && info.Answer != Done && info.Answer != Empty {
 			unanswered = append(unanswered, s)
 		}
 	}
 
-	// The first SD answer may come before the card is mounted: ask once more. $CS:500-530.
+	// The first SD answer may come before the card is mounted: ask once more.
 	if !l.sdRetried && p.queries[0].store == StoreSD && p.queries[0].cursor == NewestSD && len(Bytes(p.frames, CtrSD)) == 0 {
 		l.sdRetried = true
 		l.log("SD store answered empty: re-asking once (it may not have been mounted yet)")
@@ -371,7 +370,7 @@ func (l *Lister) finish(tick int) {
 
 	if len(unanswered) == 0 {
 		l.unanswered = 0
-	} else if l.unanswered++; l.unanswered >= unansweredLimit { // $CS:606-611
+	} else if l.unanswered++; l.unanswered >= unansweredLimit {
 		for _, s := range unanswered {
 			l.log("%s went unanswered %d pages running: giving up on it", StoreName(s), l.unanswered)
 			l.ended[s] = true
@@ -383,7 +382,7 @@ func (l *Lister) finish(tick int) {
 		l.done = true
 		return
 	}
-	// Both stores every page, holding only those with older files left. $CS:498-499, 553-597.
+	// Both stores every page, holding only those with older files left.
 	holds := func(s int) bool { return !l.ended[s] && l.cursor[s] != newest(s) }
 	l.startPage(tick+1, []query{
 		{StoreSD, l.cursor[StoreSD], holds(StoreSD)},
@@ -391,7 +390,8 @@ func (l *Lister) finish(tick int) {
 	}, fmt.Sprintf("page %d", l.pages+1), false)
 }
 
-// storeHasOlderPage, $CS:738-748.
+// storeHasOlderPage: a store has an older page if its cursor moved and its slice was
+// cut short (fewer records than declared) or, without an end marker, filled the page.
 func storeHasOlderPage(sliceSize int, cursorMoved bool, info SliceInfo) bool {
 	switch {
 	case !cursorMoved:
@@ -436,7 +436,7 @@ func Replay(raw []byte) []File {
 			}
 		}
 	}
-	if len(answers) == 0 { // a blob without our query markers (the Osmosis fixtures)
+	if len(answers) == 0 { // a blob without our query markers (the other-model fixtures)
 		return Decode(Merged(raw), -1)
 	}
 	seen := map[string]bool{}

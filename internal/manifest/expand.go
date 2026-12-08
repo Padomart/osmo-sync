@@ -15,14 +15,14 @@ import (
 
 // Group expand: a burst / interval series or a looping recording is listed by one lead
 // record; a 0x00/0x26 in group mode on its handle returns every member.
-// MP:272-298, $CS:640-713.
+
 const (
-	GroupExpandLimit = 120             // $CS:284
-	groupQuiet       = quietTicks      // STREAM_QUIET_TICKS, $CS:1255-1262
-	groupTimeout     = 4 * time.Second // runManifestQuery's default timeoutMs, $CS:976
+	GroupExpandLimit = 120
+	groupQuiet       = quietTicks      // STREAM_QUIET_TICKS
+	groupTimeout     = 4 * time.Second // runManifestQuery's default timeoutMs
 )
 
-// GroupPayload is the group-expand query. $CS:677-686; counter 1 as at $CS:656.
+// GroupPayload is the group-expand query, always on counter 1.
 func GroupPayload(handle uint32, limit int) []byte {
 	b, _ := hex.DecodeString("4a002a10190000000000804710400600100100ffffffffffffffff000100000000000000000000010000")
 	b[4] = CtrSD
@@ -31,11 +31,11 @@ func GroupPayload(handle uint32, limit int) []byte {
 	return b
 }
 
-// isGroupQuery tells a group query from a list query (@16 = 0x10, MP:282).
+// isGroupQuery tells a group query from a list query (@16 = 0x10).
 func isGroupQuery(p []byte) bool { return len(p) == 42 && p[16] == 0x10 }
 
 // StreamsEnded: every counter seen is closed (a 4A 03 frame, or a start with no data),
-// and at least one carried data. $CS:1729-1747.
+// and at least one carried data.
 func StreamsEnded(frames []duml.Frame) bool {
 	type tally struct{ start, data, state int }
 	t := map[byte]*tally{}
@@ -78,12 +78,13 @@ func Leads(files []File) []File {
 	return out
 }
 
-// groupHandle: the fitted handle, as the reference uses (lead.cmdHandle, $CS:650-653).
+// groupHandle: the fitted handle (base + seq × step), the one a group query is
+// answered on (checked on a looping recording and on an A5P burst).
 func groupHandle(f File) uint32 { return f.CmdHandle }
 
 // GroupFrames keeps the members of lead's series from a group-expand reply (the reply can
-// spill into other files and repeats looping chapters up to the limit, MP:293), in
-// sub-index order, on the lead's store. $CS:658-660.
+// spill into other files and repeats looping chapters up to the limit), in
+// sub-index order, on the lead's store.
 func GroupFrames(reply []File, lead File) []File {
 	base := lead.GroupKey()
 	seen := map[string]bool{}
@@ -99,8 +100,7 @@ func GroupFrames(reply []File, lead File) []File {
 	return out
 }
 
-// Expander expands each lead in turn inside the datalink hold loop, the way the
-// reference's inline runManifestQuery does ($CS:976-996, 1196-1240): query, then the
+// Expander expands each lead in turn inside the datalink hold loop: query, then the
 // release frame on the next tick, then collect until every stream closed, the path count
 // sat still for five ticks, or the deadline.
 type Expander struct {
@@ -175,7 +175,7 @@ func (e *Expander) Tick(tick int, dgs []datalink.Datagram) ([]duml.Frame, bool) 
 		return []duml.Frame{listFrame(GroupPayload(groupHandle(lead), GroupExpandLimit))}, false
 	}
 	n := tick - e.askedAt
-	if n == 1 { // the prime frame, one tick after the query ($CS:1210-1214)
+	if n == 1 { // the prime frame, one tick after the query
 		return []duml.Frame{listFrame(ReleasePayload(CtrSD))}, false
 	}
 	b := Bytes(e.frames, -1)

@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-// canon is ManifestGoldenTest.kt's line restricted to the fields we decode:
+// canon is a golden line restricted to the fields we decode:
 // name|ext|handle|size|duration|mediaType.
 func canon(files []File) []string {
 	var out []string
@@ -36,17 +36,16 @@ func goldenCanon(t *testing.T, path string) []string {
 	return out
 }
 
-// Every Osmosis fixture decodes to its golden list (decodeManifestBlobForTest = merged,
-// no counter filter).
-func TestGoldenOsmosisFixtures(t *testing.T) {
-	goldens, _ := filepath.Glob("testdata/osmosis/*.golden.txt")
+// Every other-model fixture decodes to its golden list (merged, no counter filter).
+func TestGoldenModelFixtures(t *testing.T) {
+	goldens, _ := filepath.Glob("testdata/models/*.golden.txt")
 	if len(goldens) != 16 {
 		t.Fatalf("%d golden files", len(goldens))
 	}
 	for _, g := range goldens {
 		name := strings.TrimSuffix(filepath.Base(g), ".golden.txt")
 		t.Run(name, func(t *testing.T) {
-			raw, err := os.ReadFile(filepath.Join("testdata/osmosis", name))
+			raw, err := os.ReadFile(filepath.Join("testdata/models", name))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -71,7 +70,7 @@ func TestGoldenOsmosisFixtures(t *testing.T) {
 	}
 }
 
-// The real two-record Action 5 Pro manifest from CompositeManifestTest.kt:111-140.
+// A real two-record Action 5 Pro manifest (another camera than ours).
 const oa5Manifest = "0000000008000000000000000000000002000000140400004738f85cb8381a03200004400800031003ff19060000004b011a" +
 	"35000000014443494d2f444a495f3030315f4f41352f444a495f32303236303732343037303231345f303030325f445f444f" +
 	"4135001b0a0000000201000312131a39000000024d4953432f54484d2f444a495f3030315f4f41352f444a495f3230323630" +

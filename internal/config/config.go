@@ -13,9 +13,9 @@ import (
 	"time"
 )
 
-// OsmosisIdentifier is the fixed identifier Osmosis presents to every camera.
-// $SRC/duml/Payloads.kt:38 (via --osmosis-identifier).
-const OsmosisIdentifier = "284ae5b8d76b3375a04a6417ad71bea3"
+// SharedIdentifier is a fixed pairing identifier that third-party DJI clients present
+// to every camera (--shared-identifier). A camera that already approved it pairs silently.
+const SharedIdentifier = "284ae5b8d76b3375a04a6417ad71bea3"
 
 // Camera is what we remember about one camera, keyed by its BLE ID.
 type Camera struct {
@@ -130,9 +130,8 @@ func (c *Config) Camera(id string) *Camera {
 	return cam
 }
 
-// NewIdentifier mints a per-install identity in the shape Osmosis uses for its own:
-// a random UUID string truncated to 32 characters (8-4-4-4-8).
-// $SRC/duml/Payloads.kt:47-60 (newInstallIdentity = randomUUID().toString().take(32)).
+// NewIdentifier mints a per-install identity: a random UUID string truncated to 32
+// characters (8-4-4-4-8). The camera accepts any 32-character ASCII identifier.
 // It must be minted once and persisted: a new one per run would ask for approval on
 // every connect and use up a remembered-pairing slot each time.
 func NewIdentifier() (string, error) {

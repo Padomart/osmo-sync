@@ -28,7 +28,7 @@ type Item struct {
 	URLPath string
 	Dest    string
 	Size    int64 // expected bytes, 0 = unknown until HEAD
-	Hint    int64 // manifest.File.SizeHint, for the §9.18 check only
+	Hint    int64 // manifest.File.SizeHint, for the >4 GiB size check only
 	ModTime time.Time
 	Proxy   bool
 	Taken   time.Time
@@ -47,7 +47,8 @@ func Date(f manifest.File) (time.Time, bool) {
 
 // Plan maps the camera's files to local paths under dest/YYYY-MM-DD, oldest first.
 // since (if non-zero) drops files taken before it. With withLRF each video gets a proxy
-// item next to it (<base>.LRF, MP:95, MP:106), to be confirmed by HEAD before fetching.
+// item next to it (<base>.LRF: the list never names proxies), to be confirmed by HEAD
+// before fetching.
 func Plan(files []manifest.File, dest string, withLRF bool, since time.Time) []Item {
 	var items []Item
 	for _, f := range files {
@@ -161,7 +162,7 @@ func (r *Runner) Run(ctx context.Context, items []Item) (Summary, error) {
 			return s, ctx.Err()
 		}
 		if it.Proxy && size < 0 {
-			// 404/500 can be transient on this firmware (MP:140): ask once more.
+			// 404/500 can be transient on this firmware: ask once more.
 			if r.sleep(ctx, time.Second) != nil {
 				return s, ctx.Err()
 			}
@@ -177,12 +178,12 @@ func (r *Runner) Run(ctx context.Context, items []Item) (Summary, error) {
 		default:
 			r.Say("%s: size unknown (HEAD: HTTP %d %v); will take it from the transfer", it.Name, status, err)
 		}
-		if it.Hint > 0 && it.Size > 0 { // docs §9.18
+		if it.Hint > 0 && it.Size > 0 { // docs/protocol-notes.md §5.5
 			verdict := "MATCH"
 			if it.Hint != it.Size {
 				verdict = "MISMATCH"
 			}
-			r.Say("size check §9.18 %s: manifest u64 candidate %d, HTTP %d: %s", it.Name, it.Hint, it.Size, verdict)
+			r.Say("size check (>4 GiB field) %s: manifest u64 candidate %d, HTTP %d: %s", it.Name, it.Hint, it.Size, verdict)
 		}
 		keep = append(keep, it)
 	}

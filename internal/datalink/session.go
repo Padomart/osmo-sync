@@ -15,11 +15,11 @@ import (
 	"osmo-sync/internal/safety"
 )
 
-// CameraIP is the camera's address on its own AP. PM:145-147, $SRC/net/HttpClient.kt.
+// CameraIP is the camera's address on its own AP.
 const CameraIP = "192.168.2.1"
 
 // Ports: the Action 5 Pro answers on 9004 after a TCP-7001 poke; the alternative is
-// 10004 with no poke. MP:69, $SRC/ble/CameraModel.kt:16-17, 51-56, 83-88.
+// 10004 with no poke.
 type portPlan struct {
 	port int
 	poke bool
@@ -68,7 +68,7 @@ type Session struct {
 }
 
 // Open brings the datalink up: optional TCP poke, handshake, drain heartbeats with
-// ACKs, sync our seq. $SRC/net/DumlSession.kt:87-134.
+// ACKs, sync our seq.
 func Open(ctx context.Context, opt Options) (*Session, error) {
 	if opt.IP == "" {
 		opt.IP = CameraIP
@@ -83,7 +83,7 @@ func Open(ctx context.Context, opt Options) (*Session, error) {
 		}
 		if plan.poke {
 			if err := poke(opt); err != nil {
-				opt.say("TCP 7001 poke: %v (continuing, as the reference does)", err)
+				opt.say("TCP 7001 poke: %v (continuing: the poke is best-effort)", err)
 			} else {
 				opt.say("TCP 7001 poke: sent")
 			}
@@ -93,7 +93,7 @@ func Open(ctx context.Context, opt Options) (*Session, error) {
 			return nil, err
 		}
 		opt.say("handshake on udp/%d (session %04x, base %04x)...", plan.port, t.Session, t.Base)
-		ok, err := t.Handshake(20) // DumlTransport.kt:124 attempts = 20
+		ok, err := t.Handshake(20) // 20 attempts × 350 ms
 		if err != nil || !ok {
 			t.Close()
 			opt.say("no handshake on udp/%d (%v)", plan.port, err)
@@ -101,7 +101,7 @@ func Open(ctx context.Context, opt Options) (*Session, error) {
 		}
 		s := &Session{T: t, opt: opt}
 		opt.say("handshake OK on udp/%d", plan.port)
-		for i := 0; i < 5; i++ { // DumlSession.kt:113-117
+		for i := 0; i < 5; i++ {
 			s.parse(t.Recv(400 * time.Millisecond))
 			if err := t.Ack(); err != nil {
 				return nil, err
@@ -112,7 +112,7 @@ func Open(ctx context.Context, opt Options) (*Session, error) {
 		if t.Channel() != t.SyncChannel() {
 			opt.say("  the camera's stream has moved @8 to %04x already; our seq follows %04x", t.Channel(), t.SyncChannel())
 		}
-		if t.SyncChannel() != t.Base { // DumlSession.kt:138-151
+		if t.SyncChannel() != t.Base {
 			opt.say("  the camera answered on its own channel, not our base: it may still hold a previous session")
 		}
 		return s, nil
@@ -120,11 +120,11 @@ func Open(ctx context.Context, opt Options) (*Session, error) {
 	return nil, ErrNoHandshake
 }
 
-// poke connects to TCP 7001 and writes SetPairingPIN("osmo") with the default
-// (Osmosis) identifier and msg id 0x8092, waits 400 ms and closes.
-// $SRC/net/DumlSession.kt:96-106 (OsmoCommands.setPairingPin("osmo") defaults).
+// poke connects to TCP 7001 and writes SetPairingPIN("osmo") with the shared
+// identifier and msg id 0x8092, waits 400 ms and closes. Models on udp/9004 get
+// this poke before the handshake.
 func poke(opt Options) error {
-	f, err := ble.SetPairingPIN(config.OsmosisIdentifier)
+	f, err := ble.SetPairingPIN(config.SharedIdentifier)
 	if err != nil {
 		return err
 	}
@@ -145,14 +145,14 @@ func poke(opt Options) error {
 	return nil
 }
 
-// appPresence is the 0x00/0x88 "APP" presence beat, 14 bytes. CameraSession.kt:91-100.
+// appPresence is the 0x00/0x88 "APP" presence beat, 14 bytes.
 var appPresence = []byte{0x17, 0x00, 0x46, 0x23, 0x7c, 0x41, 0x50, 0x50, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02}
 
 func presence() duml.Frame {
 	return duml.Frame{Receiver: duml.AddrDM368, Flags: duml.FlagRequest, CmdSet: 0x00, CmdID: 0x88, Payload: appPresence}
 }
 
-// Playback mode payloads for 0x02/0x0c → camera. MP:615-648, CameraSession.kt:1035, 1302.
+// Playback mode payloads for 0x02/0x0c → camera.
 var (
 	playbackEnter = []byte{0x01, 0x01, 0x00, 0x01}
 	playbackLeave = []byte{0x01, 0x01, 0x00, 0x00}
@@ -163,9 +163,9 @@ func playback(p []byte) duml.Frame {
 }
 
 // Register sends device info, presence and gimbal init, each followed by 400 ms of
-// receive and an ACK; the 0x00/0x99 subscriptions are skipped (CameraSession.kt:297-322).
+// receive and an ACK; the 0x00/0x99 subscriptions are skipped.
 // It reports whether the camera answered the presence frame: it did in every healthy A5P
-// session and did not in the one that then ignored all commands (notes §9.22).
+// session and did not in the one that then ignored all commands (docs §4.8).
 func (s *Session) Register() (bool, error) {
 	steps := []struct {
 		f    duml.Frame
@@ -198,7 +198,7 @@ func (s *Session) Register() (bool, error) {
 }
 
 // SyncTime sends 0x00/0x6A with this Mac's clock and zone (only under --sync-time).
-// MP:857-873, CameraSession.kt:2518-2539.
+
 func (s *Session) SyncTime(now time.Time, tzName string) error {
 	_, off := now.Zone()
 	p := []byte{0x01, 0x00}
@@ -220,9 +220,9 @@ func (s *Session) SyncTime(now time.Time, tzName string) error {
 }
 
 // EnterPlayback asks for playback mode and confirms it by the camera's own status
-// bit, not by the command's reply. $SRC/camera/CameraSession.kt:1021-1064.
-// The reference falls back to 0x01/0x01 for Pocket 3 / Action 4; that command is
-// refused by our allowlist and the Action 5 Pro does not need it.
+// bit, not by the command's reply.
+// Pocket 3 and Action 4 may need 0x01/0x01 instead; that command is refused by
+// our allowlist and the Action 5 Pro does not need it.
 func (s *Session) EnterPlayback(ctx context.Context) (bool, error) {
 	s.parse(s.T.Recv(120 * time.Millisecond))
 	if s.Status.Playback != nil && *s.Status.Playback {
@@ -248,7 +248,7 @@ func (s *Session) EnterPlayback(ctx context.Context) (bool, error) {
 				return true, nil
 			}
 			if r, ok := FindReply(dgs, 0x02, 0x0C); ok && r[0] != 0x00 {
-				s.opt.say("playback refused: reply %x (MP:756-763)", r)
+				s.opt.say("playback refused: reply %x", r)
 				return false, nil
 			}
 			if err := s.T.Ack(); err != nil {
@@ -264,7 +264,7 @@ func (s *Session) EnterPlayback(ctx context.Context) (bool, error) {
 // send at the end of the tick and whether the loop is done.
 type TickFunc func(tick int, dgs []Datagram) (send []duml.Frame, done bool)
 
-// Hold runs the reference's keep-alive loop ($SRC/camera/CameraSession.kt:1184-1298):
+// Hold runs the keep-alive loop that keeps the camera in playback:
 // every ~300 ms receive 200 ms, ACK, a 0x00/0x88 presence beat every 3 ticks,
 // re-enter playback every 33 ticks, then send whatever fn asks for.
 func (s *Session) Hold(ctx context.Context, fn TickFunc) error {
@@ -309,7 +309,7 @@ func (s *Session) Hold(ctx context.Context, fn TickFunc) error {
 	}
 }
 
-// Close leaves playback if we entered it and closes the socket. CameraSession.kt:1300-1306.
+// Close leaves playback if we entered it and closes the socket.
 func (s *Session) Close() error {
 	if s.held {
 		if err := s.T.SendDUML(playback(playbackLeave)); err == nil {
@@ -321,7 +321,7 @@ func (s *Session) Close() error {
 	return s.T.Close()
 }
 
-// parse updates Status from the pushes in dgs. $SRC/net/DumlSession.kt:226-245.
+// parse updates Status from the pushes in dgs.
 func (s *Session) parse(dgs []Datagram) {
 	for _, dg := range dgs {
 		for _, f := range dg.Frames {

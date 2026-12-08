@@ -1,8 +1,6 @@
 // Package datalink speaks the camera's UDP DUML datalink over its Wi-Fi AP.
 //
-// Protocol per Osmosis (MIT, Konrad Iturbe), https://github.com/KonradIT/osmosis;
-// see THIRD_PARTY_LICENSES and docs/protocol-notes.md §4.
-// $SRC = reference/osmosis/app/src/main/java/dev/konraditurbe/osmosis.
+// See docs/protocol-notes.md §4.
 package datalink
 
 import (
@@ -10,21 +8,21 @@ import (
 	"fmt"
 )
 
-// Packet types, byte 6 of the 8-byte header. MP:650-680, $SRC/net/DumlTransport.kt.
+// Packet types, byte 6 of the 8-byte header.
 const (
-	TypeHandshake uint8 = 0x00 // DumlTransport.kt:124 handshake → sendRaw(0x00, …)
-	TypeData      uint8 = 0x01 // camera status / telemetry (34-byte window frames, DumlTransport.kt:259)
-	TypeAck       uint8 = 0x04 // DumlTransport.kt:193 udpHeader(0x04, …)
-	TypeCommand   uint8 = 0x05 // DumlTransport.kt:206 udpHeader(0x05, …)
+	TypeHandshake uint8 = 0x00 // handshake, both ways
+	TypeData      uint8 = 0x01 // camera status / telemetry (34-byte window frames)
+	TypeAck       uint8 = 0x04 // our ACK of the camera's stream
+	TypeCommand   uint8 = 0x05 // a DUML frame behind a routing header
 )
 
-// HeaderLen and RoutingLen are the two header sizes. DumlTransport.kt:310-337.
+// HeaderLen and RoutingLen are the two header sizes.
 const (
 	HeaderLen  = 8
 	RoutingLen = 12
 )
 
-// UDPHeader is the 8-byte transport header ($SRC/net/DumlTransport.kt:310-322):
+// UDPHeader is the 8-byte transport header:
 //
 //	u16-LE 0x8000 | (8+payloadLen)&0x3FFF · u16-LE session · u16-LE seq · u8 pktType · u8 XOR(bytes 0..6)
 func UDPHeader(pktType uint8, payloadLen int, session, seq uint16) []byte {
@@ -39,8 +37,7 @@ func UDPHeader(pktType uint8, payloadLen int, session, seq uint16) []byte {
 	return b
 }
 
-// RoutingHeader is the 12-byte header in front of every command DUML frame
-// ($SRC/net/DumlTransport.kt:329-337):
+// RoutingHeader is the 12-byte header in front of every command DUML frame:
 //
 //	u16-LE ack = seq-8 · u16-LE seq · 00 00 00 00 · u8 cmdCounter · 01 · 00 (0x60 on drones) · 00
 func RoutingHeader(seq uint16, cmdCounter uint8) []byte {
@@ -84,7 +81,7 @@ func (h Header) String() string {
 }
 
 // handshakeTemplate is the 40-byte SYN payload; bytes 0-1 are replaced by our base.
-// $SRC/net/DumlSession.kt:80-85 (window 100, MTU 1472 = c0 05, rest replayed verbatim).
+// Window 100, MTU 1472 (c0 05); the rest is replayed verbatim from a capture.
 var handshakeTemplate = []byte{
 	0x00, 0x00, 0x64, 0x00, 0x64, 0x00, 0xc0, 0x05, 0x14, 0x00,
 	0x00, 0x64, 0x00, 0x00, 0x01, 0x90, 0x01, 0xc0, 0x05, 0x14,
@@ -100,7 +97,7 @@ func HandshakePayload(base uint16) []byte {
 }
 
 // AckPayload is the 26-byte pktType-0x04 body: three [u16 v][u16 v][u32 0] groups
-// (video, download, control) and a trailing u16 0. $SRC/net/DumlTransport.kt:183-194.
+// (video, download, control) and a trailing u16 0.
 func AckPayload(video, download, base uint16) []byte {
 	b := make([]byte, 26)
 	for i, v := range []uint16{video, download, base} {

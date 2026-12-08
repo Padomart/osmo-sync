@@ -102,7 +102,7 @@ func TestRunSkipsProbesAndFetches(t *testing.T) {
 			t.Errorf("%s: %d bytes", p, len(got))
 		}
 	}
-	if !strings.Contains(out.String(), "size check §9.18 DJI_20261208164403_0133_D.MP4: manifest u64 candidate 5000, HTTP 5000: MATCH") {
+	if !strings.Contains(out.String(), "size check (>4 GiB field) DJI_20261208164403_0133_D.MP4: manifest u64 candidate 5000, HTTP 5000: MATCH") {
 		t.Errorf("no size check line:\n%s", out.String())
 	}
 	for _, q := range *reqs {

@@ -8,18 +8,16 @@ import (
 )
 
 const (
-	// SOF is the start-of-frame byte. $SRC/duml/DjiMessage.kt:39.
+	// SOF is the start-of-frame byte.
 	SOF = 0x55
 	// Overhead is the frame size with an empty payload: 11 header bytes + 2 CRC16 bytes.
-	// $SRC/duml/DjiMessage.kt:40 (13 + payload.size).
 	Overhead = 13
 	// MaxFrameLen is the largest length the 10-bit length field can carry.
-	// $SRC/net/DumlTransport.kt:352 (& 0x3FF).
 	MaxFrameLen = 0x3FF
 	// MaxPayload is the largest payload that fits in one frame.
 	MaxPayload = MaxFrameLen - Overhead
 	// Version is the protocol version in bits 10-15 of the length word. With L ≤ 255
-	// this makes byte 2 = 0x04. $SRC/net/DumlTransport.kt:353, $SRC/duml/DjiMessage.kt:41.
+	// this makes byte 2 = 0x04.
 	Version = 1
 )
 
@@ -48,9 +46,9 @@ type Frame struct {
 // Len is the encoded size of the frame.
 func (f Frame) Len() int { return Overhead + len(f.Payload) }
 
-// Encode serialises the frame, computing both CRCs. Unlike the reference
-// (DjiMessage.kt:40-41, which writes the length as u8 and byte 2 as 0x04) it
-// encodes the full 10-bit length, so frames over 255 bytes are valid too.
+// Encode serialises the frame, computing both CRCs. It encodes the full 10-bit
+// length (not just the low byte with byte 2 fixed at 0x04, which is all a frame
+// under 256 bytes needs), so frames over 255 bytes are valid too.
 func (f Frame) Encode() ([]byte, error) {
 	if len(f.Payload) > MaxPayload {
 		return nil, ErrTooLong
@@ -135,8 +133,7 @@ type Located struct {
 
 // Scan returns every CRC-valid frame in raw, in order.
 //
-// Like the reference scanFrames ($SRC/net/DumlTransport.kt:342-366) it advances one
-// byte at a time, even past a match: the two CRCs make false positives practically
+// It advances one byte at a time, even past a match: the two CRCs make false positives practically
 // impossible, and a frame nested inside another frame's payload (drone tunnels) is
 // still found. For the Osmo cameras we talk to, frames do not nest.
 func Scan(raw []byte) []Located {
@@ -159,7 +156,7 @@ func Scan(raw []byte) []Located {
 }
 
 // Reply builds the response to a request frame: sender and receiver swapped, same
-// seq, flags 0xC0, same CmdSet/CmdId. $SRC/ui/MainActivity.kt:2227-2232.
+// seq, flags 0xC0, same CmdSet/CmdId.
 func (f Frame) Reply(payload []byte) Frame {
 	return Frame{
 		Sender:   f.Receiver,

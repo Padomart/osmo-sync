@@ -81,7 +81,7 @@ func listFiles(ctx context.Context, s *datalink.Session, log *debuglog.Logger, d
 	}
 	files := l.Files()
 	// Bursts, interval series and looping recordings are listed by their first member
-	// only; expand each into all of its files (MP:272-298).
+	// only; expand each into all of its files.
 	if leads := manifest.Leads(files); len(leads) > 0 {
 		e := manifest.NewExpander(leads)
 		e.Log = say

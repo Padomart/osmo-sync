@@ -21,7 +21,7 @@ import (
 )
 
 // CameraSubnet is the prefix of addresses the camera's DHCP hands out (camera at
-// 192.168.2.1). PM:145-147.
+// 192.168.2.1).
 const CameraSubnet = "192.168.2."
 
 // ParseHardwarePorts finds the Wi-Fi device in `networksetup -listallhardwareports`.

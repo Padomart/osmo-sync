@@ -17,24 +17,24 @@ import (
 	"osmo-sync/internal/safety"
 )
 
-// GATT UUIDs. $SRC/ble/BleConstants.kt:6-9.
+// GATT UUIDs.
 var (
 	ServiceFFF0 = bluetooth.New16BitUUID(0xFFF0)
 	CharFFF4    = bluetooth.New16BitUUID(0xFFF4) // notifications from the camera; also takes the 01 00 arm write
-	CharFFF5    = bluetooth.New16BitUUID(0xFFF5) // DUML writes, WRITE_NO_RSP (props 0x36, MP:18)
+	CharFFF5    = bluetooth.New16BitUUID(0xFFF5) // DUML writes, WRITE_NO_RSP (props 0x36)
 )
 
 const (
-	// armSettle: "write 01 00 to the fff4 characteristic value … settle ~200 ms". MP:17.
+	// armSettle: "write 01 00 to the fff4 characteristic value … settle ~200 ms".
 	armSettle = 200 * time.Millisecond
-	// minWriteGap: at least 10 ms between fff5 writes, 100-500 ms is safe. MP:979-980.
+	// minWriteGap: at least 10 ms between fff5 writes, 100-500 ms is safe.
 	minWriteGap = 20 * time.Millisecond
-	// longestFrame: SetPairingPIN, 51 bytes ($TEST/.../DjiCrcTest.kt:128).
+	// longestFrame: SetPairingPIN, 51 bytes.
 	longestFrame = 51
 )
 
 // armValue is written to the fff4 value (not its CCCD), with response, after the
-// CCCDs are on. It is a GATT write, not a DUML frame. MP:17, $SRC/ble/GattClient.kt:158-166.
+// CCCDs are on. It is a GATT write, not a DUML frame.
 var armValue = []byte{0x01, 0x00}
 
 var adapter = bluetooth.DefaultAdapter
@@ -70,8 +70,7 @@ func (f Found) ID() string { return f.Address.String() }
 
 // Scan listens for advertisements for up to d (or until ctx ends, or stop returns
 // true for a camera). Only devices that look like cameras are returned or logged;
-// everything else is merely counted ($SRC/ble/OsmoScanner.kt:18-23: never log the
-// neighbours' devices).
+// everything else is merely counted (never log the neighbours' devices).
 func Scan(ctx context.Context, d time.Duration, log *debuglog.Logger, stop func(Found) bool) (cams []Found, others int, err error) {
 	if err := Enable(); err != nil {
 		return nil, 0, err
@@ -203,8 +202,7 @@ func (o Options) status(format string, a ...any) {
 	}
 }
 
-// Connect connects to the camera and brings up the DUML channel exactly as the
-// reference does ($SRC/ble/GattClient.kt:18-22, MP:13-22):
+// Connect connects to the camera and brings up the DUML channel:
 // connect → discover fff0 → notifications on fff4 and fff5 → write 01 00 to fff4
 // with response → settle 200 ms.
 func Connect(ctx context.Context, cam Found, opt Options) (*Link, error) {
@@ -244,7 +242,7 @@ func Connect(ctx context.Context, cam Found, opt Options) (*Link, error) {
 	if err != nil {
 		return nil, fmt.Errorf("service fff0 not found: %w", err)
 	}
-	// Discover all characteristics so the log shows what the camera exposes (PM:34: fff3, fff4, fff5, fff7).
+	// Discover all characteristics so the log shows what the camera exposes (the A5P has fff3, fff4, fff5).
 	chars, err := svcs[0].DiscoverCharacteristics(nil)
 	if err != nil {
 		return nil, fmt.Errorf("discover characteristics: %w", err)
@@ -287,7 +285,7 @@ func Connect(ctx context.Context, cam Found, opt Options) (*Link, error) {
 				opt.Log.Eventf("BLE< %s: receive queue full, dropped %d bytes", name, len(b))
 			}
 		}); err != nil {
-			// The reference skips a characteristic without a CCCD and goes on (GattClient.kt:135-139).
+			// A characteristic without a CCCD is skipped; the link may still work.
 			if name == "fff4" {
 				return nil, fmt.Errorf("enable notifications on fff4: %w", err)
 			}
@@ -299,7 +297,7 @@ func Connect(ctx context.Context, cam Found, opt Options) (*Link, error) {
 
 	opt.Log.Bytes("BLE>", "fff4 (GATT write with response, not DUML)", armValue)
 	if _, err := l.fff4.Write(armValue); err != nil {
-		// The reference proceeds on the write callback regardless of status (GattClient.kt:169-177).
+		// Not fatal here: carry on and let the pairing step show whether the link works.
 		opt.status("write 01 00 to fff4: FAILED (%v), continuing", err)
 	} else {
 		opt.status("write 01 00 to fff4: ok")
@@ -348,7 +346,7 @@ func (l *Link) pump() {
 }
 
 // AppDeviceInfo is the 62-byte answer to the camera's 0x00/0x81 request:
-// 00 "APP" 00×37 02 00×8 02 08 00×10. $SRC/duml/OsmoCommands.kt:106-108.
+// 00 "APP" 00×37 02 00×8 02 08 00×10.
 func AppDeviceInfo() []byte {
 	b := make([]byte, 62)
 	copy(b[1:4], "APP")
@@ -357,7 +355,7 @@ func AppDeviceInfo() []byte {
 }
 
 // reply answers a camera request: swapped addresses, same seq, flags 0xC0, payload
-// echoed (APP_DEVICE_INFO for 0x00/0x81). $SRC/ui/MainActivity.kt:2223-2233.
+// echoed (APP_DEVICE_INFO for 0x00/0x81).
 func (l *Link) reply(req duml.Frame) {
 	payload := req.Payload
 	if req.CmdSet == 0x00 && req.CmdID == 0x81 {

@@ -99,8 +99,8 @@ func (l *Logger) Bytes(dir, where string, raw []byte) {
 }
 
 // Secret reports whether a frame may carry the Wi-Fi password:
-//   - 0x07/0x0e GetWifiPassword (its response holds the password, MP:1027-1033);
-//   - 0x07/0x47 ConnectToWiFi (PackString(ssid)+PackString(password), MP:1016-1020).
+//   - 0x07/0x0e GetWifiPassword (its response holds the password);
+//   - 0x07/0x47 ConnectToWiFi (PackString(ssid)+PackString(password)).
 func Secret(f duml.Frame) bool {
 	return f.CmdSet == 0x07 && (f.CmdID == 0x0E || f.CmdID == 0x47)
 }

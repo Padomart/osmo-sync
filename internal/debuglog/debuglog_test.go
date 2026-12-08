@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"osmo-sync/internal/docframes"
 	"osmo-sync/internal/duml"
 )
 
@@ -40,7 +39,7 @@ func TestPasswordNeverLogged(t *testing.T) {
 
 func TestBytesDecodesFrames(t *testing.T) {
 	var buf bytes.Buffer
-	New(&buf).Bytes("BLE>", "fff5", docframes.At(985))
+	New(&buf).Bytes("BLE>", "fff5", sessionOpenCapture)
 	out := buf.String()
 	for _, want := range []string{"BLE> fff5 len=15", "55 0f 04 a2 02 f0", "DUML 02->f0 seq=cb1b flags=40 cmd=00/2b len=2 payload=0400"} {
 		if !strings.Contains(out, want) {
@@ -57,3 +56,6 @@ func TestNilLoggerIsNoop(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// sessionOpenCapture is 0x00/0x2b [04 00] → 0xF0 as captured from DJI Mimo.
+var sessionOpenCapture = []byte{0x55, 0x0f, 0x04, 0xa2, 0x02, 0xf0, 0x1b, 0xcb, 0x40, 0x00, 0x2b, 0x04, 0x00, 0x9a, 0xb9}

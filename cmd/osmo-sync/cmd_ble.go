@@ -110,7 +110,7 @@ func init() {
 			rx, replies, bad := link.Stats()
 			fmt.Printf("summary: %d frame(s) received, %d auto-repl(ies) sent, %d notification(s) without a valid frame", rx, replies, bad)
 			if !noPing {
-				// The reference never waits for one and the A5P sends none (2026-12-08); informational.
+				// The A5P never answers session-open (2026-12-08); nothing waits for it. Informational.
 				fmt.Printf(", session-open reply: %v (none expected)", yesNo(gotPingReply))
 			}
 			fmt.Println()

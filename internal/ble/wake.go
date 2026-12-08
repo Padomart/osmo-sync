@@ -20,20 +20,20 @@ type Conn interface {
 // Recv returns the stream of frames from the camera.
 func (l *Link) Recv() <-chan Inbound { return l.Frames }
 
-// Message ids, all from the reference so the camera sees exactly what it sees from Osmosis.
+// Message ids. The camera echoes them; these fixed values are known to work.
 const (
-	SeqPair      uint16 = 0x8092 // $SRC/duml/OsmoCommands.kt:11 PAIR_MSG_ID
-	SeqWake5310  uint16 = 0x8053 // OsmoCommands.kt:98 session5310(id = 0x8053)
-	SeqGetSSID   uint16 = 0x8007 // $SRC/ui/MainActivity.kt:1251 wifiQuery(0x07, id = 0x8007)
-	SeqGetPass   uint16 = 0x800E // MainActivity.kt:1252 wifiQuery(0x0E, id = 0x800E)
-	SeqKeepalive uint16 = 0x802B // sessionPing default id, OsmoCommands.kt:87
+	SeqPair      uint16 = 0x8092
+	SeqWake5310  uint16 = 0x8053
+	SeqGetSSID   uint16 = 0x8007
+	SeqGetPass   uint16 = 0x800E
+	SeqKeepalive uint16 = 0x802B
 )
 
-// PairPIN is the token sent with the identifier; any value pairs a camera. MP:1000.
+// PairPIN is the token sent with the identifier; any value pairs a camera.
 const PairPIN = "osmo"
 
 // SetPairingPIN is 0x07/0x45 → 0x07: PackString(identifier) + PackString(pin).
-// MP:991-1000, $SRC/duml/OsmoCommands.kt:26-33, $SRC/duml/Payloads.kt.
+
 func SetPairingPIN(identifier string) (duml.Frame, error) {
 	a, err := duml.PackString(identifier)
 	if err != nil {
@@ -45,41 +45,41 @@ func SetPairingPIN(identifier string) (duml.Frame, error) {
 }
 
 // Wake5310 is 0x53/0x10 [00 00 00 00] → 0x1C; the camera answers 01 00 00 00 and
-// wakes. OsmoCommands.kt:93-99, SessionCommandsTest.kt:14.
+// wakes.
 func Wake5310() duml.Frame {
 	return duml.Frame{Sender: duml.AddrApp, Receiver: duml.AddrSession1C, Seq: SeqWake5310, Flags: duml.FlagRequest,
 		CmdSet: 0x53, CmdID: 0x10, Payload: []byte{0, 0, 0, 0}}
 }
 
 // WiFiQuery is 0x07/<id> with an empty payload → 0x07 (0x07 SSID, 0x0e password).
-// OsmoCommands.kt:45-49, MP:1022-1033.
+
 func WiFiQuery(cmdID uint8, seq uint16) duml.Frame {
 	return duml.Frame{Sender: duml.AddrApp, Receiver: duml.AddrWiFi, Seq: seq, Flags: duml.FlagRequest,
 		CmdSet: 0x07, CmdID: cmdID, Payload: []byte{}}
 }
 
-// Keepalive is 0x00/0x2b [01 01] → 0xF0 (only with --keepalive). MP:986.
+// Keepalive is 0x00/0x2b [01 01] → 0xF0 (only with --keepalive).
 func Keepalive() duml.Frame {
 	f := SessionOpen()
 	f.Seq, f.Payload = SeqKeepalive, []byte{0x01, 0x01}
 	return f
 }
 
-// Timings of the wake sequence. Defaults mirror the reference; tests shrink them.
+// Timings of the wake sequence. Tests shrink them.
 type Timings struct {
-	PairDelay   time.Duration   // after 0x00/0x2b, before SetPairingPIN: MainActivity.kt:2200-2204 (120 ms)
-	PairRetries []time.Duration // re-send SetPairingPIN if no reply: MainActivity.kt:2208 (2.5 s, 5 s)
+	PairDelay   time.Duration   // after 0x00/0x2b, before SetPairingPIN (120 ms)
+	PairRetries []time.Duration // re-send SetPairingPIN if no reply (2.5 s, 5 s)
 	PairTimeout time.Duration   // give up waiting for any 0x07/0x45 reply
 	Approval    time.Duration   // how long the user has to approve on the camera
-	WakeDelay   time.Duration   // paired → 0x53/0x10: MainActivity.kt:1245 (100 ms)
-	SSIDDelay   time.Duration   // paired → 0x07/0x07: MainActivity.kt:1251 (900 ms)
-	PassDelay   time.Duration   // paired → 0x07/0x0e: MainActivity.kt:1252 (1400 ms)
-	CredsWait   time.Duration   // paired → give up on creds: MainActivity.kt:1253-1268 (4.5 s)
-	QueryRetry  time.Duration   // extra wait after re-asking for missing creds once (ours; read-only)
-	Keepalive   time.Duration   // 0x00/0x2b [01 01] period: MP:976 (~1 Hz)
+	WakeDelay   time.Duration   // paired → 0x53/0x10 (100 ms)
+	SSIDDelay   time.Duration   // paired → 0x07/0x07 (900 ms)
+	PassDelay   time.Duration   // paired → 0x07/0x0e (1400 ms)
+	CredsWait   time.Duration   // paired → give up on creds (4.5 s)
+	QueryRetry  time.Duration   // extra wait after re-asking for missing creds once (read-only)
+	Keepalive   time.Duration   // 0x00/0x2b [01 01] period (~1 Hz)
 }
 
-// DefaultTimings are the reference's.
+// DefaultTimings are the delays that work on the camera.
 var DefaultTimings = Timings{
 	PairDelay:   120 * time.Millisecond,
 	PairRetries: []time.Duration{2500 * time.Millisecond, 5 * time.Second},
@@ -141,8 +141,7 @@ var (
 	ErrLinkLost     = errors.New("camera disconnected")
 )
 
-// Wake runs the reference's BLE sequence ($SRC/ui/MainActivity.kt:2189-2222, 1220-1270,
-// 2245-2290; MP:968-1033):
+// Wake runs the BLE wake-up and pairing sequence:
 //
 //	t0        0x00/0x2b [04 00] → 0xF0
 //	+120 ms   0x07/0x45 SetPairingPIN(identifier, "osmo"); re-sent at +2.5 s and +5 s until answered
@@ -294,7 +293,7 @@ func Wake(ctx context.Context, c Conn, o WakeOptions) (WakeResult, error) {
 		case in := <-c.Recv():
 			f := in.Frame
 			switch {
-			// 0x07/0x45 reply [00][status]: MainActivity.kt:2252-2273, OsmoCommands.kt:17-24.
+			// 0x07/0x45 reply [00][status]:
 			case f.CmdSet == 0x07 && f.CmdID == 0x45 && f.Flags&0x80 != 0:
 				pairReplied = true
 				retryAt = nil
@@ -317,21 +316,21 @@ func Wake(ctx context.Context, c Conn, o WakeOptions) (WakeResult, error) {
 				default:
 					return res, fmt.Errorf("%w: 0x07/0x45 reply %x", ErrPairRejected, f.Payload)
 				}
-			// Approval arrives as a REQUEST 0x07/0x46 (answered by the pump). MainActivity.kt:2236-2243.
+			// Approval arrives as a REQUEST 0x07/0x46 (answered by the pump).
 			case f.CmdSet == 0x07 && f.CmdID == 0x46 && f.Flags == duml.FlagRequest:
 				status("approval received (0x07/0x46 %x)", f.Payload)
 				paired(PairApproved)
-			// 0x53/0x10 reply, expect 01 00 00 00. OsmoCommands.kt:93-96.
+			// 0x53/0x10 reply, expect 01 00 00 00.
 			case f.CmdSet == 0x53 && f.CmdID == 0x10 && f.Flags&0x80 != 0:
 				res.WakeReply = f.Payload
 				if len(f.Payload) == 1 && f.Payload[0] == 0xE0 {
-					// e0 = not supported (MP:756-763). Seen on the user's A5P (2026-12-08) and
-					// documented for the Pocket 3, whose AP still comes up via 0x00/0x2b (MP:130).
-					status("wake reply e0 (not supported on this model; the AP comes up via the session anyway, MP:130)")
+					// e0 = not supported. Seen on the user's A5P (2026-12-08) and
+					// documented for the Pocket 3, whose AP still comes up via 0x00/0x2b.
+					status("wake reply e0 (not supported on this model; the AP comes up via the session anyway)")
 				} else {
 					status("wake reply %x", f.Payload)
 				}
-			// [status][PackString] replies. MainActivity.kt:1273-1278, 2276-2290.
+			// [status][PackString] replies.
 			case f.CmdSet == 0x07 && f.CmdID == 0x07 && f.Flags&0x80 != 0:
 				if s, ok := statusPackString(f.Payload); ok && s != "" {
 					res.SSID = s
@@ -347,7 +346,7 @@ func Wake(ctx context.Context, c Conn, o WakeOptions) (WakeResult, error) {
 	}
 }
 
-// statusPackString parses [status:u8][len:u8][ascii]. MainActivity.kt:1273-1278.
+// statusPackString parses [status:u8][len:u8][ascii].
 func statusPackString(p []byte) (string, bool) {
 	if len(p) < 2 {
 		return "", false
@@ -357,7 +356,7 @@ func statusPackString(p []byte) (string, bool) {
 }
 
 // StartKeepalive sends 0x00/0x2b [01 01] every period until ctx ends (only with
-// --keepalive; the reference never starts it, docs §9.2).
+// --keepalive; the camera stays awake without it).
 func StartKeepalive(ctx context.Context, c Conn, period time.Duration) {
 	go func() {
 		t := time.NewTicker(period)

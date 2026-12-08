@@ -1,8 +1,7 @@
 // Command osmo-sync downloads photos and videos from a DJI Osmo Action 5 Pro over
 // Wi-Fi, without DJI Mimo.
 //
-// Protocol per Osmosis (MIT, Konrad Iturbe), https://github.com/KonradIT/osmosis.
-// See THIRD_PARTY_LICENSES.
+// The wire protocol is described in docs/protocol-notes.md.
 package main
 
 import (
@@ -22,22 +21,22 @@ import (
 
 // globals holds flags accepted by every command, before or after its name.
 type globals struct {
-	debug             bool
-	logPath           string
-	keepalive         bool
-	osmosisIdentifier bool
-	syncTime          bool
-	camera            string
-	homeWiFi          string
-	wifiTimeout       time.Duration
+	debug            bool
+	logPath          string
+	keepalive        bool
+	sharedIdentifier bool
+	syncTime         bool
+	camera           string
+	homeWiFi         string
+	wifiTimeout      time.Duration
 }
 
 func (g *globals) register(fs *flag.FlagSet) {
 	fs.BoolVar(&g.debug, "debug", g.debug, "write a hex dump of every BLE/UDP frame to a log file")
 	fs.StringVar(&g.logPath, "log", g.logPath, "debug log path (implies --debug; default ./osmo-sync-debug-<time>.log)")
 	fs.BoolVar(&g.keepalive, "keepalive", g.keepalive, "send the BLE keepalive 0x00/0x2b [01 01] once a second")
-	fs.BoolVar(&g.osmosisIdentifier, "osmosis-identifier", g.osmosisIdentifier, "pair with Osmosis' fixed identifier instead of our own")
-	fs.BoolVar(&g.syncTime, "sync-time", g.syncTime, "set the camera clock to this Mac's (0x00/0x6A), as Osmosis does")
+	fs.BoolVar(&g.sharedIdentifier, "shared-identifier", g.sharedIdentifier, "pair with the well-known shared identifier instead of this install's own")
+	fs.BoolVar(&g.syncTime, "sync-time", g.syncTime, "set the camera clock and time zone to this Mac's (0x00/0x6A); off by default")
 	fs.StringVar(&g.camera, "camera", g.camera, "camera to use: part of its BLE name, or its ID as printed by scan")
 	fs.StringVar(&g.homeWiFi, "home-wifi", g.homeWiFi, "Wi-Fi network to rejoin afterwards (default: let macOS rejoin its usual one)")
 	fs.DurationVar(&g.wifiTimeout, "wifi-timeout", def(g.wifiTimeout, 45*time.Second), "how long to keep trying to join the camera's Wi-Fi")

@@ -1,16 +1,18 @@
 package safety
 
 import (
+	"encoding/hex"
 	"errors"
+	"os"
+	"strings"
 	"testing"
 
-	"osmo-sync/internal/docframes"
 	"osmo-sync/internal/duml"
 )
 
-// Every capture in MEDIA_PROTOCOL.md, classified: which ones osmo-sync may send, on
+// Every captured frame, classified: which ones osmo-sync may send, on
 // which transport, under which flags. Anything that changes camera state must be refused.
-func TestDocFramesClassification(t *testing.T) {
+func TestCapturedFramesClassification(t *testing.T) {
 	type verdict struct {
 		tr   Transport
 		pol  Policy
@@ -18,60 +20,64 @@ func TestDocFramesClassification(t *testing.T) {
 		note string
 	}
 	none := Policy{}
-	want := map[int][]verdict{
-		149:  {{UDP, none, true, "list query SD"}, {BLE, none, false, "list over BLE"}},
-		236:  {{UDP, none, true, "release ctr 1"}},
-		237:  {{UDP, none, true, "next page"}},
-		238:  {{UDP, none, true, "page after"}},
-		569:  {{UDP, none, false, "DELETE"}, {UDP, Policy{true, true}, false, "DELETE even with every flag"}},
-		596:  {{UDP, none, false, "favourite"}},
-		627:  {{UDP, none, true, "enter playback"}},
-		689:  {{UDP, none, true, "device info"}},
-		694:  {{UDP, none, true, "register (doc 15-byte variant)"}},
-		699:  {{UDP, none, true, "gimbal init"}},
-		715:  {{UDP, none, false, "0x00/0x99 subscription — skipped by design"}},
-		740:  {{UDP, none, false, "get version — not needed"}},
-		775:  {{UDP, none, false, "start recording"}, {BLE, none, false, "start recording over BLE"}},
-		783:  {{UDP, none, false, "stop recording"}},
-		800:  {{UDP, none, false, "shooting mode"}},
-		801:  {{UDP, none, false, "shooting mode"}},
-		802:  {{UDP, none, false, "shooting mode"}},
-		803:  {{UDP, none, false, "shooting mode"}},
-		804:  {{UDP, none, false, "shooting mode"}},
-		805:  {{UDP, none, false, "shooting mode"}},
-		806:  {{UDP, none, false, "shooting mode"}},
-		841:  {{UDP, none, false, "param GET"}},
-		842:  {{UDP, none, false, "param SET"}, {BLE, Policy{true, true}, false, "param SET with flags"}},
-		843:  {{UDP, none, false, "param SET"}},
-		844:  {{UDP, none, false, "param SET"}},
-		845:  {{UDP, none, false, "param SET"}},
-		846:  {{UDP, none, false, "param GET"}},
-		851:  {{UDP, none, false, "state query"}},
-		855:  {{UDP, none, false, "status poll"}},
-		871:  {{UDP, none, false, "set time without flag"}, {UDP, Policy{SyncTime: true}, true, "set time with --sync-time"}, {BLE, Policy{SyncTime: true}, false, "set time over BLE"}},
-		985:  {{BLE, none, true, "session open"}, {UDP, none, false, "session open over UDP"}},
-		986:  {{BLE, none, false, "keepalive without flag"}, {BLE, Policy{Keepalive: true}, true, "keepalive with --keepalive"}},
-		995:  {{BLE, none, true, "pair"}, {TCPPoke, none, true, "poke"}, {UDP, none, false, "pair over UDP"}},
-		1020: {{BLE, none, false, "ConnectToWiFi — removed, code never sends it to a camera with creds"}},
-		1025: {{BLE, none, true, "get SSID"}},
-		1030: {{BLE, none, true, "get password"}},
-		1038: {{BLE, none, false, "get MAC — not needed"}},
-		1072: {{UDP, none, false, "drone session open"}},
-		1107: {{UDP, none, false, "drone list template"}},
+	want := map[string][]verdict{
+		"list-query-sd":              {{UDP, none, true, "list query SD"}, {BLE, none, false, "list over BLE"}},
+		"list-release-sd":            {{UDP, none, true, "release ctr 1"}},
+		"list-query-page-2":          {{UDP, none, true, "next page"}},
+		"list-query-page-3":          {{UDP, none, true, "page after"}},
+		"delete":                     {{UDP, none, false, "DELETE"}, {UDP, Policy{true, true}, false, "DELETE even with every flag"}},
+		"favourite":                  {{UDP, none, false, "favourite"}},
+		"playback-enter":             {{UDP, none, true, "enter playback"}},
+		"device-info":                {{UDP, none, true, "device info"}},
+		"register-15b":               {{UDP, none, true, "register (doc 15-byte variant)"}},
+		"gimbal-init":                {{UDP, none, true, "gimbal init"}},
+		"subscribe-cam-status":       {{UDP, none, false, "0x00/0x99 subscription — skipped by design"}},
+		"get-version":                {{UDP, none, false, "get version — not needed"}},
+		"record-start":               {{UDP, none, false, "start recording"}, {BLE, none, false, "start recording over BLE"}},
+		"record-stop":                {{UDP, none, false, "stop recording"}},
+		"mode-slowmo":                {{UDP, none, false, "shooting mode"}},
+		"mode-video":                 {{UDP, none, false, "shooting mode"}},
+		"mode-timelapse":             {{UDP, none, false, "shooting mode"}},
+		"mode-photo":                 {{UDP, none, false, "shooting mode"}},
+		"mode-hyperlapse":            {{UDP, none, false, "shooting mode"}},
+		"mode-supernight":            {{UDP, none, false, "shooting mode"}},
+		"mode-panorama":              {{UDP, none, false, "shooting mode"}},
+		"param-get-fov":              {{UDP, none, false, "param GET"}},
+		"param-set-fov-wide":         {{UDP, none, false, "param SET"}, {BLE, Policy{true, true}, false, "param SET with flags"}},
+		"param-set-fov-natural-wide": {{UDP, none, false, "param SET"}},
+		"param-set-iso-800":          {{UDP, none, false, "param SET"}},
+		"param-set-iso-1600":         {{UDP, none, false, "param SET"}},
+		"param-get-0014":             {{UDP, none, false, "param GET"}},
+		"state-query":                {{UDP, none, false, "state query"}},
+		"status-poll":                {{UDP, none, false, "status poll"}},
+		"set-time":                   {{UDP, none, false, "set time without flag"}, {UDP, Policy{SyncTime: true}, true, "set time with --sync-time"}, {BLE, Policy{SyncTime: true}, false, "set time over BLE"}},
+		"ble-session-open":           {{BLE, none, true, "session open"}, {UDP, none, false, "session open over UDP"}},
+		"ble-keepalive":              {{BLE, none, false, "keepalive without flag"}, {BLE, Policy{Keepalive: true}, true, "keepalive with --keepalive"}},
+		"ble-pair":                   {{BLE, none, true, "pair"}, {TCPPoke, none, true, "poke"}, {UDP, none, false, "pair over UDP"}},
+		"ble-connect-wifi":           {{BLE, none, false, "ConnectToWiFi — removed, code never sends it to a camera with creds"}},
+		"ble-get-ssid":               {{BLE, none, true, "get SSID"}},
+		"ble-get-password":           {{BLE, none, true, "get password"}},
+		"ble-get-mac":                {{BLE, none, false, "get MAC — not needed"}},
+		"drone-session-open":         {{UDP, none, false, "drone session open"}},
+		"drone-list-query":           {{UDP, none, false, "drone list template"}},
 	}
-	for _, v := range docframes.Vectors {
-		vs, ok := want[v.Line]
+	frames := capturedFrames(t)
+	if len(frames) != len(want) {
+		t.Errorf("%d captured frames, %d verdicts", len(frames), len(want))
+	}
+	for name, raw := range frames {
+		vs, ok := want[name]
 		if !ok {
-			t.Errorf("MP:%d (%s) has no expected verdict — classify it", v.Line, v.Note)
+			t.Errorf("%s has no expected verdict — classify it", name)
 			continue
 		}
 		for _, w := range vs {
-			err := w.pol.CheckRaw(w.tr, v.Bytes())
+			err := w.pol.CheckRaw(w.tr, raw)
 			if (err == nil) != w.ok {
-				t.Errorf("MP:%d %s on %s %+v: allowed=%v, want %v (err: %v)", v.Line, w.note, w.tr, w.pol, err == nil, w.ok, err)
+				t.Errorf("%s (%s) on %s %+v: allowed=%v, want %v (err: %v)", name, w.note, w.tr, w.pol, err == nil, w.ok, err)
 			}
 			if err != nil && !errors.Is(err, ErrBlocked) {
-				t.Errorf("MP:%d: error does not wrap ErrBlocked: %v", v.Line, err)
+				t.Errorf("%s: error does not wrap ErrBlocked: %v", name, err)
 			}
 		}
 	}
@@ -83,23 +89,42 @@ func frame(set, id, recv, flags uint8, payload []byte) duml.Frame {
 
 func hexb(t *testing.T, s string) []byte {
 	t.Helper()
-	f := docframes.Vector{Hex: s}
-	return f.Bytes()
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }
 
-// The frames osmo-sync builds itself, byte-for-byte as the reference code.
-func TestReferencePayloadsAllowed(t *testing.T) {
+// capturedFrames reads the duml package's captured frames ("<name> <hex>" per line).
+func capturedFrames(t *testing.T) map[string][]byte {
+	t.Helper()
+	data, err := os.ReadFile("../duml/testdata/frames.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string][]byte{}
+	for _, ln := range strings.Split(string(data), "\n") {
+		if f := strings.Fields(ln); len(f) == 2 && !strings.HasPrefix(f[0], "#") {
+			out[f[0]] = hexb(t, f[1])
+		}
+	}
+	return out
+}
+
+// The frames osmo-sync builds itself.
+func TestOwnPayloadsAllowed(t *testing.T) {
 	p := Policy{}
 	cases := []struct {
 		name string
 		tr   Transport
 		f    duml.Frame
 	}{
-		{"presence (code, 14 B) CameraSession.kt:100", UDP, frame(0x00, 0x88, duml.AddrDM368, duml.FlagRequest, hexb(t, "170046237c415050000000000002"))},
-		{"device info OsmoCommands.kt:106", UDP, frame(0x00, 0x81, duml.AddrDM368ID2, duml.FlagCmdType4, appDeviceInfo)},
+		{"presence (14 B)", UDP, frame(0x00, 0x88, duml.AddrDM368, duml.FlagRequest, hexb(t, "170046237c415050000000000002"))},
+		{"device info", UDP, frame(0x00, 0x81, duml.AddrDM368ID2, duml.FlagCmdType4, appDeviceInfo)},
 		{"exit playback", UDP, frame(0x02, 0x0C, duml.AddrCamera, duml.FlagRequest, []byte{1, 1, 0, 0})},
 		{"release ctr 2", UDP, frame(0x00, 0x26, duml.AddrCamera, duml.FlagRequest, hexb(t, "4a040e1002000000000001000000"))},
-		{"proceed ctr 1 CameraSession.kt:273", UDP, frame(0x00, 0x26, duml.AddrCamera, duml.FlagRequest, hexb(t, "4a020f100100000000000000000000"))},
+		{"proceed ctr 1", UDP, frame(0x00, 0x26, duml.AddrCamera, duml.FlagRequest, hexb(t, "4a020f100100000000000000000000"))},
 		{"internal query, cursor 0x40000001", UDP, frame(0x00, 0x26, duml.AddrCamera, duml.FlagRequest, hexb(t, "4a002a10020000000000010000402d000d0100ffffffffffffffff000100000000000000000000000000"))},
 		{"wake 53/10", BLE, frame(0x53, 0x10, duml.AddrSession1C, duml.FlagRequest, []byte{0, 0, 0, 0})},
 		{"reply to camera request", BLE, duml.Frame{Sender: duml.AddrWiFi, Receiver: duml.AddrApp, Flags: duml.FlagResponse, CmdSet: 0x07, CmdID: 0x46, Payload: []byte{1}}},
@@ -118,7 +143,7 @@ func TestRefused(t *testing.T) {
 		tr   Transport
 		f    duml.Frame
 	}{
-		// CameraSession.kt:678 — the raw group template, counter still 0x19 (every call site sets 1).
+		// The raw group template with counter 0x19: only counter 1 is allowed.
 		{"group expand with ctr 0x19", UDP, frame(0x00, 0x26, duml.AddrCamera, duml.FlagRequest, hexb(t, "4a002a10190000000000804710400600100100ffffffffffffffff000100000000000000000000010000"))},
 		{"query with @16=0x10", UDP, frame(0x00, 0x26, duml.AddrCamera, duml.FlagRequest, hexb(t, "4a002a10010000000000010000002d00100100ffffffffffffffff000100000000000000000000000000"))},
 		{"query ctr 3", UDP, frame(0x00, 0x26, duml.AddrCamera, duml.FlagRequest, hexb(t, "4a002a10030000000000010000002d000d0100ffffffffffffffff000100000000000000000000000000"))},
@@ -146,7 +171,7 @@ func TestRefused(t *testing.T) {
 	}
 }
 
-// The group-expand query (MP:272-298, CameraSession.kt:677-686) is allowed with any
+// The group-expand query is allowed with any
 // handle and limit, counter 1 only, and nothing else may change.
 func TestGroupExpandQuery(t *testing.T) {
 	mk := func(edit func(b []byte)) duml.Frame {

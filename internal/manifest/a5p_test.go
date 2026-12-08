@@ -8,7 +8,7 @@ import (
 )
 
 // testdata/a5p_internal_37.bin: `list --dump-manifest` from the user's Action 5 Pro,
-// 2026-12-08 (docs §9.18). Internal storage, 37 videos; SD answered d8 + an empty start.
+// 2026-12-08 (docs §5). Internal storage, 37 videos; SD answered d8 + an empty start.
 func TestA5PDump(t *testing.T) {
 	raw, err := os.ReadFile("testdata/a5p_internal_37.bin")
 	if err != nil {
@@ -22,7 +22,7 @@ func TestA5PDump(t *testing.T) {
 		t.Errorf("SD answer %v", a)
 	}
 	b := Bytes(frames, CtrInternal)
-	// This firmware writes the record count at offset 0 (MP:108 saw 0 on another A5P).
+	// This firmware writes the record count at offset 0 (other A5P firmware has been seen writing 0 there).
 	if Declared(b) != 37 || CountPaths(b) != 37 || !HasEndMarker(b) {
 		t.Errorf("declared %d, paths %d, end marker %v", Declared(b), CountPaths(b), HasEndMarker(b))
 	}
@@ -46,7 +46,7 @@ func TestA5PDump(t *testing.T) {
 		if f.Name() == "DJI_20261204144000_0118_D.MP4" && (f.Size != 813913428 || f.Handle != 0x40040760 || f.Duration != 179) {
 			t.Errorf("0118: %+v", f)
 		}
-		// The FAT time at T−18 (MP:322) agrees with the name's timestamp on every record,
+		// The FAT time at T−18 agrees with the name's timestamp on every record,
 		// within FAT's 2 s resolution.
 		if tk, _ := f.Taken(); f.MTime.IsZero() || tk.Sub(f.MTime) < 0 || tk.Sub(f.MTime) >= 2*time.Second {
 			t.Errorf("%s: FAT time %v, name %v", f.Name(), f.MTime, tk)
@@ -56,7 +56,7 @@ func TestA5PDump(t *testing.T) {
 			t.Errorf("%s: size hint %d", f.Name(), f.SizeHint)
 		}
 	}
-	// The two clips over 4 GiB carry 0 in the u32 size (§9.18): size unknown, from HTTP later.
+	// The two clips over 4 GiB carry 0 in the u32 size (docs §5.5): size unknown, from HTTP later.
 	want := map[string]int{"DJI_20261204145815_0119_D.MP4": 1176, "DJI_20261204165751_0123_D.MP4": 1214}
 	if len(unsized) != 2 || unsized["DJI_20261204145815_0119_D.MP4"] != want["DJI_20261204145815_0119_D.MP4"] ||
 		unsized["DJI_20261204165751_0123_D.MP4"] != want["DJI_20261204165751_0123_D.MP4"] {
@@ -65,7 +65,7 @@ func TestA5PDump(t *testing.T) {
 }
 
 // testdata/a5p_series_41.bin: the A5P list (41 internal records) plus the group-expand
-// answer for burst 0135, from `list --dump-manifest` on 2026-12-08 (notes §9.21).
+// answer for burst 0135, from `list --dump-manifest` on 2026-12-08 (docs §5.7).
 func TestA5PBurstExpand(t *testing.T) {
 	raw, err := os.ReadFile("testdata/a5p_series_41.bin")
 	if err != nil {

@@ -5,7 +5,7 @@ import (
 	"fmt"
 )
 
-// Battery is the 0x0D/0x02 push from the battery (0x05) at ~1 Hz. MP:928-936.
+// Battery is the 0x0D/0x02 push from the battery (0x05) at ~1 Hz.
 type Battery struct {
 	MilliVolts int // u16-LE @1
 	MilliAmps  int // i32-LE @5, negative = discharging

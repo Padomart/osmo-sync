@@ -1,9 +1,7 @@
 // Package ble talks to the camera over Bluetooth LE (CoreBluetooth via
 // tinygo.org/x/bluetooth).
 //
-// Protocol per Osmosis (MIT, Konrad Iturbe), https://github.com/KonradIT/osmosis;
-// see THIRD_PARTY_LICENSES and docs/protocol-notes.md §2.
-// $SRC below = reference/osmosis/app/src/main/java/dev/konraditurbe/osmosis.
+// See docs/protocol-notes.md §2.
 package ble
 
 import (
@@ -12,7 +10,7 @@ import (
 )
 
 // DJI manufacturer company IDs as CoreBluetooth reports them (little-endian on air).
-// $SRC/ble/BleConstants.kt:13-22.
+
 const (
 	CompanyDJI     uint16 = 0x08AA
 	CompanyDJIAlt  uint16 = 0xF7AA
@@ -25,18 +23,18 @@ func IsDJICompany(cid uint16) bool {
 }
 
 // ModelAction5Pro is the classic advert model id of the Osmo Action 5 Pro.
-// $SRC/ble/BleConstants.kt:33, MEDIA_PROTOCOL.md:69.
+
 const ModelAction5Pro = 0x0015
 
-// modelNames: $SRC/ble/BleConstants.kt:28-44.
+// modelNames maps the classic model id to the camera's name.
 var modelNames = map[int]string{
 	0x0006: "OsmoAction", 0x0010: "OsmoAction2", 0x0012: "OsmoAction3", 0x0014: "OsmoAction4",
 	0x0015: "OsmoAction5Pro", 0x0017: "Osmo360", 0x0018: "OsmoAction6", 0x0019: "OsmoNano",
 	0x0020: "OsmoPocket3", 0x0021: "OsmoPocket4", 0x0022: "OsmoPocket4Pro",
 }
 
-// productTypeToModel maps the new-format 16-bit product type onto the classic id.
-// $SRC/ble/BleAdvert.kt:48-61 (235 = AC204 = Action 5 Pro).
+// productTypeToModel maps the new-format 16-bit product type onto the classic id
+// (235 = AC204 = Action 5 Pro).
 var productTypeToModel = map[int]int{
 	40: 0x0006, 143: 0x0010, 231: 0x0012, 203: 0x0014, 235: 0x0015, 224: 0x0017,
 	223: 0x0018, 222: 0x0019, 145: 0x0020, 219: 0x0021, 218: 0x0022, 229: 0x0087,
@@ -49,7 +47,7 @@ type Advert struct {
 	ProductType int  // raw product type, -1 if absent
 }
 
-// DecodeAdvert implements $SRC/ble/BleAdvert.kt:70-106:
+// DecodeAdvert reads DJI manufacturer data:
 //   - if payload[5] & 0x04 and len ≥ 12: product type = u16-LE @10, mapped to a model id;
 //   - otherwise the classic model id is payload[0] (one byte; 0 means "none").
 func DecodeAdvert(payload []byte) Advert {
@@ -84,7 +82,7 @@ func (a Advert) ModelName() string {
 }
 
 // LooksLikeCamera: DJI company id, or a name containing osmo/nano/dji.
-// $SRC/ble/OsmoScanner.kt:99-102, $SRC/ble/Brand.kt:20-27.
+
 func LooksLikeCamera(name string, djiCompany bool) bool {
 	if djiCompany {
 		return true

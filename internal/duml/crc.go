@@ -1,15 +1,14 @@
 package duml
 
 // DUML checksums. Both are reflected (LSB-first) CRCs with no final XOR.
-// Parameters: $SRC/duml/DjiCrc.kt:7-31 (protocol per Osmosis, MIT, Konrad Iturbe).
 //
 //	CRC8  reflected init 0x77,   poly 0x8C   (= spec poly 0x31,   init 0xEE,   refin/refout)
 //	CRC16 reflected init 0x3692, poly 0x8408 (= spec poly 0x1021, init 0x496C, refin/refout)
 const (
-	crc8Init  = 0x77   // DjiCrc.kt:9
-	crc8Poly  = 0x8C   // DjiCrc.kt:9
-	crc16Init = 0x3692 // DjiCrc.kt:21
-	crc16Poly = 0x8408 // DjiCrc.kt:21
+	crc8Init  = 0x77
+	crc8Poly  = 0x8C
+	crc16Init = 0x3692
+	crc16Poly = 0x8408
 )
 
 var (

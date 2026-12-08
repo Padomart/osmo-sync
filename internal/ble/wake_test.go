@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"osmo-sync/internal/config"
 	"osmo-sync/internal/duml"
 	"osmo-sync/internal/safety"
 )
@@ -25,7 +26,7 @@ var fast = Timings{
 	Keepalive:   10 * time.Millisecond,
 }
 
-// fakeCam answers like an Action 5 Pro, per the reference. Every frame it receives
+// fakeCam answers like an Action 5 Pro. Every frame it receives
 // must pass the safety policy, exactly as on the real link.
 type fakeCam struct {
 	t      *testing.T
@@ -144,7 +145,7 @@ func TestWakeAlreadyPaired(t *testing.T) {
 	if res.Pair != PairAlready || res.SSID != "OsmoAction5Pro-ABCD" || res.Password != "12345678" || !bytes.Equal(res.WakeReply, []byte{1, 0, 0, 0}) {
 		t.Fatalf("result %+v", res)
 	}
-	// The reference order: 2b → 45 → 53/10 → 07/07 → 07/0e, nothing else.
+	// The order: 2b → 45 → 53/10 → 07/07 → 07/0e, nothing else.
 	if got := c.cmds(); !equal(got, []string{"00/2b", "07/45", "53/10", "07/07", "07/0e"}) {
 		t.Fatalf("sent %v", got)
 	}
@@ -203,7 +204,7 @@ func TestWakeNoPairReply(t *testing.T) {
 			n++
 		}
 	}
-	if n != 3 { // first + two retries, MainActivity.kt:2208
+	if n != 3 { // first + two retries
 		t.Fatalf("SetPairingPIN sent %d times, want 3", n)
 	}
 }
@@ -249,10 +250,10 @@ func TestKeepaliveOnlyWhenEnabled(t *testing.T) {
 	}
 }
 
-// The reference's own pairing frame (MP:995) is what SetPairingPIN builds for the
-// Osmosis identifier, byte for byte apart from the message id.
+// A captured pairing frame is what SetPairingPIN builds for the shared identifier,
+// byte for byte apart from the message id.
 func TestSetPairingPINMatchesCapture(t *testing.T) {
-	f, err := SetPairingPIN("284ae5b8d76b3375a04a6417ad71bea3")
+	f, err := SetPairingPIN(config.SharedIdentifier)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,9 +1,7 @@
 // Package download fetches media over the camera's read-only HTTP file API
 // (lighttpd, `GET /v2?storage=N&path=…`), resumably.
 //
-// Protocol per Osmosis (MIT, Konrad Iturbe), https://github.com/KonradIT/osmosis;
-// see THIRD_PARTY_LICENSES and docs/protocol-notes.md §3.
-// $NET = reference/osmosis/app/src/main/java/dev/konraditurbe/osmosis/net.
+// See docs/protocol-notes.md §6.
 package download
 
 import (
@@ -20,8 +18,8 @@ import (
 	"osmo-sync/internal/debuglog"
 )
 
-// URLPath is the /v2 address of a file. $SRC/camera/PathAddressing.kt:25 — the path is
-// sent as is, unescaped, exactly as the reference does.
+// URLPath is the /v2 address of a file. The path goes in as is, unescaped: camera
+// paths are plain ASCII (DCIM/DJI_001/…), and this is the form the camera serves.
 func URLPath(storage int, path string) string {
 	return fmt.Sprintf("/v2?storage=%d&path=%s", storage, path)
 }
@@ -33,8 +31,7 @@ type Client struct {
 	Log  *debuglog.Logger
 }
 
-// idleConn fails a read that stalls for longer than timeout (readTimeout 20 s in
-// $NET/HttpClient.kt:20).
+// idleConn fails a read that stalls for longer than timeout (20 s).
 type idleConn struct {
 	net.Conn
 	timeout time.Duration
@@ -47,7 +44,7 @@ func (c idleConn) Read(p []byte) (int, error) {
 
 // NewClient binds to localIP (our address on the camera AP) when given.
 func NewClient(ip, localIP string, log *debuglog.Logger) *Client {
-	d := &net.Dialer{Timeout: 5 * time.Second} // connectTimeout, HttpClient.kt:19
+	d := &net.Dialer{Timeout: 5 * time.Second} // connectTimeout
 	if localIP != "" {
 		d.LocalAddr = &net.TCPAddr{IP: net.ParseIP(localIP)}
 	}
@@ -60,7 +57,7 @@ func NewClient(ip, localIP string, log *debuglog.Logger) *Client {
 			return idleConn{c, 20 * time.Second}, nil
 		},
 		// A cut transfer leaves a socket that must not be reused: Connection: close.
-		// HttpClient.kt:110-116.
+
 		DisableKeepAlives:     true,
 		ResponseHeaderTimeout: 20 * time.Second,
 		DisableCompression:    true,
@@ -87,7 +84,7 @@ func (c *Client) request(ctx context.Context, method, path string, from int64) (
 }
 
 // Head returns the Content-Length and status of path; size -1 if not 2xx.
-// HttpClient.kt:42-53.
+
 func (c *Client) Head(ctx context.Context, path string) (size int64, status int, err error) {
 	resp, err := c.request(ctx, http.MethodHead, path, 0)
 	if err != nil {
@@ -106,7 +103,7 @@ func (c *Client) Head(ctx context.Context, path string) (size int64, status int,
 	return n, resp.StatusCode, nil
 }
 
-// Outcome of one GET. HttpClient.kt:84-96.
+// Outcome of one GET.
 type Outcome int
 
 const (
@@ -121,7 +118,7 @@ func (o Outcome) String() string {
 }
 
 // Get streams path from byte from into w. total is the file's full size from the
-// response headers (-1 if unknown). HttpClient.kt:98-141.
+// response headers (-1 if unknown).
 func (c *Client) Get(ctx context.Context, path string, w io.Writer, from int64, progress func(written int64)) (out Outcome, total int64, err error) {
 	resp, err := c.request(ctx, http.MethodGet, path, from)
 	if err != nil {

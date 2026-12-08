@@ -12,7 +12,7 @@ import (
 	"osmo-sync/internal/safety"
 )
 
-// record builds one Action-5-Pro-shaped CompositePack record (CompositeManifestTest.kt:111):
+// record builds one Action-5-Pro-shaped CompositePack record:
 // size · handle · dur · fps · res · 03 ff 19 06 · 5 bytes · 1a media path · 0d name.
 func record(handle uint32, size uint32, seq int, last bool) []byte {
 	base := fmt.Sprintf("DJI_20261201%06d_%04d_D_DOA5", 100000+seq, seq)
@@ -189,13 +189,13 @@ func TestQueryPayloadsPassTheAllowlist(t *testing.T) {
 			t.Errorf("%x: %v", p, err)
 		}
 	}
-	// $CS:532-540 with cursor 0x40000001.
+	// The newest-page internal query: cursor 0x40000001.
 	if got := fmt.Sprintf("%x", QueryPayload(2, NewestInternal)); got != "4a002a10020000000000010000402d000d0100ffffffffffffffff000100000000000000000000000000" {
 		t.Fatalf("query %s", got)
 	}
 }
 
-// A camera that hears nothing vs. a camera with nothing on it (notes §9.22).
+// A camera that hears nothing vs. a camera with nothing on it (docs §4.8).
 func TestListerNoAnswer(t *testing.T) {
 	run := func(deaf bool) *Lister {
 		cam := &fakeCam{t: t}

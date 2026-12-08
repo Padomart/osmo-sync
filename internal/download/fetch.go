@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// Resume limits. $NET/MediaDownloader.kt:296-330.
+// Resume limits.
 const (
 	MaxResumes    = 20                     // attempts per file, a runaway guard
 	MaxBarren     = 5                      // consecutive attempts that moved no bytes
@@ -36,7 +36,8 @@ const (
 // or MaxResumes in all). The .part file is kept for the next run.
 var ErrStalled = errors.New("transfer stalled; the partial file is kept and resumes on the next run")
 
-// Fetcher runs jobs with the reference's resume loop.
+// Fetcher runs jobs with a resume loop: retry, resume from the partial file, give up
+// only after several attempts in a row without progress.
 type Fetcher struct {
 	C     *Client
 	Sleep func(ctx context.Context, d time.Duration) error // replaceable in tests
@@ -73,9 +74,8 @@ func fileSize(path string) int64 {
 // Fetch downloads j into j.Dest+".part", resuming an existing .part with a Range request,
 // and renames it to j.Dest when complete. progress gets (bytes on disk, expected total).
 //
-// As in the reference, HTTP 404/500 and mid-stream cuts are transient on this firmware:
-// only MaxBarren attempts in a row without progress end the job
-// ($NET/MediaDownloader.kt:108-150).
+// HTTP 404/500 and mid-stream cuts are transient on this firmware:
+// only MaxBarren attempts in a row without progress end the job.
 func (f *Fetcher) Fetch(ctx context.Context, j Job, progress func(done, total int64)) error {
 	if err := os.MkdirAll(filepath.Dir(j.Dest), 0o755); err != nil {
 		return err

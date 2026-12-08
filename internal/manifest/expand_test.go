@@ -13,13 +13,13 @@ import (
 )
 
 func TestExpanderLoopRecording(t *testing.T) {
-	raw, _ := os.ReadFile("testdata/osmosis/nano_loop_internal_37.bin")
+	raw, _ := os.ReadFile("testdata/models/nano_loop_internal_37.bin")
 	files := Decode(Merged(raw), StoreInternal)
 	leads := Leads(files)
 	if len(files) != 37 || len(leads) != 1 {
 		t.Fatalf("%d files, %d leads", len(files), len(leads))
 	}
-	reply, _ := os.ReadFile("testdata/osmosis/nano_loop_expand.bin")
+	reply, _ := os.ReadFile("testdata/models/nano_loop_expand.bin")
 	manifest := Merged(reply)
 
 	cam := &fakeCam{t: t}

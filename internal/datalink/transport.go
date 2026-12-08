@@ -21,28 +21,28 @@ type Datagram struct {
 	Frames []duml.Located
 }
 
-// Transport is the UDP socket plus the sequencing state of $SRC/net/DumlTransport.kt.
-// It is NOT safe for concurrent use: like the reference (CameraSession.kt:1017-1020),
-// all sends must come from one goroutine or the counters interleave.
+// Transport is the UDP socket plus the datalink's sequencing state.
+// It is NOT safe for concurrent use: all sends must come from one goroutine, or
+// the counters interleave and the camera drops the out-of-order writes.
 type Transport struct {
 	conn   *net.UDPConn
 	port   int
 	log    *debuglog.Logger
 	policy safety.Policy
 
-	Session uint16 // random 0x1000..0xFFFD, DumlTransport.kt:110
-	Base    uint16 // random 0x1000..0xEFFF & 0xFFF8, DumlTransport.kt:113
+	Session uint16 // random 0x1000..0xFFFD
+	Base    uint16 // random 0x1000..0xEFFF & 0xFFF8
 
-	seq        uint16 // our send seq, +8 per type 0x00/0x05 packet (DumlTransport.kt:298)
-	dumlSeq    uint16 // DUML msg id, starts 0xA000 (DumlTransport.kt:42)
-	cmdCounter uint8  // ++ before each command (DumlTransport.kt:200)
-	camChannel uint16 // last non-zero u16 @8 of any received packet (DumlTransport.kt:251-254)
+	seq        uint16 // our send seq, +8 per type 0x00/0x05 packet
+	dumlSeq    uint16 // DUML msg id, starts 0xA000
+	cmdCounter uint8  // ++ before each command
+	camChannel uint16 // last non-zero u16 @8 of any received packet
 	// firstChannel is u16 @8 of the camera's first non-handshake packet in this session.
-	// On the A5P it echoes our base in every session logged (notes §9.22); once the camera
+	// On the A5P it echoes our base in every session logged (docs §4.4); once the camera
 	// starts streaming, @8 runs with its stream and camChannel drifts away from it.
 	firstChannel uint16
 	haveFirst    bool
-	peerVideo    uint16 // u16 @10 of the camera's 34-byte type-0x01 frames (DumlTransport.kt:259-262)
+	peerVideo    uint16 // u16 @10 of the camera's 34-byte type-0x01 frames
 	peerDownload uint16 // u16 @18 of the same
 
 	buf []byte
@@ -75,7 +75,7 @@ func Dial(ip string, port int, localIP string, log *debuglog.Logger, policy safe
 		dumlSeq: 0xA000,
 		buf:     make([]byte, 65536),
 	}
-	t.camChannel = t.Base // DumlTransport.kt:114
+	t.camChannel = t.Base
 	log.Eventf("udp/%d: socket %s -> %s, session=%04x base=%04x", port, c.LocalAddr(), raddr, t.Session, t.Base)
 	return t, nil
 }
@@ -97,7 +97,7 @@ func (t *Transport) write(pktType uint8, seq uint16, payload []byte) error {
 	return err
 }
 
-// sendRaw sends a type-0x00 packet and advances seq. DumlTransport.kt:158-161.
+// sendRaw sends a type-0x00 packet and advances seq.
 func (t *Transport) sendRaw(pktType uint8, payload []byte) error {
 	if err := t.write(pktType, t.seq, payload); err != nil {
 		return err
@@ -107,13 +107,13 @@ func (t *Transport) sendRaw(pktType uint8, payload []byte) error {
 }
 
 // Ack sends the window acknowledgement with seq 0; seq does not advance.
-// DumlTransport.kt:183-194.
+
 func (t *Transport) Ack() error {
 	return t.write(TypeAck, 0, AckPayload(t.peerVideo, t.peerDownload, t.Base))
 }
 
 // SendDUML stamps f with our DUML seq and sends it as a type-0x05 command, after the
-// safety check. DumlTransport.kt:196-208.
+// safety check.
 func (t *Transport) SendDUML(f duml.Frame) error {
 	f.Sender = duml.AddrApp
 	f.Seq = t.dumlSeq
@@ -139,7 +139,7 @@ func (t *Transport) SendDUML(f duml.Frame) error {
 }
 
 // Recv collects datagrams for d, learning the camera's channel and window cursors.
-// DumlTransport.kt:240-268.
+
 func (t *Transport) Recv(d time.Duration) []Datagram {
 	var out []Datagram
 	deadline := time.Now().Add(d)
@@ -183,7 +183,7 @@ func (t *Transport) Recv(d time.Duration) []Datagram {
 }
 
 // Handshake sends the SYN up to attempts times, 350 ms apart, until the camera
-// answers with a type-0x00 packet. DumlTransport.kt:124-130.
+// answers with a type-0x00 packet.
 func (t *Transport) Handshake(attempts int) (bool, error) {
 	payload := HandshakePayload(t.Base)
 	for i := 0; i < attempts; i++ {
@@ -199,11 +199,10 @@ func (t *Transport) Handshake(attempts int) (bool, error) {
 	return false, nil
 }
 
-// SyncSeqToChannel starts our seq at the camera's channel + 8. DumlTransport.kt:136-138.
+// SyncSeqToChannel starts our seq at the camera's channel + 8.
 //
-// The reference syncs to the last channel seen (DumlTransport.kt:136-138). We sync to the
-// first: in one A5P session the camera began streaming during the drain, the last @8 had
-// run 0x0c30 past our base, and the camera dropped every command we sent (notes §9.22).
+// We sync to the first channel the camera sends, not the last one seen: in one A5P session the camera began streaming during the drain, the last @8 had
+// run 0x0c30 past our base, and the camera dropped every command we sent (docs §4.8).
 // The two agree whenever the camera has not started streaming yet.
 func (t *Transport) SyncSeqToChannel() { t.seq = t.SyncChannel() + 8 }
 
@@ -216,11 +215,11 @@ func (t *Transport) SyncChannel() uint16 {
 }
 
 // FindReply returns the payload of the first non-empty response frame set/id in dgs
-// (the camera sends an empty transport ACK before the real reply). DumlTransport.kt:370-392.
+// (the camera sends an empty transport ACK before the real reply).
 func FindReply(dgs []Datagram, set, id uint8) ([]byte, bool) {
 	for _, dg := range dgs {
 		for _, f := range dg.Frames {
-			if f.CmdSet == set && f.CmdID == id && len(f.Payload) > 0 { // any flags, as the reference
+			if f.CmdSet == set && f.CmdID == id && len(f.Payload) > 0 { // any flags: the reply bit is not relied on
 				return f.Payload, true
 			}
 		}

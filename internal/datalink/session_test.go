@@ -13,7 +13,7 @@ import (
 	"osmo-sync/internal/safety"
 )
 
-// fakeCamera is a UDP peer that behaves like the reference describes the A5P.
+// fakeCamera is a UDP peer that behaves like the A5P.
 type fakeCamera struct {
 	t       *testing.T
 	conn    *net.UDPConn
@@ -25,7 +25,7 @@ type fakeCamera struct {
 	acks    [][]byte
 	inPlay  bool
 	session uint16 // echoed from our handshake, as the A5P does
-	deaf    bool   // drops every command, as the wedged A5P session did (notes §9.22)
+	deaf    bool   // drops every command, as the deaf A5P session did (docs §4.8)
 }
 
 func startFake(t *testing.T) *fakeCamera {

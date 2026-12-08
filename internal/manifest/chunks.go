@@ -1,9 +1,7 @@
 // Package manifest reassembles and decodes the camera's media list: the 0x00/0x27
 // chunk stream answering a 0x00/0x26 query, and the CompositePack records in it.
 //
-// Protocol per Osmosis (MIT, Konrad Iturbe), https://github.com/KonradIT/osmosis;
-// see THIRD_PARTY_LICENSES and docs/protocol-notes.md §5.
-// $CS = reference/osmosis/app/src/main/java/dev/konraditurbe/osmosis/camera/CameraSession.kt.
+// See docs/protocol-notes.md §5.
 package manifest
 
 import (
@@ -15,7 +13,7 @@ import (
 	"osmo-sync/internal/duml"
 )
 
-// Sub-header subtypes, byte +1 of every 0x00/0x27 payload. $CS:1720-1726, MP:175-177.
+// Sub-header subtypes, byte +1 of every 0x00/0x27 payload.
 const (
 	SubData  = 0x01
 	SubState = 0x03
@@ -23,12 +21,12 @@ const (
 )
 
 const (
-	subHeaderLen = 10     // $CS:1590-1592
-	lastChunk    = 0x1000 // u16 @+2 flag on the final data chunk ($CS:1786-1790)
-	countMax     = 512    // $CS:2607
+	subHeaderLen = 10
+	lastChunk    = 0x1000 // u16 @+2 flag on the final data chunk
+	countMax     = 512
 )
 
-// Frames walks raw bytes the way $CS:1595-1617 does: a frame at 0x55 is taken whole and
+// Frames walks raw bytes: a frame at 0x55 is taken whole and
 // skipped by its length; anything else advances one byte. We additionally require both
 // CRCs, so a 0x55 inside binary data cannot pass for a frame.
 func Frames(raw []byte) []duml.Frame {
@@ -69,7 +67,7 @@ func IsList(f duml.Frame) bool {
 }
 
 // Bytes concatenates the data chunks answering request counter ctr (ctr < 0: any), in
-// arrival order and without their 10-byte sub-headers. $CS:1586-1644.
+// arrival order and without their 10-byte sub-headers.
 func Bytes(frames []duml.Frame, ctr int) []byte {
 	var out []byte
 	for _, f := range frames {
@@ -81,7 +79,7 @@ func Bytes(frames []duml.Frame, ctr int) []byte {
 	return out
 }
 
-// Answer is how far the camera got answering one query. $CS:184-201, 1792-1812.
+// Answer is how far the camera got answering one query.
 type Answer int
 
 const (
@@ -96,7 +94,7 @@ func (a Answer) String() string {
 	return [...]string{"silent", "waiting", "empty", "streaming", "done"}[a]
 }
 
-// State reads the answer to ctr from frames. $CS:1792-1812.
+// State reads the answer to ctr from frames.
 func State(frames []duml.Frame, ctr int) Answer {
 	var start, state, data, closed bool
 	for _, f := range frames {
@@ -128,7 +126,7 @@ func State(frames []duml.Frame, ctr int) Answer {
 }
 
 // Census tallies list frames by counter and subtype, e.g. "ctr1={start=1} ctr2={data=17,state=1}".
-// Diagnostic, $CS:1720-1768.
+// Census counts the list frames per counter and sub-type, for the log.
 func Census(frames []duml.Frame) string {
 	t := map[int]map[int]int{}
 	for _, f := range frames {
@@ -163,7 +161,7 @@ func Census(frames []duml.Frame) string {
 }
 
 // HasEndMarker finds the `0c 01 0d` run that sits before the last record's name on a
-// store's final page (Mimo's isPageLastFile). $CS:1700-1710.
+// store's final page (Mimo's isPageLastFile).
 func HasEndMarker(b []byte) bool {
 	for i := 0; i+2 < len(b); i++ {
 		if b[i] == 0x0C && b[i+1] == 0x01 && b[i+2] == 0x0D {
@@ -174,7 +172,7 @@ func HasEndMarker(b []byte) bool {
 }
 
 // Declared is the u32-LE record count at offset 0, -1 if too short. The Action 5 Pro
-// writes 0 there (MP:108).
+// writes 0 there.
 func Declared(b []byte) int {
 	if len(b) < 4 {
 		return -1
@@ -182,7 +180,7 @@ func Declared(b []byte) int {
 	return int(binary.LittleEndian.Uint32(b))
 }
 
-// SliceInfo is what one store's answer looked like on the wire. $CS:160-183.
+// SliceInfo is what one store's answer looked like on the wire.
 type SliceInfo struct {
 	Declared  int
 	Records   int
@@ -190,12 +188,12 @@ type SliceInfo struct {
 	Answer    Answer
 }
 
-// Incomplete: fewer records than a plausible declared count. $CS:174-182.
+// Incomplete: fewer records than a plausible declared count.
 func (s SliceInfo) Incomplete() bool {
 	return s.Declared >= 1 && s.Declared <= countMax && s.Records < s.Declared
 }
 
-// Merged is the reference's whole-blob path ($CS:1636-1643): the reassembled chunks of
+// Merged is the whole-blob path: the reassembled chunks of
 // every counter, unless the blob itself carries more intact media paths (an already
 // assembled manifest, or a model that streams the list some other way).
 func Merged(raw []byte) []byte {

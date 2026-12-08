@@ -45,10 +45,10 @@ func init() {
 	})
 }
 
-// identifier picks the pairing identity: our own, or Osmosis' with --osmosis-identifier.
+// identifier picks the pairing identity: our own, or the shared one with --shared-identifier.
 func identifier(g *globals, cfg *config.Config) (id, label string) {
-	if g.osmosisIdentifier {
-		return config.OsmosisIdentifier, "Osmosis identifier"
+	if g.sharedIdentifier {
+		return config.SharedIdentifier, "shared identifier"
 	}
 	return cfg.Identifier, "own identifier"
 }
@@ -77,8 +77,8 @@ func wakeCamera(ctx context.Context, g *globals, log *debuglog.Logger, cfg *conf
 		},
 	})
 	switch {
-	case errors.Is(err, ble.ErrNoPairReply) && !g.osmosisIdentifier:
-		err = fmt.Errorf("%w; try again, or with --osmosis-identifier", err)
+	case errors.Is(err, ble.ErrNoPairReply) && !g.sharedIdentifier:
+		err = fmt.Errorf("%w; try again, or with --shared-identifier", err)
 	case errors.Is(err, ble.ErrNoCreds) && res.Pair != ble.PairNone:
 		// Paired but no credentials: remember the pairing anyway.
 		saveCamera(cfg, cam, ident, res)

@@ -17,13 +17,13 @@ type File struct {
 	Size      int64     // bytes, 0 = unknown
 	Duration  int       // seconds, videos
 	Handle    uint32    // camera handle; 0 = none. Only used as a page cursor, never to delete.
-	CmdHandle uint32    // base + seq*step fitted over the list ($CS:1999-2058); the group-expand handle
+	CmdHandle uint32    // base + seq*step fitted over the list; the group-expand handle
 	Candidate uint32    // handle at the fixed tag position, trusted only when the fit agrees
 	MediaType int       // 0x00 still, 0x03 video, 0x04 panorama, -1 unknown
 	Store     int       // 0 SD, 1 internal (from the query counter), -1 unknown
-	MTime     time.Time // FAT/DOS time @ T−18 (MP:322), camera-local; zero if absent
+	MTime     time.Time // FAT/DOS time @ T−18, camera-local; zero if absent
 	// SizeHint is NOT used for decisions: a candidate u64 size for clips over 4 GiB,
-	// whose u32 size is 0 (docs §9.18). pull logs it next to the HTTP size to verify it.
+	// whose u32 size is 0 (docs §5.5). pull logs it next to the HTTP size to verify it.
 	SizeHint int64
 
 	group int // list within one manifest (0, or 1 past the declared count)
@@ -47,7 +47,7 @@ func (f File) ProxyPath() string {
 func (f File) IsVideo() bool { return videoExts[f.Ext] }
 
 // GroupKey is the series base of `<base>_NNN.<ext>` (burst, interval, loop chapters),
-// "" for a single file. $SRC/core/CameraFile.kt:159.
+// "" for a single file.
 func (f File) GroupKey() string {
 	if m := groupRe.FindStringSubmatch(f.Name()); m != nil {
 		return m[1]
@@ -55,7 +55,7 @@ func (f File) GroupKey() string {
 	return ""
 }
 
-// SubIndex is the NNN of a series member, 0 otherwise. $SRC/core/CameraFile.kt:157.
+// SubIndex is the NNN of a series member, 0 otherwise.
 func (f File) SubIndex() int {
 	m := subRe.FindStringSubmatch(f.Name())
 	if m == nil {
@@ -66,10 +66,10 @@ func (f File) SubIndex() int {
 }
 
 var (
-	groupRe = regexp.MustCompile(`^(.+)_\d{3}\.\w+$`) // CameraFile.kt:159
-	subRe   = regexp.MustCompile(`_(\d{3})\.\w+$`)    // CameraFile.kt:157
-	stampRe = regexp.MustCompile(`_(\d{14})_`)        // $SRC/core/CameraFile.kt:135
-	seqRe   = regexp.MustCompile(`_(\d{4})_D`)        // $SRC/core/CameraFile.kt:141-142
+	groupRe = regexp.MustCompile(`^(.+)_\d{3}\.\w+$`)
+	subRe   = regexp.MustCompile(`_(\d{3})\.\w+$`)
+	stampRe = regexp.MustCompile(`_(\d{14})_`)
+	seqRe   = regexp.MustCompile(`_(\d{4})_D`)
 )
 
 // Taken is the capture time encoded in the name (`<prefix>_YYYYMMDDhhmmss_NNNN_…`), in
@@ -93,7 +93,6 @@ func (f File) Seq() int {
 	return n
 }
 
-// $CS:74 and $CS:2088-2092.
 var (
 	videoExts = map[string]bool{"MP4": true, "MOV": true, "OSV": true, "INSV": true}
 	photoExts = map[string]bool{"JPG": true, "JPEG": true, "DNG": true, "HEIC": true}
@@ -113,7 +112,7 @@ type field struct {
 }
 
 // pathField reads `1a <total> 00 00 00 <sub> <ascii total-6>` at i when the value is
-// printable and starts with prefix. $CS:1916-1932.
+// printable and starts with prefix.
 func pathField(b []byte, i int, sub byte, prefix string) (field, bool) {
 	if i+6 > len(b) || b[i] != 0x1A || b[i+2] != 0 || b[i+3] != 0 || b[i+4] != 0 || b[i+5] != sub {
 		return field{}, false
@@ -134,7 +133,7 @@ func pathField(b []byte, i int, sub byte, prefix string) (field, bool) {
 	return field{i, i + 6 + n, s}, true
 }
 
-// CountPaths counts distinct media paths. $CS:1567-1575.
+// CountPaths counts distinct media paths.
 func CountPaths(b []byte) int {
 	seen := map[string]bool{}
 	for i := 0; i < len(b); {
@@ -149,7 +148,7 @@ func CountPaths(b []byte) int {
 }
 
 // Decode reads every CompositePack record of a reassembled manifest, anchored on the
-// media-path field; nothing depends on the filename prefix. $CS:1945-1970. Records are
+// media-path field; nothing depends on the filename prefix. Records are
 // deduplicated by path, in manifest order; Store is set to store.
 func Decode(b []byte, store int) []File {
 	var medias []field
@@ -162,7 +161,7 @@ func Decode(b []byte, store int) []File {
 		}
 	}
 	// Two lists back to back (SD then internal) when the leading count covers fewer records
-	// than there are: the records past it are the second list. $CS:2060-2070.
+	// than there are: the records past it are the second list.
 	boundary := -1
 	if d := Declared(b); d >= 1 && d < len(medias) {
 		boundary = d
@@ -192,11 +191,10 @@ func Decode(b []byte, store int) []File {
 }
 
 // resolve builds one record from its media-path field at self, looking in [lo, hi).
-// A port of $CS:2072-2267, reduced to what a downloader needs.
 func resolve(b []byte, mediaDir string, lo, hi, self int) File {
 	base := mediaDir[strings.LastIndexByte(mediaDir, '/')+1:]
 
-	// Extension: the `0d <len> <base>.<ext>` filename fields. $CS:2085-2100.
+	// Extension: the `0d <len> <base>.<ext>` filename fields.
 	ext, proxy := "", ""
 	for n := lo; n < hi-2; n++ {
 		if b[n] != 0x0D {
@@ -220,7 +218,7 @@ func resolve(b []byte, mediaDir string, lo, hi, self int) File {
 	isVideo := videoExts[ext]
 
 	// Handle marker `[03|00] [ff|fe] 19 06` at head+8, searched only up to this record's own
-	// path so a photo cannot borrow the next record's marker. $CS:2102-2136.
+	// path so a photo cannot borrow the next record's marker.
 	head := -1
 	markerEnd := hi
 	if self > lo && self <= hi {
@@ -234,12 +232,12 @@ func resolve(b []byte, mediaDir string, lo, hi, self int) File {
 		}
 	}
 	tagAtFixed := self >= 9 && self <= len(b) && b[self-7] == 0x19 && b[self-6] == 0x06
-	// Video with an unusual guard byte: the tag's fixed position. $CS:2137-2146.
+	// Video with an unusual guard byte: the tag's fixed position.
 	if head < 0 && isVideo && self >= 21 && tagAtFixed && b[self-9] == 0x03 {
 		head = self - 17
 	}
 
-	// Photo size: u32 @ (19 06) − 14, at the fixed position first, else scanned. $CS:2150-2194.
+	// Photo size: u32 @ (19 06) − 14, at the fixed position first, else scanned.
 	var photoSize int64
 	if !isVideo {
 		if self >= 21 && tagAtFixed {
@@ -262,13 +260,13 @@ func resolve(b []byte, mediaDir string, lo, hi, self int) File {
 	if head >= 0 {
 		f.Handle = u32(b, head)
 	}
-	// Video size u32 @ head−4 (= marker−12), photo from its own marker. $CS:2198-2201.
+	// Video size u32 @ head−4 (= marker−12), photo from its own marker.
 	if isVideo && head >= 4 {
 		f.Size = int64(u32(b, head-4))
 	} else if !isVideo {
 		f.Size = photoSize
 	}
-	// Duration u16 @ head+4. $CS:2214-2219.
+	// Duration u16 @ head+4.
 	if isVideo && head >= 0 && head+6 <= len(b) {
 		f.Duration = int(binary.LittleEndian.Uint16(b[head+4:]))
 	}
@@ -280,15 +278,15 @@ func resolve(b []byte, mediaDir string, lo, hi, self int) File {
 		tag = head + 10
 	}
 	if tag >= 18 {
-		f.MTime = fatTime(u32(b, tag-18)) // MP:322
+		f.MTime = fatTime(u32(b, tag-18))
 	}
 	if isVideo && f.Size == 0 && head >= 0 {
 		f.SizeHint = sizeHint(b, head, hi)
 	}
 	if tagAtFixed {
-		f.MediaType = int(b[self-9]) // $CS:2234-2241
+		f.MediaType = int(b[self-9])
 		if self >= 17 {
-			f.Candidate = u32(b, self-17) // $CS:2242-2250
+			f.Candidate = u32(b, self-17)
 		}
 	}
 	return f
@@ -296,7 +294,7 @@ func resolve(b []byte, mediaDir string, lo, hi, self int) File {
 
 // withFittedHandles fits handle = base + seq*step over the records that expose a handle
 // and uses it to (a) promote a fixed-position candidate the fit agrees with and (b) drop
-// a scanned handle the fit contradicts. $CS:1999-2058. Handles here are page cursors only.
+// a scanned handle the fit contradicts. Handles here are page cursors only.
 func withFittedHandles(files []File) []File {
 	out := append([]File(nil), files...)
 	for g := 0; g <= 1; g++ {
@@ -385,7 +383,7 @@ func fatTime(v uint32) time.Time {
 }
 
 // sizeHint looks for the `14 <u64-LE>` field seen only in the A5P's >4 GiB records
-// (docs §9.18). Unverified: reported, never used.
+// (docs §5.5). Confirmed on the A5P, but only reported: sizes come from HTTP.
 func sizeHint(b []byte, lo, hi int) int64 {
 	for i := lo; i+9 <= hi && i+9 <= len(b); i++ {
 		if b[i] != 0x14 {

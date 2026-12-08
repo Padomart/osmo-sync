@@ -36,9 +36,8 @@ func withCamera(ctx context.Context, g *globals, log *debuglog.Logger, fn func(c
 	if err != nil {
 		return err
 	}
-	// The BLE link stays up for the whole session, answering the camera's requests,
-	// as the reference's phone does. A drop after the Wi-Fi handoff is normal
-	// ($SRC/ui/MainActivity.kt:2340) and not an error.
+	// The BLE link stays up for the whole session and answers the camera's requests
+	// on it. A drop after the Wi-Fi handoff is normal and not an error.
 	defer link.Close()
 	fmt.Printf("waking the camera over BLE (%s)...\n", label)
 	res, err := ble.Wake(ctx, link, ble.WakeOptions{
@@ -101,8 +100,8 @@ func withCamera(ctx context.Context, g *globals, log *debuglog.Logger, fn func(c
 	}
 	answered, err := s.Register()
 	if err == nil && !answered {
-		// A session the camera does not answer stays deaf (DumlTransport.kt:17-20); a fresh
-		// one, with a new session id and base, is the reference's recovery (DumlSession.kt:145-148).
+		// A session the camera does not answer stays deaf: it drops our writes for good.
+		// A fresh one, with a new session id and base, starts a clean receive window.
 		say("the camera did not answer register: opening a fresh datalink session")
 		s.T.Close()
 		if s, err = datalink.Open(ctx, opts); err != nil {

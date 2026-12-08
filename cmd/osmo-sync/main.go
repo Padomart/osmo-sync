@@ -28,6 +28,8 @@ type globals struct {
 	osmosisIdentifier bool
 	syncTime          bool
 	camera            string
+	homeWiFi          string
+	wifiTimeout       time.Duration
 }
 
 func (g *globals) register(fs *flag.FlagSet) {
@@ -37,6 +39,15 @@ func (g *globals) register(fs *flag.FlagSet) {
 	fs.BoolVar(&g.osmosisIdentifier, "osmosis-identifier", g.osmosisIdentifier, "pair with Osmosis' fixed identifier instead of our own")
 	fs.BoolVar(&g.syncTime, "sync-time", g.syncTime, "set the camera clock to this Mac's (0x00/0x6A), as Osmosis does")
 	fs.StringVar(&g.camera, "camera", g.camera, "camera to use: part of its BLE name, or its ID as printed by scan")
+	fs.StringVar(&g.homeWiFi, "home-wifi", g.homeWiFi, "Wi-Fi network to rejoin afterwards (default: let macOS rejoin its usual one)")
+	fs.DurationVar(&g.wifiTimeout, "wifi-timeout", def(g.wifiTimeout, 45*time.Second), "how long to keep trying to join the camera's Wi-Fi")
+}
+
+func def(v, d time.Duration) time.Duration {
+	if v == 0 {
+		return d
+	}
+	return v
 }
 
 func (g *globals) policy() safety.Policy {

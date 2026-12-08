@@ -324,7 +324,13 @@ func Wake(ctx context.Context, c Conn, o WakeOptions) (WakeResult, error) {
 			// 0x53/0x10 reply, expect 01 00 00 00. OsmoCommands.kt:93-96.
 			case f.CmdSet == 0x53 && f.CmdID == 0x10 && f.Flags&0x80 != 0:
 				res.WakeReply = f.Payload
-				status("wake reply %x", f.Payload)
+				if len(f.Payload) == 1 && f.Payload[0] == 0xE0 {
+					// e0 = not supported (MP:756-763). Seen on the user's A5P (2026-12-08) and
+					// documented for the Pocket 3, whose AP still comes up via 0x00/0x2b (MP:130).
+					status("wake reply e0 (not supported on this model; the AP comes up via the session anyway, MP:130)")
+				} else {
+					status("wake reply %x", f.Payload)
+				}
 			// [status][PackString] replies. MainActivity.kt:1273-1278, 2276-2290.
 			case f.CmdSet == 0x07 && f.CmdID == 0x07 && f.Flags&0x80 != 0:
 				if s, ok := statusPackString(f.Payload); ok && s != "" {
@@ -348,4 +354,25 @@ func statusPackString(p []byte) (string, bool) {
 	}
 	s, _, err := duml.ReadPackString(p[1:])
 	return s, err == nil
+}
+
+// StartKeepalive sends 0x00/0x2b [01 01] every period until ctx ends (only with
+// --keepalive; the reference never starts it, docs §9.2).
+func StartKeepalive(ctx context.Context, c Conn, period time.Duration) {
+	go func() {
+		t := time.NewTicker(period)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-c.Gone():
+				return
+			case <-t.C:
+				if err := c.Send(Keepalive()); err != nil {
+					return
+				}
+			}
+		}
+	}()
 }

@@ -52,7 +52,7 @@ func TestDocFramesClassification(t *testing.T) {
 		985:  {{BLE, none, true, "session open"}, {UDP, none, false, "session open over UDP"}},
 		986:  {{BLE, none, false, "keepalive without flag"}, {BLE, Policy{Keepalive: true}, true, "keepalive with --keepalive"}},
 		995:  {{BLE, none, true, "pair"}, {TCPPoke, none, true, "poke"}, {UDP, none, false, "pair over UDP"}},
-		1020: {{BLE, none, true, "ConnectToWiFi fallback"}},
+		1020: {{BLE, none, false, "ConnectToWiFi — removed, code never sends it to a camera with creds"}},
 		1025: {{BLE, none, true, "get SSID"}},
 		1030: {{BLE, none, true, "get password"}},
 		1038: {{BLE, none, false, "get MAC — not needed"}},

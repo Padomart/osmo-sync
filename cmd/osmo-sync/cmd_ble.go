@@ -87,6 +87,10 @@ func init() {
 					}
 					note := ""
 					switch {
+					case fr.CmdSet == 0x0D && fr.CmdID == 0x02:
+						if b, ok := ble.DecodeBattery(fr.Payload); ok {
+							note = "  <- " + b.String()
+						}
 					case fr.Flags == 0x40:
 						note = "  <- camera request, auto-replied"
 					case fr.CmdSet == 0x00 && fr.CmdID == 0x2B && fr.Seq == ble.SeqSessionPing && fr.Flags&0x80 != 0:
@@ -106,7 +110,8 @@ func init() {
 			rx, replies, bad := link.Stats()
 			fmt.Printf("summary: %d frame(s) received, %d auto-repl(ies) sent, %d notification(s) without a valid frame", rx, replies, bad)
 			if !noPing {
-				fmt.Printf(", session-open reply: %v", yesNo(gotPingReply))
+				// The reference never waits for one and the A5P sends none (2026-12-08); informational.
+				fmt.Printf(", session-open reply: %v (none expected)", yesNo(gotPingReply))
 			}
 			fmt.Println()
 			return ctx.Err()
@@ -118,7 +123,7 @@ func yesNo(b bool) string {
 	if b {
 		return "yes"
 	}
-	return "NO"
+	return "no"
 }
 
 // findCamera scans until it finds the requested camera: --camera (name substring

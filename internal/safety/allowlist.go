@@ -1,7 +1,7 @@
 // Package safety is the last gate before any byte goes to the camera.
 //
 // osmo-sync is read-only: it must never delete, format, shoot, or change settings.
-// Every outgoing DUML frame is passed through Policy. CheckRaw right before it is
+// Every outgoing DUML frame is passed through Policy.CheckRaw right before it is
 // written to the BLE characteristic, TCP poke socket or UDP datalink. Anything not
 // explicitly listed here is refused.
 //
@@ -63,6 +63,10 @@ var denied = map[cmd]string{
 	{0x00, 0x6A}: "set camera clock (MP:857-873); allowed only with --sync-time",
 	{0x01, 0x01}: "Pocket 3 playback control (MP:811-824)",
 	{0x08, 0x78}: "RTMP livestream (OsmoCommands.kt:110-118)",
+	// ConnectToWiFi: not in Mimo's flow, and on a sleeping camera it correlated with the link
+	// dropping; the reference only sends it when it has no password at all
+	// ($SRC/ui/MainActivity.kt:1284-1291, OsmoCommands.kt:60-61). Not needed for a read-only client.
+	{0x07, 0x47}: "ConnectToWiFi (MP:1016-1020); unused by osmo-sync",
 }
 
 type rule struct {
@@ -121,8 +125,6 @@ var allowed = map[cmd]rule{
 	// Wi-Fi SSID / password queries, empty payload. MP:1025, MP:1030.
 	{0x07, 0x07}: {duml.AddrWiFi, duml.FlagRequest, []Transport{BLE}, exact([]byte{}), "MP:1025"},
 	{0x07, 0x0E}: {duml.AddrWiFi, duml.FlagRequest, []Transport{BLE}, exact([]byte{}), "MP:1030"},
-	// Fallback: ask the camera to bring its AP up with its own SSID/password. MP:1016-1020, OsmoCommands.kt:36-40.
-	{0x07, 0x47}: {duml.AddrWiFi, duml.FlagRequest, []Transport{BLE}, twoPackStrings, "MP:1020"},
 
 	// Registration, byte-for-byte as the reference. CameraSession.kt:297-305.
 	{0x00, 0x81}: {duml.AddrDM368ID2, duml.FlagCmdType4, []Transport{UDP}, exact(appDeviceInfo), "MP:687-689, OsmoCommands.kt:106-108"},

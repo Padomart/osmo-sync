@@ -210,10 +210,13 @@ users of the same machine can briefly see it in `ps`.
 
 ### 3.2 Linux: NetworkManager (implemented, untested)
 
-`nmcli --wait 20 device wifi connect <ssid> ifname <dev> password <pw>`, which creates a connection
-profile named after the SSID. Restoring deletes that profile if it did not exist before, turns the radio
-back off if it was off, then brings up the previously active connection (or `--home-wifi`), or lets
-NetworkManager choose. The password is a command-line argument here too.
+osmo-sync adds a connection profile named after the SSID whose password is not stored
+(`nmcli connection add type wifi … wifi-sec.key-mgmt wpa-psk wifi-sec.psk-flags 2`), then activates it
+with `nmcli --wait 20 connection up id <ssid> ifname <dev> passwd-file <file>`. The file holds one line,
+`802-11-wireless-security.psk:<password>`, has mode 0600 and is deleted as soon as nmcli returns, so the
+password never appears on the command line. Restoring deletes that profile if it did not exist before,
+turns the radio back off if it was off, then brings up the previously active connection (or
+`--home-wifi`), or lets NetworkManager choose.
 
 ### 3.3 Windows: netsh wlan (implemented, untested)
 

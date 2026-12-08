@@ -210,10 +210,12 @@ The details, frame formats and constants are in [`docs/PROTOCOL.md`](docs/PROTOC
   its usual network. If it picks the wrong one, use `--home-wifi "Network name"`.
 - **Restoring Wi-Fi on Linux and Windows.** The previously active connection or profile is
   reactivated, and the camera's connection or profile is deleted if osmo-sync created it.
-- **The camera password on the command line.** On macOS (`networksetup`) and Linux (`nmcli`) the
-  password is passed as a command-line argument, so other users of the same machine can see it in `ps`
-  for the moment the join takes. This is the camera's access-point password, not your network's. On
-  Windows it goes through a temporary profile file (mode `0600`) that is deleted right after it is added.
+- **The camera password on the command line (macOS only).** `networksetup` takes the password only as
+  a command-line argument, so other users of the same Mac can see it in `ps` for the moment the join
+  takes. This is the camera's access-point password, not your network's. On Linux it goes to `nmcli`
+  through a `passwd-file`, and on Windows through a profile file; both are temporary files with mode
+  `0600`, deleted as soon as the command returns. On Linux the password is also not stored in the
+  NetworkManager profile (`wifi-sec.psk-flags 2`).
 - **netsh output is localized.** The Windows backend parses English `netsh wlan` output; on other
   display languages it may not find the Wi-Fi interface.
 - **Series.** The camera lists a photo series (burst, interval: `…_D_001.JPG`, `_002`, …) and the
@@ -255,11 +257,21 @@ The list parser is checked against 16 reference dumps from other Osmo models
 
 All code, comments, documentation and commit messages are in English (see [`CLAUDE.md`](CLAUDE.md)).
 
+## Roadmap
+
+Not planned for now, but the natural next steps for the Wi-Fi layer:
+
+- **macOS: CoreWLAN** instead of `networksetup`. Joining through the CoreWLAN framework would keep the
+  camera password off the command line.
+- **Windows: Native Wifi API** (`WlanConnect` and related `wlanapi.dll` calls) instead of `netsh wlan`.
+  It returns structured data, so the backend would no longer depend on the display language, and the
+  profile would not need a temporary file.
+
 ## Acknowledgements
 
-The protocol is based on reverse engineering by Konrad Iturbe ([Osmosis](https://github.com/KonradIT/osmosis), MIT); the license text is in [`THIRD_PARTY_LICENSES`](THIRD_PARTY_LICENSES).
+The protocol is based on reverse engineering by Konrad Iturbe ([Osmosis](https://github.com/KonradIT/osmosis), MIT) and Dmytro Antonov ([dji-remote](https://github.com/dimadesu/dji-remote), MIT); the license texts are in [`THIRD_PARTY_LICENSES`](THIRD_PARTY_LICENSES).
 
 ## License
 
-No license has been chosen for osmo-sync yet, so until a `LICENSE` file is added the default
-copyright rules apply. Third-party notices are in [`THIRD_PARTY_LICENSES`](THIRD_PARTY_LICENSES).
+[MIT](LICENSE) © 2026 Artur Dzhankulanov. Third-party notices are in
+[`THIRD_PARTY_LICENSES`](THIRD_PARTY_LICENSES).

@@ -5,9 +5,7 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -146,15 +144,7 @@ func (w *Netsh) Prepare(ctx context.Context) error {
 func (w *Netsh) Interface() string { return w.iface }
 
 func (w *Netsh) addProfile(ctx context.Context, ssid, password string) error {
-	dir, err := os.MkdirTemp("", "osmo-sync-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(dir) // the file holds the camera password
 	const file = "camera-profile.xml"
-	if err := os.WriteFile(filepath.Join(dir, file), ProfileXML(ssid, password), 0o600); err != nil {
-		return err
-	}
 	runIn := w.RunIn
 	if runIn == nil {
 		runIn = func(ctx context.Context, dir, name string, args ...string) (string, error) {
@@ -164,14 +154,16 @@ func (w *Netsh) addProfile(ctx context.Context, ssid, password string) error {
 			return string(out), err
 		}
 	}
-	r := func(ctx context.Context, name string, args ...string) (string, error) {
-		return runIn(ctx, dir, name, args...)
-	}
-	out, err := run(ctx, w.Log, r, logAll, "netsh", "wlan", "add", "profile", "filename="+file, "interface="+w.iface, "user=current")
-	if err != nil {
-		return fmt.Errorf("netsh wlan add profile: %s", firstLine(strings.TrimSpace(out)))
-	}
-	return nil
+	return withSecretFile(file, ProfileXML(ssid, password), func(dir, _ string) error {
+		r := func(ctx context.Context, name string, args ...string) (string, error) {
+			return runIn(ctx, dir, name, args...)
+		}
+		out, err := run(ctx, w.Log, r, logAll, "netsh", "wlan", "add", "profile", "filename="+file, "interface="+w.iface, "user=current")
+		if err != nil {
+			return fmt.Errorf("netsh wlan add profile: %s", firstLine(strings.TrimSpace(out)))
+		}
+		return nil
+	})
 }
 
 // Connect adds a profile for the camera, connects and waits for a 192.168.2.x address.

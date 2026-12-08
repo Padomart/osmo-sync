@@ -12,7 +12,9 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -145,6 +147,22 @@ func retryJoin(ctx context.Context, ssid string, timeout time.Duration, say Say,
 		case <-time.After(3 * time.Second):
 		}
 	}
+}
+
+// withSecretFile writes content to name in a fresh private temp directory (file mode
+// 0600), calls fn with the directory and the file's full path, and removes both when
+// fn returns, so a password never stays on disk longer than the command that reads it.
+func withSecretFile(name string, content []byte, fn func(dir, path string) error) error {
+	dir, err := os.MkdirTemp("", "osmo-sync-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		return err
+	}
+	return fn(dir, path)
 }
 
 func firstLine(s string) string {

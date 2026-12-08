@@ -7,6 +7,26 @@ osmo-sync wakes the camera over Bluetooth LE, moves your computer onto the camer
 duration of the download, sorts files into `YYYY-MM-DD` folders, and then puts your Wi-Fi back the way
 it was.
 
+<!-- Screenshot or GIF of the terminal UI goes here (docs/tui.gif). Until then, the Browse screen, a few rows shortened: -->
+
+```text
+osmo-sync · OsmoAction · last sync 2026-12-08 23:10  Wi-Fi: CAMERA, no internet
+
+Camera files · all storage · ✓ = already in ~/Movies/Osmo
+
+   NAME                            TYPE   STOR      SIZE  LENGTH FORMAT
+ ● DJI_20261208211611_0137_D.MP4   video  int   28.6 MiB    0:03 2688x1512 120
+ ● DJI_20261208211323_0136_D.JPG   photo  int    2.9 MiB
+   ▸ DJI_20261208211242_0135_D ×9  series int   26.1 MiB                       ✓
+   DJI_20261208211010_0134_D.JPG   photo  int    3.2 MiB                       ✓
+   DJI_20261208164403_0133_D.MP4   video  int  153.9 MiB    0:17 2688x1512 120 ✓
+   DJI_20261205031513_0132_D.MP4   video  int   75.4 MiB    0:17 1920x1080 50  ✓
+   DJI_20261204213946_0130_D.MP4   video  int  547.8 MiB    2:06 1920x1080 50  ✓
+1/41 · 2 selected, 31.5 MiB
+enter download  space select  a all  / filter  tab storage  →/← series
+esc leave (restores Wi-Fi)  ↑/k up  ↓/j down  q quit
+```
+
 The protocol is documented in [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
 
 ## Features
@@ -45,8 +65,9 @@ step reports a clear error.
 | DJI Osmo Action 5 Pro | tested |
 | Other Osmo cameras with the same protocol | may work, untested |
 
-**Build:** Go 1.25 or later. The only third-party dependency is
-[`tinygo.org/x/bluetooth`](https://github.com/tinygo-org/bluetooth).
+**Build:** Go 1.26 or later. Dependencies: [`tinygo.org/x/bluetooth`](https://github.com/tinygo-org/bluetooth)
+for Bluetooth LE, and [Bubble Tea](https://github.com/charmbracelet/bubbletea), Bubbles and Lip Gloss
+for the terminal UI.
 
 ### macOS
 
@@ -84,24 +105,32 @@ go build -o bin/osmo-sync ./cmd/osmo-sync
 go install ./cmd/osmo-sync
 ```
 
-On Windows, build `bin\osmo-sync.exe` the same way.
+On Windows, build `bin\osmo-sync.exe` the same way. On macOS, build on macOS (see [macOS](#macos)).
 
 ## Quick start
 
 Turn on the camera's wireless connection (Bluetooth), as you would for DJI Mimo.
 
+**Interactively:** run `osmo-sync` with no arguments and pick *Sync new files* (see
+[Terminal UI](#terminal-ui)).
+
+**From the command line or a script:**
+
 ```bash
-osmo-sync scan                      # the camera shows up: OsmoAction, model OsmoAction5Pro
-osmo-sync pair                      # the first time, confirm the request on the camera screen
-osmo-sync list                      # what is on the camera
-osmo-sync pull --dest ~/Movies/Osmo # download what is new
+osmo-sync scan                 # the camera shows up: OsmoAction, model OsmoAction5Pro
+osmo-sync pair                 # the first time, confirm the request on the camera screen
+osmo-sync list                 # what is on the camera
+osmo-sync sync --all           # the first time: everything on the camera
+osmo-sync sync                 # from then on: what is new since the last sync
 ```
 
-`pair` is needed only once: after that the camera recognises this computer without confirmation. `list`
-and `pull` pair on their own if needed.
+`pair` is needed only once: after that the camera recognises this computer without confirmation. The
+other commands pair on their own if needed. Files go to `~/Movies/Osmo/YYYY-MM-DD/` unless you pass
+`--dest` or set a folder in the UI's Settings.
 
-While `list` or `pull` runs, your computer is off your network and on the camera's access point, so
-**you have no internet access** during that time. Wi-Fi is restored at the end, including after Ctrl-C.
+> **No internet while connected.** While osmo-sync talks to the camera over Wi-Fi (`list`, `pull`,
+> `sync`, `session`, and Browse and Sync in the UI), your computer is off your network and on the
+> camera's access point. Wi-Fi is restored at the end, on errors, and after Ctrl-C.
 
 ## Terminal UI
 
@@ -109,9 +138,9 @@ Run `osmo-sync` with no arguments in a terminal (it needs one for input and outp
 as `--camera` or `--debug` still apply). The screen fits 80×24 and follows resizes; `NO_COLOR` turns
 colours off, and every state is also spelled out in text.
 
-> **No internet while connected.** Syncing and browsing put this computer on the camera's Wi-Fi. The
-> status bar says `Wi-Fi: CAMERA, no internet` while that lasts. Wi-Fi is put back when the operation
-> ends, on errors, on Esc, and before the UI quits on `q`, Ctrl-C or a signal.
+While the computer is on the camera's Wi-Fi the status bar says `Wi-Fi: CAMERA, no internet`. Wi-Fi is
+put back when the operation ends, on errors, on Esc, and before the UI quits on `q`, Ctrl-C or a
+signal: the UI waits for it (`Quitting when Wi-Fi is back.`).
 
 | screen | what it does | keys |
 |---|---|---|
@@ -124,20 +153,65 @@ colours off, and every state is also spelled out in text.
 | Diagnostics | Bluetooth probe: the frames the camera sends for 15 s | `esc` cancels |
 
 Errors appear under the screen with a hint. `q` quits from anywhere except while typing in a field,
-where Ctrl-C does.
+where Ctrl-C does. Settings are stored in the config file (see [Security and data](#security-and-data))
+and also give the commands their default `--dest`.
 
-## Commands
+## CLI reference
 
-| command | what it does |
-|---|---|
-| `scan [--timeout 8s]` | finds DJI cameras nearby. Names of other Bluetooth devices are not printed |
-| `pair` | pairs (one on-screen confirmation the first time) and saves the camera's Wi-Fi SSID and password |
-| `list` | lists files on the SD card and internal storage: date, size, duration, path |
-| `pull` | downloads what is not on disk yet into `<dest>/YYYY-MM-DD/` |
-| `sync [--dest DIR] [--since DATE \| --all] [--with-lrf] [--dry-run]` | the whole routine in one go: find the camera, pair if needed, download what is new since the last sync, restore Wi-Fi |
-| `probe`, `session` | diagnostics: BLE only / the whole path up to playback mode, without downloading |
+```text
+osmo-sync [global flags]                      the terminal UI (needs a terminal)
+osmo-sync [global flags] <command> [flags]    one command, for the shell and scripts
+osmo-sync <command> --help                    the flags of a command
+```
+
+Global flags can go before or after the command name.
+
+| command | what it does | Wi-Fi |
+|---|---|---|
+| [`scan`](#scan) | finds DJI cameras nearby | no |
+| [`pair`](#pair) | pairs and saves the camera's Wi-Fi SSID and password | no |
+| [`list`](#list) | lists the files on the SD card and internal storage | camera's |
+| [`pull`](#pull) | downloads what is not on disk yet | camera's |
+| [`sync`](#sync) | downloads what is new since the last sync, and remembers where it stopped | camera's |
+| [`probe`](#probe-and-session) | diagnostics: Bluetooth only | no |
+| [`session`](#probe-and-session) | diagnostics: the whole path up to playback mode, without downloading | camera's |
+
+### `scan`
+
+| flag | default | |
+|---|---|---|
+| `--timeout D` | `8s` | how long to scan |
+
+Prints name, ID, model and signal strength. Names of other Bluetooth devices are not printed.
+
+### `pair`
+
+| flag | default | |
+|---|---|---|
+| `--timeout D` | `10s` | how long to scan for the camera |
+
+The first time, the camera asks for confirmation on its screen. The SSID and password it gives are
+stored in the config file (mode `0600`) and are never printed.
+
+### `list`
+
+| flag | default | |
+|---|---|---|
+| `--dump-manifest FILE` | | save the camera's raw list answer, for debugging |
+| `--replay FILE` | | decode a saved answer instead of asking the camera (no camera needed) |
+
+Prints date, size, duration and path for both storages; with `--json`, videos also carry their
+resolution and frame rate.
+
+```bash
+osmo-sync list
+osmo-sync list --dump-manifest a5p.bin   # save the camera's raw answer
+osmo-sync list --replay a5p.bin          # decode it later without a camera
+```
 
 ### `pull`
+
+Downloads every file that is not on disk yet into `<dest>/YYYY-MM-DD/`.
 
 | flag | default | |
 |---|---|---|
@@ -160,8 +234,6 @@ How it works:
   run `pull` again to finish it.
 - **Disk space** is checked before downloading starts.
 
-Examples:
-
 ```bash
 osmo-sync pull --dry-run                         # what would be downloaded
 osmo-sync pull --since 2026-12-01                # December only
@@ -170,6 +242,17 @@ osmo-sync --camera OsmoAction pull               # when several cameras are near
 ```
 
 ### `sync`
+
+The whole routine in one go: find the camera, pair if needed, download what is new since the last
+sync, restore Wi-Fi.
+
+| flag | default | |
+|---|---|---|
+| `--dest DIR` | the UI's setting, else `~/Movies/Osmo` | where to put the files |
+| `--since YYYY-MM-DD` | | take files from this date instead of those new since the last sync |
+| `--all` | off | take every file on the camera instead |
+| `--with-lrf` | off | also fetch the `.LRF` proxies |
+| `--dry-run` | off | show what would be downloaded; download and record nothing |
 
 `sync` remembers, per camera, when it last finished successfully, the capture time of the newest file
 the camera had then, and the highest file number (the `NNNN` in `DJI_<time>_NNNN_D.MP4`) per storage. The
@@ -189,17 +272,18 @@ osmo-sync sync --all                # or: everything on the camera
 osmo-sync sync                      # every time after that
 ```
 
-### `list`
+### `probe` and `session`
 
-```bash
-osmo-sync list
-osmo-sync list --dump-manifest a5p.bin   # save the camera's raw answer
-osmo-sync list --replay a5p.bin          # decode a saved answer without a camera
-```
+Diagnostics for when something does not work; attach their `--debug` log to a report.
+
+| command | flag | default | |
+|---|---|---|---|
+| `probe` | `--listen D` | `15s` | how long to listen after connecting |
+| `probe` | `--no-ping` | off | only listen, send no status request |
+| `probe` | `--timeout D` | `10s` | how long to scan for the camera |
+| `session` | `--hold D` | `15s` | how long to hold playback mode before undoing everything |
 
 ### Global flags
-
-Global flags can go before or after the command name.
 
 | flag | |
 |---|---|
@@ -208,10 +292,28 @@ Global flags can go before or after the command name.
 | `--log FILE` | the same, to the given file |
 | `--camera NAME\|ID` | which camera to use: part of its name, or the ID printed by `scan` |
 | `--home-wifi SSID` | the network to rejoin afterwards (see [Limitations](#limitations)) |
-| `--wifi-timeout 45s` | how long to wait for the camera's access point to come up |
+| `--wifi-timeout D` | how long to wait for the camera's access point to come up (default `45s`) |
 | `--shared-identifier` | pair with a well-known fixed identifier instead of this install's own. A fallback for when normal pairing fails |
 | `--keepalive` | send a BLE keepalive once a second (off by default: the link holds without it) |
 | `--sync-time` | set the camera clock and time zone to this computer's. This is the only command that changes camera state, so it is off by default |
+
+Durations (`D`) are written like `8s`, `90s` or `2m`.
+
+### Environment
+
+| variable | |
+|---|---|
+| `OSMO_SYNC_CONFIG_DIR` | use this directory for `config.json` instead of the user config directory |
+| `NO_COLOR` | the terminal UI uses no colours |
+
+### Exit status
+
+| code | meaning |
+|---|---|
+| `0` | done |
+| `1` | failed; the error and a hint are on stderr (with `--json`, also an `error` event with a stable `kind`) |
+| `2` | wrong usage: unknown command or flag |
+| `130` | interrupted with Ctrl-C; Wi-Fi was restored first |
 
 ## How it works
 
@@ -229,11 +331,79 @@ The details, frame formats and constants are in [`docs/PROTOCOL.md`](docs/PROTOC
 
 ## Using it as a Go library
 
-The CLI is a thin front end over [`pkg/osmo`](pkg/osmo): a `Client` with `Scan`, `Pair`,
-`Connect`/`Disconnect`, `Battery`, `List` and `Pull`, all cancellable through a `context.Context`, with
-progress as typed events on a channel and errors that match sentinels such as `osmo.ErrWiFiJoin` with
-`errors.Is`. Wi-Fi is restored on success, error and cancellation. `pkg/osmo/osmotest` provides a fake
-camera for tests. See the runnable examples in [`pkg/osmo/example_test.go`](pkg/osmo/example_test.go).
+The CLI and the terminal UI are thin front ends over [`pkg/osmo`](pkg/osmo):
+
+- a `Client` with `Scan`, `Pair`, `Connect`/`Disconnect`, `Battery`, `List`, `Pull`, `Sync` and
+  `Probe`, all cancellable through a `context.Context`;
+- progress as typed events on a channel (the same ones `--json` prints, see
+  [`docs/EVENTS.md`](docs/EVENTS.md));
+- errors that match sentinels such as `osmo.ErrWiFiJoin` with `errors.Is`, plus `osmo.ErrorKind` (a
+  stable string) and `osmo.Hint` (advice for people);
+- Wi-Fi restored on success, error and cancellation;
+- `pkg/osmo/osmotest`, a fake camera for tests: set `Options.Transport` to it.
+
+```go
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/signal"
+
+	"osmo-sync/pkg/osmo"
+)
+
+func main() {
+	// Ctrl-C cancels the context; Wi-Fi is still put back before Sync returns.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+
+	events := make(chan osmo.Event)
+	printed := make(chan struct{})
+	go func() {
+		defer close(printed)
+		for e := range events {
+			switch e := e.(type) {
+			case osmo.ApprovalNeeded:
+				fmt.Println("confirm the pairing request on the camera screen")
+			case osmo.WiFiConnected:
+				fmt.Println("on the camera's Wi-Fi: no internet until it is restored")
+			case osmo.FileDone:
+				fmt.Printf("[%d/%d] %s\n", e.Index, e.Count, e.Name)
+			case osmo.Warning:
+				fmt.Println("warning:", e.Message)
+			}
+		}
+	}()
+
+	// The zero Options find the first Osmo Action 5 Pro nearby and use the same config as the CLI.
+	c, err := osmo.New(osmo.Options{Events: events})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	sum, err := c.Sync(ctx, osmo.SyncOptions{Dest: "~/Movies/Osmo"}) // new since the last sync
+	close(events)
+	<-printed
+	switch {
+	case errors.Is(err, osmo.ErrNoSyncHistory):
+		fmt.Println("first sync with this camera: set SyncOptions.All or SyncOptions.Since")
+	case err != nil:
+		fmt.Printf("%v (%s)\nhint: %s\n", err, osmo.ErrorKind(err), osmo.Hint(err))
+	default:
+		fmt.Printf("saved %d files, %s\n", sum.Saved, osmo.HumanBytes(sum.SavedBytes))
+	}
+}
+```
+
+To browse first and pick files, call `Connect`, then `List` and `Pull` with `PullOptions.Files`, and
+`Disconnect` (deferred) to restore Wi-Fi. Runnable examples against the fake camera are in
+[`pkg/osmo/example_test.go`](pkg/osmo/example_test.go) (`go test ./pkg/osmo -run Example`).
+
+The module path is `osmo-sync` and is not published, so in another module point it at a checkout:
+`go mod edit -require osmo-sync@v0.0.0 -replace osmo-sync=../osmo-sync`.
 
 ## Security and data
 

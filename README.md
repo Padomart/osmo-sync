@@ -149,7 +149,7 @@ signal: the UI waits for it (`Quitting when Wi-Fi is back.`).
 | Browse camera files | connects and lists both storages: name, type (video/photo/series), storage, size, length, resolution and fps, `✓` if already downloaded. A series is one row | `↑↓`, `space` select, `a` all, `/` filter, `tab` storage, `→`/`←` open/close a series, `enter` download, `esc` leave (restores Wi-Fi) |
 | Downloads | file and overall progress, speed, ETA, files skipped and not finished | `esc` cancels |
 | Pair camera | waits for the confirmation on the camera screen, with its timeout | `esc` cancels |
-| Settings | destination folder, storage shown first, debug log; saved in the config file | `tab`, `space`, `ctrl+s` |
+| Settings | destination folder, storage shown first, debug log (its path is shown on Home); saved in the config file | `tab`, `space`, `ctrl+s` |
 | Diagnostics | Bluetooth probe: the frames the camera sends for 15 s | `esc` cancels |
 
 Errors appear under the screen with a hint. `q` quits from anywhere except while typing in a field,
@@ -288,8 +288,8 @@ Diagnostics for when something does not work; attach their `--debug` log to a re
 | flag | |
 |---|---|
 | `--json` | print newline-delimited JSON events instead of text, for scripts (schema: [`docs/EVENTS.md`](docs/EVENTS.md)) |
-| `--debug` | write a log with a hex dump of every BLE/UDP frame to `./osmo-sync-debug-<time>.log` |
-| `--log FILE` | the same, to the given file |
+| `--debug` | write a log with a hex dump of every BLE/UDP frame: a new file in the log directory (see [Security and data](#security-and-data)); its path is printed at the start and at exit |
+| `--log FILE` | the same, to the given file (outside the rotation) |
 | `--camera NAME\|ID` | which camera to use: part of its name, or the ID printed by `scan` |
 | `--home-wifi SSID` | the network to rejoin afterwards (see [Limitations](#limitations)) |
 | `--wifi-timeout D` | how long to wait for the camera's access point to come up (default `45s`) |
@@ -422,8 +422,15 @@ The module path is `osmo-sync` and is not published, so in another module point 
   location on first run, so the camera keeps recognising this computer.
 - **Wi-Fi password.** Never written to the output or the debug log: frames that carry it are masked in
   the hex dumps.
-- **Debug log.** Created with mode `0600`. It contains camera file names and protocol data. Names of
-  other Bluetooth devices and of your Wi-Fi networks, including `--home-wifi`, do not appear in it.
+- **Debug logs.** Only with `--debug`, `--log` or the UI's setting. A new file per run,
+  `osmo-sync-<time>.log`, in the user cache directory; the newest 20 are kept and older ones deleted:
+  - macOS: `~/Library/Caches/osmo-sync/logs/`
+  - Linux: `$XDG_CACHE_HOME/osmo-sync/logs/` (usually `~/.cache/osmo-sync/logs/`)
+  - Windows: `%LocalAppData%\osmo-sync\logs\`
+
+  `--log FILE` writes to that file instead, which is never rotated. Logs are created with mode `0600`
+  (directory `0700`). They contain camera file names and protocol data. Names of other Bluetooth
+  devices and of your Wi-Fi networks, including `--home-wifi`, do not appear in them.
 
 ## Limitations
 
@@ -468,7 +475,8 @@ The module path is `osmo-sync` and is not published, so in another module point 
 | a download did not finish | run `osmo-sync pull` again: it resumes from the `.part` file |
 | `the camera did not answer the list request` | run it again. If it keeps happening, turn the camera off and on |
 
-When reporting a problem, run with `--debug` and attach the log.
+When reporting a problem, run with `--debug` and attach the log: its path is printed when the command
+ends (in the UI, on Home and when it quits).
 
 ## Development
 

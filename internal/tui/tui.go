@@ -529,3 +529,11 @@ func (m *Model) helpView() string {
 	}
 	return strings.Join(append(lines, line), "\n")
 }
+
+// tildeHome writes a path under the home directory as ~/...
+func tildeHome(p string) string {
+	if h, err := os.UserHomeDir(); err == nil && h != "" && strings.HasPrefix(p, h+string(os.PathSeparator)) {
+		return "~" + p[len(h):]
+	}
+	return p
+}

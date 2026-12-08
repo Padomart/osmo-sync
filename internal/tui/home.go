@@ -105,6 +105,9 @@ func (h *homeModel) view(m *Model) string {
 	}
 	b.WriteString("\n")
 	b.WriteString(dimStyle.Render("Destination: " + m.settings.DestOrDefault()))
+	if m.logPath != "" {
+		b.WriteString("\n" + dimStyle.Render(truncMiddle("Debug log:   "+tildeHome(m.logPath), m.width-1)))
+	}
 	b.WriteString("\n\n")
 	b.WriteString(m.wrap(warnStyle.Render("Note: ") + noInternet))
 	return b.String()

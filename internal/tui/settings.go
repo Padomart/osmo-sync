@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -135,13 +136,16 @@ func (s *settingsModel) view(m *Model) string {
 	}
 	debug := "off"
 	if s.debug {
-		debug = "on: a hex dump of every frame goes to ./osmo-sync-debug-<time>.log (mode 0600)"
+		debug = "on: a hex dump of every frame, in a new log each run"
 	}
 	out := titleStyle.Render("Settings") + "\n\n"
 	out += field(fieldDest, "Destination   ", s.dest.View())
 	out += dimStyle.Render("                files go to <destination>/YYYY-MM-DD/; empty = "+osmo.DefaultDest) + "\n"
 	out += field(fieldStorage, "Show first    ", "‹ "+storageLabel(storages[s.storage])+" ›")
 	out += field(fieldDebug, "Debug log     ", "["+map[bool]string{true: "x", false: " "}[s.debug]+"] "+debug)
+	if s.debug {
+		out += dimStyle.Render(truncMiddle("                in "+logDirLabel(m)+fmt.Sprintf(" (mode 0600, the last %d kept)", osmo.KeepLogs), m.width-1)) + "\n"
+	}
 	save := "[ Save ]"
 	if s.focus == fieldSave {
 		save = cursorStyle.Render(save)
@@ -149,4 +153,16 @@ func (s *settingsModel) view(m *Model) string {
 	out += "\n  " + save + "\n\n"
 	out += dimStyle.Render(m.wrap("Saved in "+m.client.ConfigPath()+" (mode 0600), next to the pairing data.")) + "\n"
 	return out
+}
+
+// logDirLabel is where the debug log goes: the --log file, or the log directory.
+func logDirLabel(m *Model) string {
+	if m.opts.ForceDebug && m.logPath != "" {
+		return m.logPath
+	}
+	d, err := osmo.LogDir()
+	if err != nil {
+		return "the user cache directory"
+	}
+	return tildeHome(d)
 }

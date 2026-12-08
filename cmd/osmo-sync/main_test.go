@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	"osmo-sync/pkg/osmo"
 	"osmo-sync/pkg/osmo/osmotest"
 )
 
@@ -169,4 +171,53 @@ func TestShowPullText(t *testing.T) {
 	ft := fakeCamera(t)
 	out, errOut, _ := runCLI(t, ft, "pull", "--since", "2026-12-08", "--dest", t.TempDir())
 	t.Log("\n" + out + errOut)
+}
+
+// --debug writes a new log in the user cache directory, keeps the last 20 there and
+// prints its path at the start and at exit; --log writes where it is told.
+func TestDebugLogLocation(t *testing.T) {
+	cache := t.TempDir()
+	t.Setenv("HOME", cache)                                    // macOS: ~/Library/Caches
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(cache, ".cache")) // Linux
+	t.Setenv("LocalAppData", filepath.Join(cache, "AppData"))  // Windows
+	dir, err := osmo.LogDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(dir, cache) || filepath.Base(dir) != "logs" {
+		t.Fatalf("log dir %s, want under %s", dir, cache)
+	}
+	fixture := "../../internal/manifest/testdata/a5p_series_41.bin"
+	ft := fakeCamera(t)
+	for range osmo.KeepLogs + 3 {
+		if _, errOut, code := runCLI(t, ft, "--debug", "list", "--replay", fixture); code != 0 {
+			t.Fatalf("exit %d: %s", code, errOut)
+		}
+	}
+	_, errOut, _ := runCLI(t, ft, "list", "--replay", fixture, "--debug")
+	logs, _ := filepath.Glob(filepath.Join(dir, "osmo-sync-*.log"))
+	if len(logs) != osmo.KeepLogs {
+		t.Errorf("%d logs in %s, want %d", len(logs), dir, osmo.KeepLogs)
+	}
+	lines := strings.Split(strings.TrimSpace(errOut), "\n")
+	last := lines[len(lines)-1]
+	path := strings.TrimPrefix(last, "debug log: ")
+	if !strings.HasPrefix(last, "debug log: ") || filepath.Dir(path) != dir || !strings.HasPrefix(lines[0], last) {
+		t.Errorf("stderr does not start and end with the log path in %s:\n%s", dir, errOut)
+	}
+	if fi, err := os.Stat(path); err != nil || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600) {
+		t.Errorf("log %s: %v %v", path, fi, err)
+	}
+
+	explicit := filepath.Join(t.TempDir(), "mine.log")
+	_, errOut, _ = runCLI(t, ft, "--log", explicit, "list", "--replay", fixture)
+	if !strings.Contains(errOut, "debug log: "+explicit) {
+		t.Errorf("--log: %s", errOut)
+	}
+	if b, err := os.ReadFile(explicit); err != nil || !strings.Contains(string(b), "osmo-sync debug log") {
+		t.Errorf("--log file: %v", err)
+	}
+	if after, _ := filepath.Glob(filepath.Join(dir, "osmo-sync-*.log")); len(after) != osmo.KeepLogs {
+		t.Errorf("--log touched the log directory: %d logs", len(after))
+	}
 }

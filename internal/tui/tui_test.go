@@ -309,7 +309,7 @@ func TestSettingsSaved(t *testing.T) {
 	other := filepath.Join(f.dir, "Osmo-q") // q types into the field
 	tm.Send(tea.KeyMsg{Type: tea.KeyCtrlU})
 	press(tm, other, "tab", "space", "tab", "space", "ctrl+s")
-	waitFor(t, tm, "Settings saved to", "debug log on")
+	waitFor(t, tm, "Settings saved to", "debug log on", "Debug log:", "debug.log")
 	press(tm, "q")
 	m := finish(t, tm)
 	got := m.client.Settings()

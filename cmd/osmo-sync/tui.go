@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"osmo-sync/internal/tui"
 	"osmo-sync/pkg/osmo"
@@ -16,11 +15,7 @@ func runTUI(g *globals, e env) int {
 		Client: func(events chan<- osmo.Event, debug bool) (*osmo.Client, string, func(), error) {
 			var log *osmo.DebugLog
 			if debug {
-				path := g.logPath
-				if path == "" {
-					path = "osmo-sync-debug-" + time.Now().Format("20060102-150405") + ".log"
-				}
-				l, err := osmo.OpenDebugLog(path)
+				l, err := openLog(g)
 				if err != nil {
 					return nil, "", nil, fmt.Errorf("open debug log: %w", err)
 				}

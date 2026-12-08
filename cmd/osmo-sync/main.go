@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -34,8 +35,8 @@ type globals struct {
 }
 
 func (g *globals) register(fs *flag.FlagSet) {
-	fs.BoolVar(&g.debug, "debug", g.debug, "write a hex dump of every BLE/UDP frame to a log file")
-	fs.StringVar(&g.logPath, "log", g.logPath, "debug log path (implies --debug; default ./osmo-sync-debug-<time>.log)")
+	fs.BoolVar(&g.debug, "debug", g.debug, "write a hex dump of every BLE/UDP frame to a new log file (see --log)")
+	fs.StringVar(&g.logPath, "log", g.logPath, "debug log path (implies --debug; default: a new file in "+logDirHelp()+")")
 	fs.BoolVar(&g.jsonOut, "json", g.jsonOut, "print events as newline-delimited JSON (docs/EVENTS.md) instead of text")
 	fs.BoolVar(&g.keepalive, "keepalive", g.keepalive, "send the BLE keepalive 0x00/0x2b [01 01] once a second")
 	fs.BoolVar(&g.sharedIdentifier, "shared-identifier", g.sharedIdentifier, "pair with the well-known shared identifier instead of this install's own")
@@ -184,11 +185,7 @@ func run(argv []string, e env) int {
 
 	var log *osmo.DebugLog
 	if g.logPath != "" || g.debug {
-		path := g.logPath
-		if path == "" {
-			path = "osmo-sync-debug-" + time.Now().Format("20060102-150405") + ".log"
-		}
-		l, err := osmo.OpenDebugLog(path)
+		l, err := openLog(g)
 		if err != nil {
 			fmt.Fprintf(e.stderr, "open debug log: %v\n", err)
 			return 1
@@ -254,4 +251,24 @@ func hint(g *globals, err error) string {
 		return "pick your network by hand; next time pass --home-wifi"
 	}
 	return osmo.Hint(err)
+}
+
+// openLog opens the debug log: --log as given, else a new one in osmo.LogDir.
+func openLog(g *globals) (*osmo.DebugLog, error) {
+	if g.logPath != "" {
+		return osmo.OpenDebugLog(g.logPath)
+	}
+	return osmo.NewDebugLog("")
+}
+
+// logDirHelp names the log directory for --help.
+func logDirHelp() string {
+	d, err := osmo.LogDir()
+	if err != nil {
+		return "<user cache dir>/osmo-sync/logs"
+	}
+	if h, err := os.UserHomeDir(); err == nil && strings.HasPrefix(d, h+string(os.PathSeparator)) {
+		d = "~" + d[len(h):]
+	}
+	return d + ", the last " + strconv.Itoa(osmo.KeepLogs) + " kept"
 }

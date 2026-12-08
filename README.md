@@ -7,25 +7,7 @@ osmo-sync wakes the camera over Bluetooth LE, moves your computer onto the camer
 duration of the download, sorts files into `YYYY-MM-DD` folders, and then puts your Wi-Fi back the way
 it was.
 
-<!-- docs/tui.gif goes here once recorded with `make gif` (see Development). Until then, the Browse screen, a few rows shortened: -->
-
-```text
-osmo-sync · OsmoAction · last sync 2026-12-08 23:10  Wi-Fi: CAMERA, no internet
-
-Camera files · all storage · ✓ = already in ~/Movies/Osmo
-
-   NAME                            TYPE   STOR      SIZE  LENGTH FORMAT
- ● DJI_20261208211611_0137_D.MP4   video  int   28.6 MiB    0:03 2688x1512 120
- ● DJI_20261208211323_0136_D.JPG   photo  int    2.9 MiB
-   ▸ DJI_20261208211242_0135_D ×9  series int   26.1 MiB                       ✓
-   DJI_20261208211010_0134_D.JPG   photo  int    3.2 MiB                       ✓
-   DJI_20261208164403_0133_D.MP4   video  int  153.9 MiB    0:17 2688x1512 120 ✓
-   DJI_20261205031513_0132_D.MP4   video  int   75.4 MiB    0:17 1920x1080 50  ✓
-   DJI_20261204213946_0130_D.MP4   video  int  547.8 MiB    2:06 1920x1080 50  ✓
-1/41 · 2 selected, 31.5 MiB
-enter download  space select  a all  / filter  tab storage  →/← series
-esc leave (restores Wi-Fi)  ↑/k up  ↓/j down  q quit
-```
+![osmo-sync terminal UI](docs/tui.gif)
 
 The protocol is documented in [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
 
@@ -49,20 +31,20 @@ The protocol is documented in [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
 
 ## Requirements
 
-| OS | status | Bluetooth LE | Wi-Fi switching |
-|---|---|---|---|
-| macOS | **tested** on macOS 26.7.2, Apple Silicon | CoreBluetooth | `networksetup` |
-| Linux | implemented, untested | BlueZ over D-Bus | NetworkManager (`nmcli`) |
-| Windows | implemented, untested | WinRT (Windows 10 or later) | `netsh wlan` |
+| OS      | status                                    | Bluetooth LE                | Wi-Fi switching          |
+| ------- | ----------------------------------------- | --------------------------- | ------------------------ |
+| macOS   | **tested** on macOS 26.7.2, Apple Silicon | CoreBluetooth               | `networksetup`           |
+| Linux   | implemented, untested                     | BlueZ over D-Bus            | NetworkManager (`nmcli`) |
+| Windows | implemented, untested                     | WinRT (Windows 10 or later) | `netsh wlan`             |
 
 Other operating systems are not supported: the Bluetooth library has no backend for them, and the Wi-Fi
 step reports a clear error.
 
 **Cameras:**
 
-| camera | status |
-|---|---|
-| DJI Osmo Action 5 Pro | tested |
+| camera                                    | status             |
+| ----------------------------------------- | ------------------ |
+| DJI Osmo Action 5 Pro                     | tested             |
 | Other Osmo cameras with the same protocol | may work, untested |
 
 **Build:** Go 1.26 or later. Dependencies: [`tinygo.org/x/bluetooth`](https://github.com/tinygo-org/bluetooth)
@@ -111,7 +93,7 @@ On Windows, build `bin\osmo-sync.exe` the same way. On macOS, build on macOS (se
 
 Turn on the camera's wireless connection (Bluetooth), as you would for DJI Mimo.
 
-**Interactively:** run `osmo-sync` with no arguments and pick *Sync new files* (see
+**Interactively:** run `osmo-sync` with no arguments and pick _Sync new files_ (see
 [Terminal UI](#terminal-ui)).
 
 **From the command line or a script:**
@@ -142,15 +124,15 @@ While the computer is on the camera's Wi-Fi the status bar says `Wi-Fi: CAMERA, 
 put back when the operation ends, on errors, on Esc, and before the UI quits on `q`, Ctrl-C or a
 signal: the UI waits for it (`Quitting when Wi-Fi is back.`).
 
-| screen | what it does | keys |
-|---|---|---|
-| Home | status bar (camera, last sync, Wi-Fi) and the menu | `↑↓`/`1`–`6`, `enter`, `q` |
-| Sync new files | like `osmo-sync sync`; the first time it asks whether to take everything or start from a date | `a`, `d`, `esc` cancels |
+| screen              | what it does                                                                                                                                                 | keys                                                                                                                                  |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Home                | status bar (camera, last sync, Wi-Fi) and the menu                                                                                                           | `↑↓`/`1`–`6`, `enter`, `q`                                                                                                            |
+| Sync new files      | like `osmo-sync sync`; the first time it asks whether to take everything or start from a date                                                                | `a`, `d`, `esc` cancels                                                                                                               |
 | Browse camera files | connects and lists both storages: name, type (video/photo/series), storage, size, length, resolution and fps, `✓` if already downloaded. A series is one row | `↑↓`, `space` select, `a` all, `/` filter, `tab` storage, `→`/`←` open/close a series, `enter` download, `esc` leave (restores Wi-Fi) |
-| Downloads | file and overall progress, speed, ETA, files skipped and not finished | `esc` cancels |
-| Pair camera | waits for the confirmation on the camera screen, with its timeout | `esc` cancels |
-| Settings | destination folder, storage shown first, debug log (its path is shown on Home); saved in the config file | `tab`, `space`, `ctrl+s` |
-| Diagnostics | Bluetooth probe: the frames the camera sends for 15 s | `esc` cancels |
+| Downloads           | file and overall progress, speed, ETA, files skipped and not finished                                                                                        | `esc` cancels                                                                                                                         |
+| Pair camera         | waits for the confirmation on the camera screen, with its timeout                                                                                            | `esc` cancels                                                                                                                         |
+| Settings            | destination folder, storage shown first, debug log (its path is shown on Home); saved in the config file                                                     | `tab`, `space`, `ctrl+s`                                                                                                              |
+| Diagnostics         | Bluetooth probe: the frames the camera sends for 15 s                                                                                                        | `esc` cancels                                                                                                                         |
 
 Errors appear under the screen with a hint. `q` quits from anywhere except while typing in a field,
 where Ctrl-C does. Settings are stored in the config file (see [Security and data](#security-and-data))
@@ -166,39 +148,39 @@ osmo-sync <command> --help                    the flags of a command
 
 Global flags can go before or after the command name.
 
-| command | what it does | Wi-Fi |
-|---|---|---|
-| [`scan`](#scan) | finds DJI cameras nearby | no |
-| [`pair`](#pair) | pairs and saves the camera's Wi-Fi SSID and password | no |
-| [`list`](#list) | lists the files on the SD card and internal storage | camera's |
-| [`pull`](#pull) | downloads what is not on disk yet | camera's |
-| [`sync`](#sync) | downloads what is new since the last sync, and remembers where it stopped | camera's |
-| [`probe`](#probe-and-session) | diagnostics: Bluetooth only | no |
-| [`session`](#probe-and-session) | diagnostics: the whole path up to playback mode, without downloading | camera's |
+| command                         | what it does                                                              | Wi-Fi    |
+| ------------------------------- | ------------------------------------------------------------------------- | -------- |
+| [`scan`](#scan)                 | finds DJI cameras nearby                                                  | no       |
+| [`pair`](#pair)                 | pairs and saves the camera's Wi-Fi SSID and password                      | no       |
+| [`list`](#list)                 | lists the files on the SD card and internal storage                       | camera's |
+| [`pull`](#pull)                 | downloads what is not on disk yet                                         | camera's |
+| [`sync`](#sync)                 | downloads what is new since the last sync, and remembers where it stopped | camera's |
+| [`probe`](#probe-and-session)   | diagnostics: Bluetooth only                                               | no       |
+| [`session`](#probe-and-session) | diagnostics: the whole path up to playback mode, without downloading      | camera's |
 
 ### `scan`
 
-| flag | default | |
-|---|---|---|
-| `--timeout D` | `8s` | how long to scan |
+| flag          | default |                  |
+| ------------- | ------- | ---------------- |
+| `--timeout D` | `8s`    | how long to scan |
 
 Prints name, ID, model and signal strength. Names of other Bluetooth devices are not printed.
 
 ### `pair`
 
-| flag | default | |
-|---|---|---|
-| `--timeout D` | `10s` | how long to scan for the camera |
+| flag          | default |                                 |
+| ------------- | ------- | ------------------------------- |
+| `--timeout D` | `10s`   | how long to scan for the camera |
 
 The first time, the camera asks for confirmation on its screen. The SSID and password it gives are
 stored in the config file (mode `0600`) and are never printed.
 
 ### `list`
 
-| flag | default | |
-|---|---|---|
-| `--dump-manifest FILE` | | save the camera's raw list answer, for debugging |
-| `--replay FILE` | | decode a saved answer instead of asking the camera (no camera needed) |
+| flag                   | default |                                                                       |
+| ---------------------- | ------- | --------------------------------------------------------------------- |
+| `--dump-manifest FILE` |         | save the camera's raw list answer, for debugging                      |
+| `--replay FILE`        |         | decode a saved answer instead of asking the camera (no camera needed) |
 
 Prints date, size, duration and path for both storages; with `--json`, videos also carry their
 resolution and frame rate.
@@ -213,13 +195,13 @@ osmo-sync list --replay a5p.bin          # decode it later without a camera
 
 Downloads every file that is not on disk yet into `<dest>/YYYY-MM-DD/`.
 
-| flag | default | |
-|---|---|---|
-| `--dest DIR` | the UI's setting, else `~/Movies/Osmo` | where to put the files |
-| `--since YYYY-MM-DD` | all | only files taken on or after this date |
-| `--with-lrf` | off | also fetch the `.LRF` low-res proxy (720p) of each video |
-| `--dry-run` | off | show what would be downloaded, download nothing |
-| `--dump-manifest FILE` | | save the raw list frames, for debugging |
+| flag                   | default                                |                                                          |
+| ---------------------- | -------------------------------------- | -------------------------------------------------------- |
+| `--dest DIR`           | the UI's setting, else `~/Movies/Osmo` | where to put the files                                   |
+| `--since YYYY-MM-DD`   | all                                    | only files taken on or after this date                   |
+| `--with-lrf`           | off                                    | also fetch the `.LRF` low-res proxy (720p) of each video |
+| `--dry-run`            | off                                    | show what would be downloaded, download nothing          |
+| `--dump-manifest FILE` |                                        | save the raw list frames, for debugging                  |
 
 How it works:
 
@@ -246,13 +228,13 @@ osmo-sync --camera OsmoAction pull               # when several cameras are near
 The whole routine in one go: find the camera, pair if needed, download what is new since the last
 sync, restore Wi-Fi.
 
-| flag | default | |
-|---|---|---|
-| `--dest DIR` | the UI's setting, else `~/Movies/Osmo` | where to put the files |
-| `--since YYYY-MM-DD` | | take files from this date instead of those new since the last sync |
-| `--all` | off | take every file on the camera instead |
-| `--with-lrf` | off | also fetch the `.LRF` proxies |
-| `--dry-run` | off | show what would be downloaded; download and record nothing |
+| flag                 | default                                |                                                                    |
+| -------------------- | -------------------------------------- | ------------------------------------------------------------------ |
+| `--dest DIR`         | the UI's setting, else `~/Movies/Osmo` | where to put the files                                             |
+| `--since YYYY-MM-DD` |                                        | take files from this date instead of those new since the last sync |
+| `--all`              | off                                    | take every file on the camera instead                              |
+| `--with-lrf`         | off                                    | also fetch the `.LRF` proxies                                      |
+| `--dry-run`          | off                                    | show what would be downloaded; download and record nothing         |
 
 `sync` remembers, per camera, when it last finished successfully, the capture time of the newest file
 the camera had then, and the highest file number (the `NNNN` in `DJI_<time>_NNNN_D.MP4`) per storage. The
@@ -276,44 +258,44 @@ osmo-sync sync                      # every time after that
 
 Diagnostics for when something does not work; attach their `--debug` log to a report.
 
-| command | flag | default | |
-|---|---|---|---|
-| `probe` | `--listen D` | `15s` | how long to listen after connecting |
-| `probe` | `--no-ping` | off | only listen, send no status request |
-| `probe` | `--timeout D` | `10s` | how long to scan for the camera |
-| `session` | `--hold D` | `15s` | how long to hold playback mode before undoing everything |
+| command   | flag          | default |                                                          |
+| --------- | ------------- | ------- | -------------------------------------------------------- |
+| `probe`   | `--listen D`  | `15s`   | how long to listen after connecting                      |
+| `probe`   | `--no-ping`   | off     | only listen, send no status request                      |
+| `probe`   | `--timeout D` | `10s`   | how long to scan for the camera                          |
+| `session` | `--hold D`    | `15s`   | how long to hold playback mode before undoing everything |
 
 ### Global flags
 
-| flag | |
-|---|---|
-| `--json` | print newline-delimited JSON events instead of text, for scripts (schema: [`docs/EVENTS.md`](docs/EVENTS.md)) |
-| `--debug` | write a log with a hex dump of every BLE/UDP frame: a new file in the log directory (see [Security and data](#security-and-data)); its path is printed at the start and at exit |
-| `--log FILE` | the same, to the given file (outside the rotation) |
-| `--camera NAME\|ID` | which camera to use: part of its name, or the ID printed by `scan` |
-| `--home-wifi SSID` | the network to rejoin afterwards (see [Limitations](#limitations)) |
-| `--wifi-timeout D` | how long to wait for the camera's access point to come up (default `45s`) |
-| `--shared-identifier` | pair with a well-known fixed identifier instead of this install's own. A fallback for when normal pairing fails |
-| `--keepalive` | send a BLE keepalive once a second (off by default: the link holds without it) |
-| `--sync-time` | set the camera clock and time zone to this computer's. This is the only command that changes camera state, so it is off by default |
+| flag                  |                                                                                                                                                                                 |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--json`              | print newline-delimited JSON events instead of text, for scripts (schema: [`docs/EVENTS.md`](docs/EVENTS.md))                                                                   |
+| `--debug`             | write a log with a hex dump of every BLE/UDP frame: a new file in the log directory (see [Security and data](#security-and-data)); its path is printed at the start and at exit |
+| `--log FILE`          | the same, to the given file (outside the rotation)                                                                                                                              |
+| `--camera NAME\|ID`   | which camera to use: part of its name, or the ID printed by `scan`                                                                                                              |
+| `--home-wifi SSID`    | the network to rejoin afterwards (see [Limitations](#limitations))                                                                                                              |
+| `--wifi-timeout D`    | how long to wait for the camera's access point to come up (default `45s`)                                                                                                       |
+| `--shared-identifier` | pair with a well-known fixed identifier instead of this install's own. A fallback for when normal pairing fails                                                                 |
+| `--keepalive`         | send a BLE keepalive once a second (off by default: the link holds without it)                                                                                                  |
+| `--sync-time`         | set the camera clock and time zone to this computer's. This is the only command that changes camera state, so it is off by default                                              |
 
 Durations (`D`) are written like `8s`, `90s` or `2m`.
 
 ### Environment
 
-| variable | |
-|---|---|
+| variable               |                                                                           |
+| ---------------------- | ------------------------------------------------------------------------- |
 | `OSMO_SYNC_CONFIG_DIR` | use this directory for `config.json` instead of the user config directory |
-| `NO_COLOR` | the terminal UI uses no colours |
+| `NO_COLOR`             | the terminal UI uses no colours                                           |
 
 ### Exit status
 
-| code | meaning |
-|---|---|
-| `0` | done |
-| `1` | failed; the error and a hint are on stderr (with `--json`, also an `error` event with a stable `kind`) |
-| `2` | wrong usage: unknown command or flag |
-| `130` | interrupted with Ctrl-C; Wi-Fi was restored first |
+| code  | meaning                                                                                                |
+| ----- | ------------------------------------------------------------------------------------------------------ |
+| `0`   | done                                                                                                   |
+| `1`   | failed; the error and a hint are on stderr (with `--json`, also an `error` event with a stable `kind`) |
+| `2`   | wrong usage: unknown command or flag                                                                   |
+| `130` | interrupted with Ctrl-C; Wi-Fi was restored first                                                      |
 
 ## How it works
 
@@ -420,6 +402,7 @@ The module path is `osmo-sync` and is not published, so in another module point 
   ended. `OSMO_SYNC_CONFIG_DIR`
   overrides the directory. A config from an older version in `~/.config/osmo-sync/` is moved to the new
   location on first run, so the camera keeps recognising this computer.
+
 - **Wi-Fi password.** Never written to the output or the debug log: frames that carry it are masked in
   the hex dumps.
 - **Debug logs.** Only with `--debug`, `--log` or the UI's setting. A new file per run,
@@ -465,15 +448,15 @@ The module path is `osmo-sync` and is not published, so in another module point 
 
 ## Troubleshooting
 
-| symptom | what to do |
-|---|---|
-| `not authorized` / camera not found | on macOS, give your terminal Bluetooth access (see [macOS](#macos)); on Linux, check that `bluetoothd` is running and the adapter is on. Make sure the camera's wireless connection is on and it is not connected to a phone running DJI Mimo |
-| pairing hangs | confirm the request on the camera screen. If that does not help, try `--shared-identifier` |
-| `could not join "OsmoAction"` | the camera is still bringing up its access point: increase `--wifi-timeout 90s` |
-| your computer did not return to its network | pick the network manually, or pass `--home-wifi` next time |
-| `automatic Wi-Fi switching is not implemented on this OS` | only macOS, Linux (NetworkManager) and Windows are supported |
-| a download did not finish | run `osmo-sync pull` again: it resumes from the `.part` file |
-| `the camera did not answer the list request` | run it again. If it keeps happening, turn the camera off and on |
+| symptom                                                   | what to do                                                                                                                                                                                                                                    |
+| --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `not authorized` / camera not found                       | on macOS, give your terminal Bluetooth access (see [macOS](#macos)); on Linux, check that `bluetoothd` is running and the adapter is on. Make sure the camera's wireless connection is on and it is not connected to a phone running DJI Mimo |
+| pairing hangs                                             | confirm the request on the camera screen. If that does not help, try `--shared-identifier`                                                                                                                                                    |
+| `could not join "OsmoAction"`                             | the camera is still bringing up its access point: increase `--wifi-timeout 90s`                                                                                                                                                               |
+| your computer did not return to its network               | pick the network manually, or pass `--home-wifi` next time                                                                                                                                                                                    |
+| `automatic Wi-Fi switching is not implemented on this OS` | only macOS, Linux (NetworkManager) and Windows are supported                                                                                                                                                                                  |
+| a download did not finish                                 | run `osmo-sync pull` again: it resumes from the `.part` file                                                                                                                                                                                  |
+| `the camera did not answer the list request`              | run it again. If it keeps happening, turn the camera off and on                                                                                                                                                                               |
 
 When reporting a problem, run with `--debug` and attach the log: its path is printed when the command
 ends (in the UI, on Home and when it quits).

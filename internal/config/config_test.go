@@ -4,9 +4,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 )
+
+// unixModes: Windows has no Unix permission bits; os.Stat reports 0666 or 0444 there.
+var unixModes = runtime.GOOS != "windows"
 
 func TestLoadCreatesPrivateConfig(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "osmo-sync")
@@ -23,10 +27,10 @@ func TestLoadCreatesPrivateConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Mode().Perm() != 0o600 {
+	if unixModes && st.Mode().Perm() != 0o600 {
 		t.Fatalf("config mode %v, want 0600", st.Mode().Perm())
 	}
-	if d, _ := os.Stat(dir); d.Mode().Perm() != 0o700 {
+	if d, _ := os.Stat(dir); unixModes && d.Mode().Perm() != 0o700 {
 		t.Fatalf("dir mode %v, want 0700", d.Mode().Perm())
 	}
 
@@ -57,7 +61,7 @@ func TestLoadTightensPermissions(t *testing.T) {
 	if _, err := Load(); err != nil {
 		t.Fatal(err)
 	}
-	if st, _ := os.Stat(p); st.Mode().Perm() != 0o600 {
+	if st, _ := os.Stat(p); unixModes && st.Mode().Perm() != 0o600 {
 		t.Fatalf("mode %v, want 0600", st.Mode().Perm())
 	}
 }
@@ -89,7 +93,7 @@ func TestMigratesLegacyConfig(t *testing.T) {
 	if err != nil || !strings.Contains(string(b), `"identifier":"abc"`) {
 		t.Fatalf("%s %v", b, err)
 	}
-	if st, _ := os.Stat(filepath.Join(newDir, "config.json")); st.Mode().Perm() != 0o600 {
+	if st, _ := os.Stat(filepath.Join(newDir, "config.json")); unixModes && st.Mode().Perm() != 0o600 {
 		t.Fatalf("mode %v", st.Mode())
 	}
 	if _, err := os.Stat(filepath.Join(oldDir, "config.json")); !os.IsNotExist(err) {

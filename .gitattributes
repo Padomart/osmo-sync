@@ -1,0 +1,7 @@
+# Same bytes on every OS: Go sources, golden text fixtures and the vhs tape keep LF
+# endings even on a Windows checkout (gofmt and the tests compare them byte for byte).
+* text=auto eol=lf
+
+# Raw camera dumps and the recording.
+*.bin binary
+*.gif binary

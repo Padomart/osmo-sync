@@ -1,5 +1,7 @@
 # osmo-sync
 
+[![CI](https://github.com/Padomart/osmo-sync/actions/workflows/ci.yml/badge.svg)](https://github.com/Padomart/osmo-sync/actions/workflows/ci.yml)
+
 Cross-platform command-line tool and terminal UI to pull photos and videos from DJI Osmo cameras over
 Wi-Fi, without DJI Mimo.
 

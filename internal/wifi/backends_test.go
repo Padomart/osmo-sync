@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +44,9 @@ func fakeNM(t *testing.T, ip *string, calls *[]string) *NetworkManager {
 	return fakeNMSecrets(t, ip, calls, map[string]string{})
 }
 
+// unixModes: Windows has no Unix permission bits; os.Stat reports 0666 or 0444 there.
+var unixModes = runtime.GOOS != "windows"
+
 func fakeNMSecrets(t *testing.T, ip *string, calls *[]string, secrets map[string]string) *NetworkManager {
 	return &NetworkManager{
 		IP: func(string) string { return *ip },
@@ -55,7 +59,7 @@ func fakeNMSecrets(t *testing.T, ip *string, calls *[]string, secrets map[string
 				if err != nil {
 					t.Errorf("passwd-file: %v", err)
 				}
-				if st, err := os.Stat(path); err == nil && st.Mode().Perm() != 0o600 {
+				if st, err := os.Stat(path); err == nil && unixModes && st.Mode().Perm() != 0o600 {
 					t.Errorf("passwd-file mode %v", st.Mode())
 				}
 				secrets[path] = string(b)

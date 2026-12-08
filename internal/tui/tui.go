@@ -17,11 +17,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/charmbracelet/bubbles/help"
-	"github.com/charmbracelet/bubbles/key"
-	"github.com/charmbracelet/bubbles/spinner"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/help"
+	"charm.land/bubbles/v2/key"
+	"charm.land/bubbles/v2/spinner"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 
 	"osmo-sync/pkg/osmo"
@@ -139,15 +140,12 @@ func (m *Model) reopen(debug bool) error {
 
 // Run shows the UI until the user quits, then makes sure Wi-Fi is restored.
 func Run(opts Options) error {
-	lipgloss.SetColorProfile(colorProfile(os.Getenv, lipgloss.ColorProfile()))
-	// Ask the terminal for its background now: asked later, from inside the program, the
-	// query would race Bubble Tea's own reader for the answer on stdin.
-	lipgloss.SetHasDarkBackground(lipgloss.HasDarkBackground())
 	m, err := New(opts)
 	if err != nil {
 		return err
 	}
-	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithoutSignalHandler())
+	profile := colorProfile(os.Getenv, colorprofile.Detect(os.Stdout, os.Environ()))
+	p := tea.NewProgram(m, tea.WithColorProfile(profile), tea.WithoutSignalHandler())
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(sig)
@@ -188,8 +186,9 @@ func (m *Model) Cleanup(w io.Writer) {
 	}
 }
 
-// Init starts listening to the core.
-func (m *Model) Init() tea.Cmd { return m.listen() }
+// Init starts listening to the core, and asks the terminal for its background so
+// that the key help picks readable colours.
+func (m *Model) Init() tea.Cmd { return tea.Batch(m.listen(), tea.RequestBackgroundColor) }
 
 func (m *Model) listen() tea.Cmd {
 	ch := m.events
@@ -257,11 +256,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = max(msg.Width, 20), max(msg.Height, 8)
-		m.help.Width = m.width
+		m.help.SetWidth(m.width)
+		return m, nil
+	case tea.BackgroundColorMsg:
+		m.help.Styles = help.DefaultStyles(msg.IsDark())
 		return m, nil
 	case quitRequestMsg:
 		return m, m.requestQuit()
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		if msg.String() == "ctrl+c" || (msg.String() == "q" && !m.textFocused()) {
 			return m, m.requestQuit()
 		}
@@ -369,8 +371,15 @@ func (m *Model) leaveCamera() tea.Cmd {
 	return m.disconnect()
 }
 
-// View draws the UI to fit the terminal.
-func (m *Model) View() string {
+// View draws the UI in the alternate screen.
+func (m *Model) View() tea.View {
+	v := tea.NewView(m.render())
+	v.AltScreen = true
+	return v
+}
+
+// render draws the UI to fit the terminal.
+func (m *Model) render() string {
 	header := m.statusBar()
 	var footer []string
 	if m.notice != "" {

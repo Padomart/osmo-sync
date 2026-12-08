@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/bubbles/key"
-	"github.com/charmbracelet/bubbles/progress"
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
+	"charm.land/bubbles/v2/key"
+	"charm.land/bubbles/v2/progress"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
 
 	"osmo-sync/pkg/osmo"
 )
@@ -50,7 +50,7 @@ var (
 
 func newDownloads(title, dest string, back screen) downloadsModel {
 	bar := func() progress.Model {
-		return progress.New(progress.WithDefaultGradient(), progress.WithoutPercentage(), progress.WithFillCharacters('█', '░'))
+		return progress.New(progress.WithDefaultBlend(), progress.WithoutPercentage(), progress.WithFillCharacters('█', '░'))
 	}
 	return downloadsModel{title: title, dest: dest, back: back, skipped: map[string]int{}, fileBar: bar(), allBar: bar()}
 }
@@ -133,7 +133,7 @@ func (d *downloadsModel) keys(m *Model) []key.Binding {
 }
 
 func (d *downloadsModel) update(m *Model, msg tea.Msg) tea.Cmd {
-	k, ok := msg.(tea.KeyMsg)
+	k, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		return nil
 	}
@@ -169,7 +169,7 @@ func (d *downloadsModel) update(m *Model, msg tea.Msg) tea.Cmd {
 			d.date = textinput.New()
 			d.date.Placeholder = "YYYY-MM-DD"
 			d.date.CharLimit = 10
-			d.date.Width = 12
+			d.date.SetWidth(12)
 			m.err = nil
 			return d.date.Focus()
 		case key.Matches(k, keyBack):
@@ -213,7 +213,8 @@ func (d *downloadsModel) view(m *Model, h int) string {
 	}
 	if d.curName != "" {
 		w := max(min(m.width-52, 50), 8)
-		d.fileBar.Width, d.allBar.Width = w, w
+		d.fileBar.SetWidth(w)
+		d.allBar.SetWidth(w)
 		b.WriteString("\n" + fmt.Sprintf("File %d/%d  %s\n", d.curIndex, d.curCount, d.curName))
 		b.WriteString(fmt.Sprintf("File %s %3.0f%%  %s / %s  %s\n", d.fileBar.ViewAs(pct(d.curDone, d.curSize)),
 			100*pct(d.curDone, d.curSize), osmo.HumanBytes(d.curDone), osmo.HumanBytes(d.curSize), rate(d.bps)))

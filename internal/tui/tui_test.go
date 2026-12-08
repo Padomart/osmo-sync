@@ -5,22 +5,23 @@ import (
 	"fmt"
 	"go/parser"
 	"go/token"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
-	"github.com/charmbracelet/x/exp/teatest"
-	"github.com/muesli/termenv"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
+	"github.com/charmbracelet/x/exp/teatest/v2"
+	"github.com/charmbracelet/x/vt"
 
 	"osmo-sync/pkg/osmo"
 	"osmo-sync/pkg/osmo/osmotest"
 )
-
-func init() { lipgloss.SetColorProfile(termenv.Ascii) }
 
 // cameraFiles: a burst of three photos, a photo and two videos, small enough to fetch.
 func cameraFiles() []osmo.File {
@@ -85,39 +86,82 @@ func (f fixture) start(t *testing.T) *teatest.TestModel {
 	return teatest.NewTestModel(t, f.m, teatest.WithInitialTermSize(80, 24))
 }
 
+// screens replays each test program's output on a virtual 80x24 terminal: Bubble Tea
+// v2 redraws only the cells that change, so the text on screen is only found there.
+var screens sync.Map // *teatest.TestModel -> *vt.Emulator
+
+func screenOf(t *testing.T, tm *teatest.TestModel) *vt.Emulator {
+	if e, ok := screens.Load(tm); ok {
+		return e.(*vt.Emulator)
+	}
+	e := vt.NewEmulator(80, 24)
+	go io.Copy(io.Discard, e) // the terminal's answers to queries
+	screens.Store(tm, e)
+	t.Cleanup(func() { e.Close(); screens.Delete(tm) })
+	return e
+}
+
+// waitUntil feeds the program's output to its screen until ok accepts the screen text.
+func waitUntil(t *testing.T, tm *teatest.TestModel, what string, ok func(screen string) bool) {
+	t.Helper()
+	e := screenOf(t, tm)
+	buf := make([]byte, 64<<10)
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		for {
+			n, _ := tm.Output().Read(buf)
+			if n == 0 {
+				break
+			}
+			e.Write(bytes.ReplaceAll(buf[:n], []byte("\n"), []byte("\r\n"))) // a tty's ONLCR
+		}
+		if ok(e.String()) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no %s on the screen after 10s:\n%s", what, e.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// waitFor waits until every text is on the screen at once.
 func waitFor(t *testing.T, tm *teatest.TestModel, texts ...string) {
 	t.Helper()
-	teatest.WaitFor(t, tm.Output(), func(b []byte) bool {
+	waitUntil(t, tm, fmt.Sprintf("%q", texts), func(screen string) bool {
 		for _, s := range texts {
-			if !bytes.Contains(b, []byte(s)) {
+			if !strings.Contains(screen, s) {
 				return false
 			}
 		}
 		return true
-	}, teatest.WithDuration(10*time.Second), teatest.WithCheckInterval(20*time.Millisecond))
+	})
 }
 
 func press(tm *teatest.TestModel, keys ...string) {
 	for _, k := range keys {
 		switch k {
 		case "enter":
-			tm.Send(tea.KeyMsg{Type: tea.KeyEnter})
+			tm.Send(tea.KeyPressMsg{Code: tea.KeyEnter})
 		case "esc":
-			tm.Send(tea.KeyMsg{Type: tea.KeyEsc})
+			tm.Send(tea.KeyPressMsg{Code: tea.KeyEscape})
 		case "tab":
-			tm.Send(tea.KeyMsg{Type: tea.KeyTab})
+			tm.Send(tea.KeyPressMsg{Code: tea.KeyTab})
 		case "down":
-			tm.Send(tea.KeyMsg{Type: tea.KeyDown})
+			tm.Send(tea.KeyPressMsg{Code: tea.KeyDown})
 		case "right":
-			tm.Send(tea.KeyMsg{Type: tea.KeyRight})
+			tm.Send(tea.KeyPressMsg{Code: tea.KeyRight})
 		case "space":
-			tm.Send(tea.KeyMsg{Type: tea.KeySpace, Runes: []rune{' '}})
+			tm.Send(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
 		case "ctrl+c":
-			tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
+			tm.Send(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 		case "ctrl+s":
-			tm.Send(tea.KeyMsg{Type: tea.KeyCtrlS})
+			tm.Send(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+		case "ctrl+u":
+			tm.Send(tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl})
 		default:
-			tm.Send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)})
+			for _, r := range k {
+				tm.Send(tea.KeyPressMsg{Code: r, Text: string(r)})
+			}
 		}
 	}
 }
@@ -230,7 +274,8 @@ func TestBrowseFilterAndStorage(t *testing.T) {
 func TestQuitWhileDownloadingRestoresWiFi(t *testing.T) {
 	files := cameraFiles()
 	files[0].Size = 64 << 20
-	f := newFixture(t, osmotest.Camera{Files: files, ChunkDelay: 20 * time.Millisecond})
+	// Restoring Wi-Fi takes a while, as on the camera, so the quitting state is drawn.
+	f := newFixture(t, osmotest.Camera{Files: files, ChunkDelay: 20 * time.Millisecond, RestoreDelay: 300 * time.Millisecond})
 	tm := f.start(t)
 	press(tm, "enter")
 	waitFor(t, tm, "This is the first sync with")
@@ -307,7 +352,7 @@ func TestSettingsSaved(t *testing.T) {
 	press(tm, "4")
 	waitFor(t, tm, "Settings", "Destination")
 	other := filepath.Join(f.dir, "Osmo-q") // q types into the field
-	tm.Send(tea.KeyMsg{Type: tea.KeyCtrlU})
+	press(tm, "ctrl+u")
 	press(tm, other, "tab", "space", "tab", "space", "ctrl+s")
 	waitFor(t, tm, "Settings saved to", "debug log on", "Debug log:", "debug.log")
 	press(tm, "q")
@@ -381,7 +426,7 @@ func TestLayoutFits(t *testing.T) {
 			if s == scrSettings {
 				m.settingsForm = newSettings(m.settings, m.opts.Demo)
 			}
-			v := m.View()
+			v := m.render()
 			lines := strings.Split(v, "\n")
 			if len(lines) > size[1] {
 				t.Errorf("%dx%d screen %d: %d lines", size[0], size[1], s, len(lines))
@@ -400,10 +445,10 @@ func TestLayoutFits(t *testing.T) {
 
 func TestNoColor(t *testing.T) {
 	env := func(v string) func(string) string { return func(string) string { return v } }
-	if colorProfile(env("1"), termenv.TrueColor) != termenv.Ascii {
+	if colorProfile(env("1"), colorprofile.TrueColor) != colorprofile.Ascii {
 		t.Error("NO_COLOR set: colours kept")
 	}
-	if colorProfile(env(""), termenv.TrueColor) != termenv.TrueColor {
+	if colorProfile(env(""), colorprofile.TrueColor) != colorprofile.TrueColor {
 		t.Error("NO_COLOR unset: colours dropped")
 	}
 }

@@ -3,9 +3,9 @@ package tui
 import (
 	"fmt"
 
-	"github.com/charmbracelet/bubbles/key"
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
+	"charm.land/bubbles/v2/key"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
 
 	"osmo-sync/pkg/osmo"
 )
@@ -38,7 +38,7 @@ func newSettings(s osmo.Settings, demo bool) settingsModel {
 	in.SetValue(s.Dest)
 	in.Placeholder = osmo.DefaultDest
 	in.CharLimit = 512
-	in.Width = 48
+	in.SetWidth(48)
 	in.Focus()
 	st := 0
 	for i, v := range storages {
@@ -57,7 +57,7 @@ var keySave = key.NewBinding(key.WithKeys("ctrl+s"), key.WithHelp("ctrl+s", "sav
 
 func (s *settingsModel) keys() []key.Binding {
 	return []key.Binding{key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab/↑↓", "field")),
-		key.NewBinding(key.WithKeys(" "), key.WithHelp("space/←→", "change")), keySave, keyCancel}
+		key.NewBinding(key.WithKeys("space"), key.WithHelp("space/←→", "change")), keySave, keyCancel}
 }
 
 func (s *settingsModel) move(d int) tea.Cmd {
@@ -73,7 +73,7 @@ func (s *settingsModel) move(d int) tea.Cmd {
 }
 
 func (s *settingsModel) update(m *Model, msg tea.Msg) tea.Cmd {
-	k, ok := msg.(tea.KeyMsg)
+	k, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		if s.locked {
 			return nil
@@ -105,14 +105,14 @@ func (s *settingsModel) update(m *Model, msg tea.Msg) tea.Cmd {
 		return cmd
 	case fieldStorage:
 		switch k.String() {
-		case " ", "right", "l", "enter":
+		case "space", "right", "l", "enter":
 			s.storage = (s.storage + 1) % len(storages)
 		case "left", "h":
 			s.storage = (s.storage + len(storages) - 1) % len(storages)
 		}
 	case fieldDebug:
 		switch k.String() {
-		case " ", "right", "left", "l", "h", "enter":
+		case "space", "right", "left", "l", "h", "enter":
 			s.debug = !s.debug
 		}
 	}

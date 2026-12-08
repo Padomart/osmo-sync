@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/bubbles/key"
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
+	"charm.land/bubbles/v2/key"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
 	"osmo-sync/pkg/osmo"
@@ -52,7 +52,7 @@ type browseModel struct {
 }
 
 var (
-	keySelect = key.NewBinding(key.WithKeys(" "), key.WithHelp("space", "select"))
+	keySelect = key.NewBinding(key.WithKeys("space"), key.WithHelp("space", "select"))
 	keySelAll = key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "all"))
 	keyFilter = key.NewBinding(key.WithKeys("/"), key.WithHelp("/", "filter"))
 	keyStore  = key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "storage"))
@@ -171,7 +171,7 @@ func (b *browseModel) keys(m *Model) []key.Binding {
 }
 
 func (b *browseModel) update(m *Model, msg tea.Msg) tea.Cmd {
-	k, ok := msg.(tea.KeyMsg)
+	k, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		if b.filtering {
 			var cmd tea.Cmd

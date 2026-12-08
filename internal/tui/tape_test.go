@@ -8,10 +8,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/x/exp/teatest"
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/exp/teatest/v2"
 
 	"osmo-sync/pkg/osmo"
 	"osmo-sync/pkg/osmo/osmotest"
@@ -51,10 +50,10 @@ func TestDemoTape(t *testing.T) {
 
 	var tm *teatest.TestModel
 	typed := false // the command line is typed; its Enter starts the UI
-	keys := map[string]tea.KeyMsg{
-		"Enter": {Type: tea.KeyEnter}, "Escape": {Type: tea.KeyEsc}, "Space": {Type: tea.KeySpace, Runes: []rune{' '}},
-		"Up": {Type: tea.KeyUp}, "Down": {Type: tea.KeyDown}, "Left": {Type: tea.KeyLeft}, "Right": {Type: tea.KeyRight},
-		"Tab": {Type: tea.KeyTab}, "Backspace": {Type: tea.KeyBackspace},
+	keys := map[string]tea.KeyPressMsg{
+		"Enter": {Code: tea.KeyEnter}, "Escape": {Code: tea.KeyEscape}, "Space": {Code: tea.KeySpace, Text: " "},
+		"Up": {Code: tea.KeyUp}, "Down": {Code: tea.KeyDown}, "Left": {Code: tea.KeyLeft}, "Right": {Code: tea.KeyRight},
+		"Tab": {Code: tea.KeyTab}, "Backspace": {Code: tea.KeyBackspace},
 	}
 	sc := bufio.NewScanner(f)
 	for n := 1; sc.Scan(); n++ {
@@ -84,13 +83,12 @@ func TestDemoTape(t *testing.T) {
 				t.Fatalf("tui.tape:%d: %v", n, err)
 			}
 			for _, r := range s {
-				tm.Send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+				tm.Send(tea.KeyPressMsg{Code: r, Text: string(r)})
 			}
 		case "Wait":
 			re := regexp.MustCompile(strings.Trim(arg, "/"))
 			t.Logf("tui.tape:%d: waiting for %s", n, re)
-			teatest.WaitFor(t, tm.Output(), re.Match, teatest.WithDuration(10*time.Second),
-				teatest.WithCheckInterval(20*time.Millisecond))
+			waitUntil(t, tm, re.String(), func(screen string) bool { return re.MatchString(screen) })
 		default:
 			k, ok := keys[cmd]
 			if !ok {

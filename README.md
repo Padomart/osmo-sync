@@ -67,7 +67,7 @@ step reports a clear error.
 
 **Build:** Go 1.26 or later. Dependencies: [`tinygo.org/x/bluetooth`](https://github.com/tinygo-org/bluetooth)
 for Bluetooth LE, and [Bubble Tea](https://github.com/charmbracelet/bubbletea), Bubbles and Lip Gloss
-for the terminal UI.
+(v2, `charm.land/...`) for the terminal UI.
 
 ### macOS
 

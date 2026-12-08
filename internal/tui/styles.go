@@ -1,8 +1,8 @@
 package tui
 
 import (
-	"github.com/charmbracelet/lipgloss"
-	"github.com/muesli/termenv"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 )
 
 // Colours are hints only: every state is also spelled out in text or marked with a
@@ -24,9 +24,9 @@ var (
 
 // colorProfile is the colour profile for an environment: none under NO_COLOR
 // (https://no-color.org), else what the terminal supports.
-func colorProfile(getenv func(string) string, detected termenv.Profile) termenv.Profile {
+func colorProfile(getenv func(string) string, detected colorprofile.Profile) colorprofile.Profile {
 	if getenv("NO_COLOR") != "" {
-		return termenv.Ascii
+		return colorprofile.Ascii
 	}
 	return detected
 }

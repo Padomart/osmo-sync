@@ -1,0 +1,286 @@
+// Package pull plans and runs a download of the camera's media into dated folders.
+package pull
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"osmo-sync/internal/debuglog"
+	"osmo-sync/internal/download"
+	"osmo-sync/internal/manifest"
+)
+
+// UnknownDate is the folder for files with neither a name timestamp nor a FAT time.
+const UnknownDate = "unknown-date"
+
+// Item is one file to bring over.
+type Item struct {
+	Name    string // file name, also the local name
+	URLPath string
+	Dest    string
+	Size    int64 // expected bytes, 0 = unknown until HEAD
+	Hint    int64 // manifest.File.SizeHint, for the §9.18 check only
+	ModTime time.Time
+	Proxy   bool
+	Taken   time.Time
+}
+
+// Date picks the capture date: the name's timestamp, else the record's FAT time.
+func Date(f manifest.File) (time.Time, bool) {
+	if t, ok := f.Taken(); ok {
+		return t, true
+	}
+	if !f.MTime.IsZero() {
+		return f.MTime, true
+	}
+	return time.Time{}, false
+}
+
+// Plan maps the camera's files to local paths under dest/YYYY-MM-DD, oldest first.
+// since (if non-zero) drops files taken before it. With withLRF each video gets a proxy
+// item next to it (<base>.LRF, MP:95, MP:106), to be confirmed by HEAD before fetching.
+func Plan(files []manifest.File, dest string, withLRF bool, since time.Time) []Item {
+	var items []Item
+	for _, f := range files {
+		t, ok := Date(f)
+		dir := UnknownDate
+		if ok {
+			dir = t.Format("2006-01-02")
+		}
+		if !since.IsZero() && (!ok || t.Before(since)) {
+			continue
+		}
+		store := max(f.Store, 0)
+		it := Item{Name: f.Name(), URLPath: download.URLPath(store, f.Path), Dest: filepath.Join(dest, dir, f.Name()),
+			Size: f.Size, Hint: f.SizeHint, ModTime: t, Taken: t}
+		items = append(items, it)
+		if withLRF && f.IsVideo() {
+			p := f.Base() + ".LRF"
+			if f.ProxyExt != "" {
+				p = f.ProxyPath()
+			}
+			name := p[strings.LastIndexByte(p, '/')+1:]
+			items = append(items, Item{Name: name, URLPath: download.URLPath(store, p), Dest: filepath.Join(dest, dir, name),
+				ModTime: t, Taken: t, Proxy: true})
+		}
+	}
+	sort.SliceStable(items, func(i, j int) bool { return items[i].Taken.Before(items[j].Taken) })
+	return items
+}
+
+// Summary of a run.
+type Summary struct {
+	Saved, Skipped, NoProxy int
+	SavedBytes              int64
+	Failed                  []string
+}
+
+// Runner probes, skips and fetches the planned items.
+type Runner struct {
+	F      *download.Fetcher
+	Log    *debuglog.Logger
+	Out    io.Writer
+	TTY    bool
+	DryRun bool
+	Sleep  func(ctx context.Context, d time.Duration) error
+
+	mu     sync.Mutex
+	inLine bool
+}
+
+// Say prints a message on its own line, clearing a progress line first.
+func (r *Runner) Say(format string, a ...any) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.inLine {
+		fmt.Fprint(r.Out, "\r\x1b[K")
+		r.inLine = false
+	}
+	fmt.Fprintf(r.Out, "  "+format+"\n", a...)
+}
+
+func (r *Runner) progress(line string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	fmt.Fprint(r.Out, "\r\x1b[K"+line)
+	r.inLine = true
+}
+
+func (r *Runner) sleep(ctx context.Context, d time.Duration) error {
+	if r.Sleep != nil {
+		return r.Sleep(ctx, d)
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
+	}
+}
+
+func sizeOf(path string) int64 {
+	st, err := os.Stat(path)
+	if err != nil {
+		return -1
+	}
+	return st.Size()
+}
+
+// Run brings the items over; it stops on ctx, and carries on past a stalled file.
+func (r *Runner) Run(ctx context.Context, items []Item) (Summary, error) {
+	var s Summary
+	// 1. Sizes the list did not give, and proxies that may not exist.
+	var keep []Item
+	for _, it := range items {
+		if it.Size > 0 {
+			keep = append(keep, it)
+			continue
+		}
+		size, status, err := r.F.C.Head(ctx, it.URLPath)
+		if ctx.Err() != nil {
+			return s, ctx.Err()
+		}
+		if it.Proxy && size < 0 {
+			// 404/500 can be transient on this firmware (MP:140): ask once more.
+			if r.sleep(ctx, time.Second) != nil {
+				return s, ctx.Err()
+			}
+			size, status, err = r.F.C.Head(ctx, it.URLPath)
+		}
+		switch {
+		case size > 0:
+			it.Size = size
+		case it.Proxy:
+			r.Log.Eventf("pull: no proxy %s (HTTP %d, %v)", it.Name, status, err)
+			s.NoProxy++
+			continue
+		default:
+			r.Say("%s: size unknown (HEAD: HTTP %d %v); will take it from the transfer", it.Name, status, err)
+		}
+		if it.Hint > 0 && it.Size > 0 { // docs §9.18
+			verdict := "MATCH"
+			if it.Hint != it.Size {
+				verdict = "MISMATCH"
+			}
+			r.Say("size check §9.18 %s: manifest u64 candidate %d, HTTP %d: %s", it.Name, it.Hint, it.Size, verdict)
+		}
+		keep = append(keep, it)
+	}
+
+	// 2. Skip by name + size.
+	var todo []Item
+	var need int64
+	for _, it := range keep {
+		have := sizeOf(it.Dest)
+		switch {
+		case have >= 0 && it.Size > 0 && have == it.Size:
+			s.Skipped++
+			r.Log.Eventf("pull: skip %s (have %d bytes)", it.Dest, have)
+			continue
+		case have >= 0 && it.Size <= 0:
+			s.Skipped++
+			r.Say("%s: already there, size unknown on the camera; skipped", it.Name)
+			continue
+		case have >= 0:
+			r.Say("%s: local copy is %d bytes, camera has %d; downloading again", it.Name, have, it.Size)
+		}
+		todo = append(todo, it)
+		need += it.Size - max(sizeOf(it.Dest+".part"), 0)
+	}
+	if len(todo) == 0 {
+		return s, nil
+	}
+	if free, ok := freeBytes(filepath.Dir(todo[0].Dest)); ok && need > free {
+		return s, fmt.Errorf("not enough disk space: need %s, %s free", Human(need), Human(free))
+	}
+	if r.DryRun {
+		for _, it := range todo {
+			r.Say("would fetch %-40s %10s -> %s", it.Name, Human(it.Size), it.Dest)
+		}
+		r.Say("dry run: %d files, %s to fetch, %d already there", len(todo), Human(need), s.Skipped)
+		return s, nil
+	}
+
+	// 3. Fetch.
+	var total, done int64
+	for _, it := range todo {
+		total += max(it.Size, 0)
+	}
+	r.F.Say = r.Say
+	for i, it := range todo {
+		start := time.Now()
+		var startAt int64 = -1
+		var last time.Time
+		base := done
+		err := r.F.Fetch(ctx, download.Job{URLPath: it.URLPath, Dest: it.Dest, Size: it.Size, ModTime: it.ModTime},
+			func(n, size int64) {
+				if startAt < 0 {
+					startAt = n
+				}
+				if size <= 0 {
+					size = it.Size
+				}
+				if !r.TTY || time.Since(last) < 200*time.Millisecond && n != size {
+					return
+				}
+				last = time.Now()
+				rate := float64(n-startAt) / max(time.Since(start).Seconds(), 0.001)
+				pct := 0.0
+				if size > 0 {
+					pct = 100 * float64(n) / float64(size)
+				}
+				r.progress(fmt.Sprintf("[%d/%d] %s %5.1f%% %s/%s %s/s  all %s/%s",
+					i+1, len(todo), it.Name, pct, Human(n), Human(size), Human(int64(rate)), Human(base+n), Human(total)))
+			})
+		switch {
+		case err == nil:
+			got := sizeOf(it.Dest)
+			s.Saved++
+			s.SavedBytes += got
+			done += got
+			r.Say("[%d/%d] %s  %s in %s", i+1, len(todo), it.Dest, Human(got), time.Since(start).Round(time.Second))
+		case errors.Is(err, download.ErrStalled):
+			s.Failed = append(s.Failed, it.Name)
+			r.Say("[%d/%d] FAILED %v", i+1, len(todo), err)
+			done += max(it.Size, 0)
+		default:
+			return s, err
+		}
+	}
+	return s, nil
+}
+
+func freeBytes(dir string) (int64, bool) {
+	for d := dir; ; d = filepath.Dir(d) {
+		var st syscall.Statfs_t
+		if err := syscall.Statfs(d, &st); err == nil {
+			return int64(st.Bavail) * int64(st.Bsize), true
+		}
+		if d == filepath.Dir(d) {
+			return 0, false
+		}
+	}
+}
+
+// Human formats a byte count.
+func Human(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for m := n / unit; m >= unit; m /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
+}

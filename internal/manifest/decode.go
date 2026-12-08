@@ -11,15 +11,19 @@ import (
 
 // File is one media record.
 type File struct {
-	Path      string // DCIM/DJI_001_OA5/DJI_20260724070214_0002_D_DOA5.MP4 (no extension if the record has none)
-	Ext       string // MP4, JPG, ... (upper case), "" if unknown
-	ProxyExt  string // LRF / LRV if the record lists a proxy
-	Size      int64  // bytes, 0 = unknown
-	Duration  int    // seconds, videos
-	Handle    uint32 // camera handle; 0 = none. Only used as a page cursor, never to delete.
-	Candidate uint32 // handle at the fixed tag position, trusted only when the fit agrees
-	MediaType int    // 0x00 still, 0x03 video, 0x04 panorama, -1 unknown
-	Store     int    // 0 SD, 1 internal (from the query counter), -1 unknown
+	Path      string    // DCIM/DJI_001_OA5/DJI_20260724070214_0002_D_DOA5.MP4 (no extension if the record has none)
+	Ext       string    // MP4, JPG, ... (upper case), "" if unknown
+	ProxyExt  string    // LRF / LRV if the record lists a proxy
+	Size      int64     // bytes, 0 = unknown
+	Duration  int       // seconds, videos
+	Handle    uint32    // camera handle; 0 = none. Only used as a page cursor, never to delete.
+	Candidate uint32    // handle at the fixed tag position, trusted only when the fit agrees
+	MediaType int       // 0x00 still, 0x03 video, 0x04 panorama, -1 unknown
+	Store     int       // 0 SD, 1 internal (from the query counter), -1 unknown
+	MTime     time.Time // FAT/DOS time @ T−18 (MP:322), camera-local; zero if absent
+	// SizeHint is NOT used for decisions: a candidate u64 size for clips over 4 GiB,
+	// whose u32 size is 0 (docs §9.18). pull logs it next to the HTTP size to verify it.
+	SizeHint int64
 
 	group int // list within one manifest (0, or 1 past the declared count)
 }
@@ -246,6 +250,19 @@ func resolve(b []byte, mediaDir string, lo, hi, self int) File {
 	if isVideo && head >= 0 && head+6 <= len(b) {
 		f.Duration = int(binary.LittleEndian.Uint16(b[head+4:]))
 	}
+	// T = offset of the `19 06` tag: at the fixed position, else head+10.
+	tag := -1
+	if tagAtFixed {
+		tag = self - 7
+	} else if head >= 0 && head+12 <= len(b) && b[head+10] == 0x19 && b[head+11] == 0x06 {
+		tag = head + 10
+	}
+	if tag >= 18 {
+		f.MTime = fatTime(u32(b, tag-18)) // MP:322
+	}
+	if isVideo && f.Size == 0 && head >= 0 {
+		f.SizeHint = sizeHint(b, head, hi)
+	}
 	if tagAtFixed {
 		f.MediaType = int(b[self-9]) // $CS:2234-2241
 		if self >= 17 {
@@ -331,4 +348,29 @@ func fitGroup(all []File, idx []int) {
 			all[idx[k]].Handle = 0
 		}
 	}
+}
+
+// fatTime decodes a FAT/DOS date-time (high 16 bits date, low 16 time, 2 s resolution).
+func fatTime(v uint32) time.Time {
+	d, t := v>>16, v&0xFFFF
+	y, mo, day := int(d>>9)+1980, time.Month((d>>5)&15), int(d&31)
+	h, mi, sec := int(t>>11), int((t>>5)&63), int(t&31)*2
+	if mo < 1 || mo > 12 || day < 1 || day > 31 || h > 23 || mi > 59 || sec > 59 {
+		return time.Time{}
+	}
+	return time.Date(y, mo, day, h, mi, sec, 0, time.Local)
+}
+
+// sizeHint looks for the `14 <u64-LE>` field seen only in the A5P's >4 GiB records
+// (docs §9.18). Unverified: reported, never used.
+func sizeHint(b []byte, lo, hi int) int64 {
+	for i := lo; i+9 <= hi && i+9 <= len(b); i++ {
+		if b[i] != 0x14 {
+			continue
+		}
+		if v := binary.LittleEndian.Uint64(b[i+1:]); v >= 1<<32 && v < 1<<42 {
+			return int64(v)
+		}
+	}
+	return 0
 }

@@ -206,3 +206,11 @@ func FindReply(dgs []Datagram, set, id uint8) ([]byte, bool) {
 	}
 	return nil, false
 }
+
+// LocalIP is our address on the camera network.
+func (t *Transport) LocalIP() string {
+	if a, ok := t.conn.LocalAddr().(*net.UDPAddr); ok {
+		return a.IP.String()
+	}
+	return ""
+}

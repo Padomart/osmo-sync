@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 // testdata/a5p_internal_37.bin: `list --dump-manifest` from the user's Action 5 Pro,
@@ -44,6 +45,15 @@ func TestA5PDump(t *testing.T) {
 		}
 		if f.Name() == "DJI_20261204144000_0118_D.MP4" && (f.Size != 813913428 || f.Handle != 0x40040760 || f.Duration != 179) {
 			t.Errorf("0118: %+v", f)
+		}
+		// The FAT time at T−18 (MP:322) agrees with the name's timestamp on every record,
+		// within FAT's 2 s resolution.
+		if tk, _ := f.Taken(); f.MTime.IsZero() || tk.Sub(f.MTime) < 0 || tk.Sub(f.MTime) >= 2*time.Second {
+			t.Errorf("%s: FAT time %v, name %v", f.Name(), f.MTime, tk)
+		}
+		hints := map[string]int64{"DJI_20261204145815_0119_D.MP4": 5342111962, "DJI_20261204165751_0123_D.MP4": 5519774968}
+		if f.SizeHint != hints[f.Name()] {
+			t.Errorf("%s: size hint %d", f.Name(), f.SizeHint)
 		}
 	}
 	// The two clips over 4 GiB carry 0 in the u32 size (§9.18): size unknown, from HTTP later.

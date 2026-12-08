@@ -11,6 +11,7 @@ import (
 	"osmo-sync/internal/datalink"
 	"osmo-sync/internal/debuglog"
 	"osmo-sync/internal/manifest"
+	"osmo-sync/internal/pull"
 )
 
 func init() {
@@ -72,7 +73,7 @@ func listFiles(ctx context.Context, s *datalink.Session, log *debuglog.Logger, d
 	}
 	st := s.Status
 	if st.StorageTotal > 0 {
-		fmt.Printf("  camera storage (active store): %s free of %s\n", human(int64(st.StorageFree)<<20), human(int64(st.StorageTotal)<<20))
+		fmt.Printf("  camera storage (active store): %s free of %s\n", pull.Human(int64(st.StorageFree)<<20), pull.Human(int64(st.StorageTotal)<<20))
 	}
 	return l.Files(), nil
 }
@@ -97,7 +98,7 @@ func printFiles(files []manifest.File) {
 		}
 		size := "?"
 		if f.Size > 0 {
-			size = human(f.Size)
+			size = pull.Human(f.Size)
 		} else {
 			unknown++
 		}
@@ -114,22 +115,9 @@ func printFiles(files []manifest.File) {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", store, taken, size, dur, f.Path, f.ProxyExt)
 	}
 	tw.Flush()
-	fmt.Printf("\n%d files: SD %d (%s), internal %d (%s)", len(files), count[0], human(bytes[0]), count[1], human(bytes[1]))
+	fmt.Printf("\n%d files: SD %d (%s), internal %d (%s)", len(files), count[0], pull.Human(bytes[0]), count[1], pull.Human(bytes[1]))
 	if unknown > 0 {
 		fmt.Printf(", %d without a size in the manifest", unknown)
 	}
 	fmt.Println()
-}
-
-func human(n int64) string {
-	const unit = 1024
-	if n < unit {
-		return fmt.Sprintf("%d B", n)
-	}
-	div, exp := int64(unit), 0
-	for m := n / unit; m >= unit; m /= unit {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
 }

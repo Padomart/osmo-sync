@@ -1,7 +1,7 @@
 // Package manifest reassembles and decodes the camera's media list: the 0x00/0x27
 // chunk stream answering a 0x00/0x26 query, and the CompositePack records in it.
 //
-// See docs/protocol-notes.md §5.
+// See docs/PROTOCOL.md §5.
 package manifest
 
 import (

@@ -44,12 +44,12 @@ var (
 	enableErr  error
 )
 
-// Enable powers up CoreBluetooth once per process.
+// Enable powers up the Bluetooth adapter once per process.
 func Enable() error {
 	enableOnce.Do(func() {
 		enableErr = adapter.Enable()
 		if enableErr != nil && strings.Contains(enableErr.Error(), "not authorized") {
-			enableErr = fmt.Errorf("%w\n  Grant Bluetooth access to your terminal app: System Settings → Privacy & Security → Bluetooth", enableErr)
+			enableErr = fmt.Errorf("%w\n  On macOS, grant Bluetooth access to your terminal app: System Settings → Privacy & Security → Bluetooth", enableErr)
 		}
 	})
 	return enableErr
@@ -57,7 +57,7 @@ func Enable() error {
 
 // Found is one camera seen during a scan.
 type Found struct {
-	Address bluetooth.Address // on macOS: a per-host UUID, not the MAC
+	Address bluetooth.Address // on macOS a per-host UUID, elsewhere the MAC address
 	Name    string
 	RSSI    int
 	DJI     bool   // DJI manufacturer company id present
@@ -173,7 +173,7 @@ type Link struct {
 	dev     bluetooth.Device
 	fff4    bluetooth.DeviceCharacteristic
 	fff5    bluetooth.DeviceCharacteristic
-	MaxLen  int // CoreBluetooth's maximum write length for fff5 (ATT MTU − 3)
+	MaxLen  int // the OS's maximum write length for fff5 (ATT MTU − 3)
 	Frames  chan Inbound
 	raw     chan rawNote
 	gone    chan struct{}
@@ -403,7 +403,7 @@ func (l *Link) Send(f duml.Frame) error {
 // Gone is closed when the camera disconnects.
 func (l *Link) Gone() <-chan struct{} { return l.gone }
 
-// GoneErr is the disconnect reason, if CoreBluetooth gave one.
+// GoneErr is the disconnect reason, if the OS gave one.
 func (l *Link) GoneErr() error { return l.goneErr }
 
 func (l *Link) markGone(err error) {

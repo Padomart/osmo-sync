@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -66,5 +67,35 @@ func TestIdentifiersDiffer(t *testing.T) {
 	b, _ := NewIdentifier()
 	if a == b {
 		t.Fatal("two identifiers are equal")
+	}
+}
+
+// A config in the old ~/.config/osmo-sync is moved to the new directory once, with its
+// identifier, and the old copy (it holds a Wi-Fi password) is removed.
+func TestMigratesLegacyConfig(t *testing.T) {
+	root := t.TempDir()
+	oldDir, newDir := filepath.Join(root, "old"), filepath.Join(root, "new")
+	os.MkdirAll(oldDir, 0o700)
+	os.WriteFile(filepath.Join(oldDir, "config.json"), []byte(`{"identifier":"abc","cameras":{}}`), 0o600)
+	saved := legacyDir
+	legacyDir = func() (string, error) { return oldDir, nil }
+	defer func() { legacyDir = saved }()
+
+	moved, err := migrateLegacy(filepath.Join(newDir, "config.json"))
+	if err != nil || !moved {
+		t.Fatalf("moved=%v err=%v", moved, err)
+	}
+	b, err := os.ReadFile(filepath.Join(newDir, "config.json"))
+	if err != nil || !strings.Contains(string(b), `"identifier":"abc"`) {
+		t.Fatalf("%s %v", b, err)
+	}
+	if st, _ := os.Stat(filepath.Join(newDir, "config.json")); st.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v", st.Mode())
+	}
+	if _, err := os.Stat(filepath.Join(oldDir, "config.json")); !os.IsNotExist(err) {
+		t.Fatal("old config left behind")
+	}
+	if moved, _ := migrateLegacy(filepath.Join(newDir, "config.json")); moved {
+		t.Fatal("moved twice")
 	}
 }

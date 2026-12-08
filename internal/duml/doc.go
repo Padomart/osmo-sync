@@ -1,7 +1,7 @@
 // Package duml implements DJI's DUML frame format as spoken by Osmo cameras over
 // both BLE (GATT fff5/fff4) and the UDP datalink.
 //
-// Wire layout (docs/protocol-notes.md §1):
+// Wire layout (docs/PROTOCOL.md §1):
 //
 //	off size field
 //	0   1    SOF 0x55

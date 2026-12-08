@@ -1,187 +1,265 @@
 # osmo-sync
 
-Утилита для macOS: забирает фото и видео с **DJI Osmo Action 5 Pro** по Wi-Fi, без DJI Mimo.
-Будит камеру по Bluetooth, на время загрузки подключает Mac к Wi-Fi камеры, раскладывает файлы
-по папкам `YYYY-MM-DD` и потом возвращает Mac в прежнюю сеть.
+Cross-platform CLI to pull photos and videos from DJI Osmo cameras over Wi-Fi, without DJI Mimo.
 
-Описание протокола: [`docs/protocol-notes.md`](docs/protocol-notes.md).
+osmo-sync wakes the camera over Bluetooth LE, moves your computer onto the camera's Wi-Fi for the
+duration of the download, sorts files into `YYYY-MM-DD` folders, and then puts your Wi-Fi back the way
+it was.
 
-## Требования
+The protocol is documented in [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
 
-- Mac на Apple Silicon. Проверено на macOS 26.7.2.
-- Go 1.25 или новее (только для сборки).
-- Osmo Action 5 Pro. Другие камеры Osmo говорят на том же протоколе, но не проверялись.
+## Features
 
-## Установка
+- **Read-only by construction.** Every frame passes an allowlist right before it is sent; delete,
+  format, shoot and settings commands are refused in code.
+- **Incremental.** Files already on disk with the same name and size are skipped; interrupted downloads
+  resume from a `.part` file.
+- **Both storages.** SD card and internal storage, with paging for long lists.
+- **Series.** Bursts, interval shots and looping-recording chapters are expanded into all their files.
+- **Files over 4 GiB.**
+- **Date folders.** Files go into `YYYY-MM-DD/` by capture date; the file's modification time is set to
+  the capture time.
+- **Optional `.LRF` proxies** (low-res 720p copies of each video).
+- **Wi-Fi restore** on exit, including after Ctrl-C.
+- **Private by default.** The camera's Wi-Fi password, the names of your saved networks and the names of
+  other Bluetooth devices never reach the output or the debug log.
 
-```bash
-git clone <этот репозиторий> osmo-sync && cd osmo-sync
-go build -o bin/osmo-sync ./cmd/osmo-sync
-# по желанию: положить в PATH
-cp bin/osmo-sync /usr/local/bin/   # или: go install ./cmd/osmo-sync
-```
+## Requirements
 
-Из внешних зависимостей только `tinygo.org/x/bluetooth` для BLE.
+| OS | status | Bluetooth LE | Wi-Fi switching |
+|---|---|---|---|
+| macOS | **tested** on macOS 26.7.2, Apple Silicon | CoreBluetooth | `networksetup` |
+| Linux | implemented, untested | BlueZ over D-Bus | NetworkManager (`nmcli`) |
+| Windows | implemented, untested | WinRT (Windows 10 or later) | `netsh wlan` |
 
-### Доступ к Bluetooth для терминала
+Other operating systems are not supported: the Bluetooth library has no backend for them, and the Wi-Fi
+step reports a clear error.
 
-macOS даёт доступ к Bluetooth приложению, из которого запущена команда (Terminal, iTerm,
-VS Code), а не самому бинарнику.
+**Cameras:**
 
-1. Запустите `osmo-sync scan`. При первом запуске macOS спросит разрешение, нажмите
-   **«Разрешить»**.
-2. Если окно не появилось или выходит ошибка `not authorized`, откройте
-   **Системные настройки → Конфиденциальность и безопасность → Bluetooth** и включите свой
-   терминал.
-3. Перезапустите терминал.
-
-Доступ к геолокации не нужен. Из-за этого программа не видит имя текущей Wi-Fi сети, подробнее в
-разделе «Ограничения».
-
-## Быстрый старт
-
-На камере должен быть включён Bluetooth (беспроводное подключение), как для DJI Mimo.
-
-```bash
-osmo-sync scan                      # камера в списке: OsmoAction, модель OsmoAction5Pro
-osmo-sync pair                      # первый раз подтвердите запрос на экране камеры
-osmo-sync list                      # что лежит на камере
-osmo-sync pull --dest ~/Movies/Osmo # скачать новое
-```
-
-`pair` достаточно выполнить один раз: дальше камера узнаёт Mac без подтверждения. `list` и `pull`
-сами проходят пейринг, если его ещё не было.
-
-Пока идёт `list` или `pull`, Mac отключён от вашей сети и подключён к сети камеры, **интернета в
-это время нет**. В конце программа возвращает Wi-Fi обратно, в том числе после Ctrl-C.
-
-## Команды
-
-| команда | что делает |
+| camera | status |
 |---|---|
-| `scan [--timeout 8s]` | ищет камеры DJI поблизости. Имена других BLE-устройств не выводятся |
-| `pair` | пейринг (подтверждение на экране один раз), сохраняет SSID и пароль Wi-Fi камеры |
-| `list` | список файлов на SD и во внутренней памяти: дата, размер, длительность, путь |
-| `pull` | скачивает то, чего ещё нет, в `<dest>/YYYY-MM-DD/` |
-| `probe`, `session` | диагностика: только BLE / весь путь до режима просмотра без загрузки |
+| DJI Osmo Action 5 Pro | tested |
+| Other Osmo cameras with the same protocol | may work, untested |
+
+**Build:** Go 1.25 or later. The only third-party dependency is
+[`tinygo.org/x/bluetooth`](https://github.com/tinygo-org/bluetooth).
+
+### macOS
+
+- Xcode Command Line Tools (`xcode-select --install`). The Bluetooth backend uses cgo, so the macOS
+  binary must be built on macOS; it cannot be cross-compiled.
+- Bluetooth access for your terminal app. macOS grants Bluetooth to the app the command runs in
+  (Terminal, iTerm2, VS Code), not to the binary:
+  1. Run `osmo-sync scan`. The first time, macOS asks for permission: click **Allow**.
+  2. If no prompt appears, or you get `not authorized`, open **System Settings → Privacy & Security →
+     Bluetooth** and enable your terminal.
+  3. Restart the terminal.
+- Location access is **not** needed. Without it macOS hides the name of the current Wi-Fi network,
+  which affects how Wi-Fi is restored (see [Limitations](#limitations)).
+
+### Linux
+
+- BlueZ 5.48 or later, running (`bluetoothd`), with the adapter powered on. Your user needs access to
+  BlueZ over the system D-Bus; on most desktop distributions the logged-in user has it, otherwise check
+  your distribution's `bluetooth` group or polkit rules.
+- NetworkManager managing the Wi-Fi adapter, and permission for your user to create, activate and
+  delete connections with `nmcli` (the default for the logged-in user of a desktop session).
+
+### Windows
+
+- Windows 10 or later with a Bluetooth LE adapter (the WinRT Bluetooth APIs).
+- The WLAN AutoConfig service (on by default) for `netsh wlan`.
+- Nothing else to install: the Windows binary builds with the Go toolchain alone.
+
+## Install
+
+```bash
+git clone <this repository> osmo-sync && cd osmo-sync
+go build -o bin/osmo-sync ./cmd/osmo-sync
+# optional: put it on your PATH
+go install ./cmd/osmo-sync
+```
+
+On Windows, build `bin\osmo-sync.exe` the same way.
+
+## Quick start
+
+Turn on the camera's wireless connection (Bluetooth), as you would for DJI Mimo.
+
+```bash
+osmo-sync scan                      # the camera shows up: OsmoAction, model OsmoAction5Pro
+osmo-sync pair                      # the first time, confirm the request on the camera screen
+osmo-sync list                      # what is on the camera
+osmo-sync pull --dest ~/Movies/Osmo # download what is new
+```
+
+`pair` is needed only once: after that the camera recognises this computer without confirmation. `list`
+and `pull` pair on their own if needed.
+
+While `list` or `pull` runs, your computer is off your network and on the camera's access point, so
+**you have no internet access** during that time. Wi-Fi is restored at the end, including after Ctrl-C.
+
+## Commands
+
+| command | what it does |
+|---|---|
+| `scan [--timeout 8s]` | finds DJI cameras nearby. Names of other Bluetooth devices are not printed |
+| `pair` | pairs (one on-screen confirmation the first time) and saves the camera's Wi-Fi SSID and password |
+| `list` | lists files on the SD card and internal storage: date, size, duration, path |
+| `pull` | downloads what is not on disk yet into `<dest>/YYYY-MM-DD/` |
+| `probe`, `session` | diagnostics: BLE only / the whole path up to playback mode, without downloading |
 
 ### `pull`
 
-| флаг | по умолчанию | |
+| flag | default | |
 |---|---|---|
-| `--dest DIR` | `~/Movies/Osmo` | куда класть файлы |
-| `--since YYYY-MM-DD` | все | только файлы, снятые в этот день и позже |
-| `--with-lrf` | выкл. | заодно скачать `.LRF`, low-res прокси каждого видео (720p) |
-| `--dry-run` | выкл. | показать, что будет скачано, и ничего не качать |
-| `--dump-manifest FILE` | | сохранить сырые кадры списка, для отладки |
+| `--dest DIR` | `~/Movies/Osmo` | where to put the files |
+| `--since YYYY-MM-DD` | all | only files taken on or after this date |
+| `--with-lrf` | off | also fetch the `.LRF` low-res proxy (720p) of each video |
+| `--dry-run` | off | show what would be downloaded, download nothing |
+| `--dump-manifest FILE` | | save the raw list frames, for debugging |
 
-Как работает:
+How it works:
 
-- **Папка.** Определяется по дате съёмки из имени (`DJI_20261204144000_0118_D.MP4` →
-  `2026-12-04/`). Если в имени даты нет, берётся время файла из списка камеры. Время изменения
-  файла на диске ставится равным времени съёмки.
-- **Пропуск.** Файл пропускается, если такой уже есть с тем же именем и размером. Повторный `pull`
-  скачивает только новое.
-- **Докачка.** Файл сначала пишется в `<имя>.part`. После обрыва или Ctrl-C следующий запуск
-  продолжит с того же места (`resuming … at 326.0 MiB`). Если камера временно отказывает (бывают
-  `404`/`500`), загрузка повторяется. Если файл застрял, программа переходит к следующему и
-  в конце сообщает об ошибке. Запустите `pull` ещё раз, файл докачается.
-- **Место на диске** проверяется до начала загрузки.
+- **Folder.** Taken from the capture date in the file name (`DJI_20261204144000_0118_D.MP4` →
+  `2026-12-04/`). If the name has no date, the file time from the camera's list is used. The file's
+  modification time on disk is set to the capture time.
+- **Skipping.** A file is skipped if one with the same name and size already exists, so a repeated
+  `pull` fetches only what is new.
+- **Resuming.** Files are written to `<name>.part` first. After a dropped connection or Ctrl-C the next
+  run continues where it stopped (`resuming … at 326.0 MiB`). Transient camera errors (`404`/`500`)
+  are retried. A file that keeps stalling is skipped, the run moves on and reports an error at the end;
+  run `pull` again to finish it.
+- **Disk space** is checked before downloading starts.
 
-Примеры:
+Examples:
 
 ```bash
-osmo-sync pull --dry-run                         # что будет скачано
-osmo-sync pull --since 2026-12-01                # только декабрь
+osmo-sync pull --dry-run                         # what would be downloaded
+osmo-sync pull --since 2026-12-01                # December only
 osmo-sync pull --dest /Volumes/SSD/Osmo --with-lrf
-osmo-sync --camera OsmoAction pull               # если рядом несколько камер
+osmo-sync --camera OsmoAction pull               # when several cameras are nearby
 ```
 
 ### `list`
 
 ```bash
 osmo-sync list
-osmo-sync list --dump-manifest a5p.bin   # сохранить сырой ответ камеры
-osmo-sync list --replay a5p.bin          # разобрать сохранённый ответ без камеры
+osmo-sync list --dump-manifest a5p.bin   # save the camera's raw answer
+osmo-sync list --replay a5p.bin          # decode a saved answer without a camera
 ```
 
-### Общие флаги
+### Global flags
 
-Общие флаги можно ставить и до, и после имени команды.
+Global flags can go before or after the command name.
 
-| флаг | |
+| flag | |
 |---|---|
-| `--debug` | лог с hex-дампом каждого BLE/UDP-кадра в `./osmo-sync-debug-<время>.log` |
-| `--log FILE` | то же, в заданный файл |
-| `--camera NAME\|ID` | какую камеру брать: часть имени или ID из `scan` |
-| `--home-wifi SSID` | после работы подключиться к этой сети (см. «Ограничения») |
-| `--wifi-timeout 45s` | сколько ждать, пока поднимется точка доступа камеры |
-| `--shared-identifier` | пейриться с общеизвестным фиксированным идентификатором вместо своего. Запасной вариант, если обычный пейринг не проходит |
-| `--keepalive` | слать BLE keepalive раз в секунду (по умолчанию выкл.: связь держится и без него) |
-| `--sync-time` | выставить часы и часовой пояс камеры по Mac. Это единственная команда, которая меняет состояние камеры. По умолчанию выключена |
+| `--debug` | write a log with a hex dump of every BLE/UDP frame to `./osmo-sync-debug-<time>.log` |
+| `--log FILE` | the same, to the given file |
+| `--camera NAME\|ID` | which camera to use: part of its name, or the ID printed by `scan` |
+| `--home-wifi SSID` | the network to rejoin afterwards (see [Limitations](#limitations)) |
+| `--wifi-timeout 45s` | how long to wait for the camera's access point to come up |
+| `--shared-identifier` | pair with a well-known fixed identifier instead of this install's own. A fallback for when normal pairing fails |
+| `--keepalive` | send a BLE keepalive once a second (off by default: the link holds without it) |
+| `--sync-time` | set the camera clock and time zone to this computer's. This is the only command that changes camera state, so it is off by default |
 
-## Безопасность и данные
+## How it works
 
-- **Только чтение.** Каждый кадр перед отправкой на камеру проходит allowlist
-  (`internal/safety`). Команды удаления, форматирования, съёмки и смены настроек заблокированы
-  в коде, даже если их случайно сформировать. HTTP-клиент умеет только `GET`/`HEAD` к `/v2`.
-  Файлы на камере после загрузки **не удаляются**.
-- **Конфиг.** `~/.config/osmo-sync/config.json`, права `0600`, каталог `0700`. Внутри
-  идентификатор пейринга, SSID и пароль Wi-Fi камеры. Каталог можно переопределить через
-  `OSMO_SYNC_CONFIG_DIR`.
-- **Пароль Wi-Fi** не пишется ни в вывод, ни в debug-лог: в hex-дампах кадры с паролем
-  замаскированы.
-- **Debug-лог** создаётся с правами `0600`. В нём имена файлов с камеры и служебные данные
-  протокола. Имена чужих BLE-устройств и ваших сохранённых Wi-Fi сетей туда не попадают. Исключение:
-  сеть, которую вы сами указали в `--home-wifi`.
+1. **Bluetooth LE.** osmo-sync finds the camera by its DJI manufacturer data, opens a session, pairs
+   with a per-install identifier (the camera asks for confirmation once), wakes the camera and reads
+   its Wi-Fi SSID and password.
+2. **Wi-Fi.** It records your current Wi-Fi state and joins the camera's access point (`192.168.2.1`).
+3. **Datalink.** Over UDP it performs a handshake, registers, puts the camera into playback mode and
+   keeps that mode held for the rest of the run.
+4. **Media list.** It pages through the file list of both storages and expands series into their files.
+5. **Download.** Files come over plain HTTP from the camera, with `Range` resume.
+6. **Cleanup.** It leaves playback mode, drops the camera network and restores your Wi-Fi.
 
-## Ограничения
+The details, frame formats and constants are in [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
 
-- **Проверено только на Action 5 Pro.** Тестовая камера была без SD-карты: чтение SD реализовано
-  по описанию протокола, но на железе не проверялось. Список длиннее 45 файлов на одно хранилище (несколько
-  страниц) проверен только на имитации камеры.
-- **Возврат в прежнюю сеть.** macOS 14+ скрывает имя текущей Wi-Fi сети от программ без доступа к
-  геолокации, поэтому `osmo-sync` не знает, к какой сети вы были подключены. После работы она
-  удаляет сеть камеры из «Известных сетей» (если её там не было раньше), выключает и включает
-  Wi-Fi, и macOS сама подключается к обычной сети. Если подключилась не туда, используйте
-  `--home-wifi "Имя сети"`.
-- **Пароль камеры в списке процессов.** У `networksetup` нет другого способа передать пароль,
-  поэтому на время подключения (доли секунды) он виден в `ps` другим пользователям этого Mac.
-  Это пароль точки доступа камеры, а не вашей сети.
-- **Серии.** Серию фото (burst, интервальная съёмка: `…_D_001.JPG`, `_002`, …) и главы
-  циклической записи камера показывает в списке одним файлом. `list` и `pull` после списка
-  отдельно запрашивают у камеры состав каждой серии и скачивают все её файлы. На Action 5 Pro
-  проверено на burst из 9 кадров. Циклическая запись проверена только на дампах других моделей.
-- **Скрытые файлы-спутники.** `.DNG` (при съёмке JPEG+RAW) и `.WAV` (резервная запись звука) камера
-  в списке не показывает, они не скачиваются. Прокси `.LRF` скачиваются только по `--with-lrf`.
-- **Даты.** Даты по имени файла берутся по часам камеры. Если часы камеры сбиты, файл попадёт не в
-  ту папку. `--sync-time` выставляет часы камеры по Mac.
-- **Размеры больше 4 GiB.** У видео больше 4 GiB камера не пишет размер в обычное поле списка,
-  поэтому `list` показывает `?`. `pull` берёт размер у HTTP-сервера камеры.
+## Security and data
 
-## Если что-то не так
+- **Read-only.** Every frame goes through an allowlist (`internal/safety`) right before it is sent.
+  Delete, format, shoot and settings commands are blocked in code, even if one were built by mistake.
+  The HTTP client can only send `GET`/`HEAD` to `/v2`. Files on the camera are **never deleted** after
+  downloading.
+- **Config.** `osmo-sync/config.json` in the user config directory, mode `0600`, directory `0700`:
+  - macOS: `~/Library/Application Support/osmo-sync/`
+  - Linux: `$XDG_CONFIG_HOME/osmo-sync/` (usually `~/.config/osmo-sync/`)
+  - Windows: `%AppData%\osmo-sync\`
 
-| симптом | что делать |
+  It holds the pairing identifier and the camera's Wi-Fi SSID and password. `OSMO_SYNC_CONFIG_DIR`
+  overrides the directory. A config from an older version in `~/.config/osmo-sync/` is moved to the new
+  location on first run, so the camera keeps recognising this computer.
+- **Wi-Fi password.** Never written to the output or the debug log: frames that carry it are masked in
+  the hex dumps.
+- **Debug log.** Created with mode `0600`. It contains camera file names and protocol data. Names of
+  other Bluetooth devices and of your Wi-Fi networks, including `--home-wifi`, do not appear in it.
+
+## Limitations
+
+- **Only the Osmo Action 5 Pro on macOS is tested.** The Linux and Windows Wi-Fi backends are covered
+  by unit tests only. The test camera had no SD card: SD reads follow the protocol description but have
+  not run on hardware. Lists longer than 45 files per storage (several pages) are tested against a
+  simulated camera only.
+- **Restoring Wi-Fi on macOS.** macOS 14+ hides the current network name from apps without Location
+  access, so osmo-sync does not know which network you were on. Afterwards it removes the camera
+  network from Known Networks (if it was not there before) and power-cycles Wi-Fi, and macOS rejoins
+  its usual network. If it picks the wrong one, use `--home-wifi "Network name"`.
+- **Restoring Wi-Fi on Linux and Windows.** The previously active connection or profile is
+  reactivated, and the camera's connection or profile is deleted if osmo-sync created it.
+- **The camera password on the command line.** On macOS (`networksetup`) and Linux (`nmcli`) the
+  password is passed as a command-line argument, so other users of the same machine can see it in `ps`
+  for the moment the join takes. This is the camera's access-point password, not your network's. On
+  Windows it goes through a temporary profile file (mode `0600`) that is deleted right after it is added.
+- **netsh output is localized.** The Windows backend parses English `netsh wlan` output; on other
+  display languages it may not find the Wi-Fi interface.
+- **Series.** The camera lists a photo series (burst, interval: `…_D_001.JPG`, `_002`, …) and the
+  chapters of a looping recording as a single file. After the list, `list` and `pull` ask the camera for
+  the contents of each series and download every file. Tested on the Action 5 Pro with a 9-frame burst;
+  looping recordings are tested only against dumps from other models.
+- **Hidden companion files.** The camera does not list `.DNG` (JPEG+RAW) or `.WAV` (backup audio), so
+  they are not downloaded. `.LRF` proxies are downloaded only with `--with-lrf`.
+- **Dates.** Dates from file names follow the camera's clock; if it is wrong, files land in the wrong
+  folder. `--sync-time` sets the camera clock from this computer.
+- **Sizes over 4 GiB.** For videos over 4 GiB the camera leaves the regular size field of the list
+  empty, so `list` shows `?`. `pull` gets the size from the camera's HTTP server.
+
+## Troubleshooting
+
+| symptom | what to do |
 |---|---|
-| `not authorized` / камера не находится | дать терминалу доступ к Bluetooth (см. выше). Проверить, что беспроводное подключение на камере включено, и камера не подключена к телефону с Mimo |
-| пейринг висит | подтвердить запрос на экране камеры. Если не помогает, `--shared-identifier` |
-| `could not join "OsmoAction"` | камера ещё поднимает точку доступа: увеличить `--wifi-timeout 90s` |
-| Mac не вернулся в свою сеть | выбрать сеть вручную или в следующий раз указать `--home-wifi` |
-| файл не докачался | снова `osmo-sync pull`, докачка продолжится с `.part` |
-| `the camera did not answer the list request` | запустить ещё раз. Если повторяется, выключить и включить камеру |
+| `not authorized` / camera not found | on macOS, give your terminal Bluetooth access (see [macOS](#macos)); on Linux, check that `bluetoothd` is running and the adapter is on. Make sure the camera's wireless connection is on and it is not connected to a phone running DJI Mimo |
+| pairing hangs | confirm the request on the camera screen. If that does not help, try `--shared-identifier` |
+| `could not join "OsmoAction"` | the camera is still bringing up its access point: increase `--wifi-timeout 90s` |
+| your computer did not return to its network | pick the network manually, or pass `--home-wifi` next time |
+| `automatic Wi-Fi switching is not implemented on this OS` | only macOS, Linux (NetworkManager) and Windows are supported |
+| a download did not finish | run `osmo-sync pull` again: it resumes from the `.part` file |
+| `the camera did not answer the list request` | run it again. If it keeps happening, turn the camera off and on |
 
-Для разбора проблем запускайте с `--debug` и прикладывайте лог.
+When reporting a problem, run with `--debug` and attach the log.
 
-## Разработка
+## Development
 
 ```bash
-go test ./...       # тесты: кодек DUML, allowlist, пейринг, датлинк, парсер списка, загрузка
+go test ./...       # DUML codec, allowlist, pairing, datalink, list parser, download, Wi-Fi backends
 go vet ./...
+GOOS=linux go build ./... && GOOS=windows go build ./...
 ```
 
-Парсер списка проверяется на 16 эталонных дампах других моделей Osmo (`internal/manifest/testdata/models`)
-и на реальных дампах Action 5 Pro (`internal/manifest/testdata/a5p_*.bin`).
+The list parser is checked against 16 reference dumps from other Osmo models
+(`internal/manifest/testdata/models`) and real Osmo Action 5 Pro dumps
+(`internal/manifest/testdata/a5p_*.bin`).
 
-## Благодарности
+All code, comments, documentation and commit messages are in English (see [`CLAUDE.md`](CLAUDE.md)).
 
-Протокол основан на реверс-инжиниринге Konrad Iturbe ([Osmosis](https://github.com/KonradIT/osmosis), MIT); текст лицензии — в [`THIRD_PARTY_LICENSES`](THIRD_PARTY_LICENSES).
+## Acknowledgements
+
+The protocol is based on reverse engineering by Konrad Iturbe ([Osmosis](https://github.com/KonradIT/osmosis), MIT); the license text is in [`THIRD_PARTY_LICENSES`](THIRD_PARTY_LICENSES).
+
+## License
+
+No license has been chosen for osmo-sync yet, so until a `LICENSE` file is added the default
+copyright rules apply. Third-party notices are in [`THIRD_PARTY_LICENSES`](THIRD_PARTY_LICENSES).

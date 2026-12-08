@@ -197,7 +197,7 @@ func (s *Session) Register() (bool, error) {
 	return answered, nil
 }
 
-// SyncTime sends 0x00/0x6A with this Mac's clock and zone (only under --sync-time).
+// SyncTime sends 0x00/0x6A with this computer's clock and zone (only under --sync-time).
 
 func (s *Session) SyncTime(now time.Time, tzName string) error {
 	_, off := now.Zone()

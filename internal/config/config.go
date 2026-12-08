@@ -1,5 +1,7 @@
 // Package config persists osmo-sync's identity and per-camera Wi-Fi credentials in
-// ~/.config/osmo-sync/config.json (directory 0700, file 0600).
+// <user config dir>/osmo-sync/config.json (directory 0700, file 0600). The user config
+// dir is os.UserConfigDir: ~/.config on Linux, ~/Library/Application Support on macOS,
+// %AppData% on Windows.
 package config
 
 import (
@@ -36,16 +38,55 @@ type Config struct {
 	path string
 }
 
-// Dir returns ~/.config/osmo-sync (or $OSMO_SYNC_CONFIG_DIR, for tests).
+// Dir returns <user config dir>/osmo-sync, or $OSMO_SYNC_CONFIG_DIR if set (tests).
 func Dir() (string, error) {
 	if d := os.Getenv("OSMO_SYNC_CONFIG_DIR"); d != "" {
 		return d, nil
+	}
+	base, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, "osmo-sync"), nil
+}
+
+// legacyDir is where versions before the switch to os.UserConfigDir kept the config
+// on every OS. On Linux it is usually the same directory as Dir.
+var legacyDir = func() (string, error) {
+	if os.Getenv("OSMO_SYNC_CONFIG_DIR") != "" {
+		return "", errors.New("config dir overridden")
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
 	return filepath.Join(home, ".config", "osmo-sync"), nil
+}
+
+// migrateLegacy moves a config from legacyDir to path once, so the pairing identity
+// (and the camera's approval of it) survives the move. It reports whether it moved one.
+func migrateLegacy(path string) (bool, error) {
+	dir, err := legacyDir()
+	if err != nil {
+		return false, nil
+	}
+	old := filepath.Join(dir, "config.json")
+	if filepath.Clean(old) == filepath.Clean(path) {
+		return false, nil
+	}
+	b, err := os.ReadFile(old)
+	if err != nil {
+		return false, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return false, err
+	}
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		return false, err
+	}
+	os.Remove(old) // it holds the camera's Wi-Fi password: do not leave a copy behind
+	os.Remove(dir) // only if empty
+	return true, nil
 }
 
 // Load reads the config, creating a fresh one (with a new identifier) if absent.
@@ -56,6 +97,11 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	c := &Config{path: filepath.Join(dir, "config.json")}
+	if _, err := os.Stat(c.path); errors.Is(err, fs.ErrNotExist) {
+		if _, err := migrateLegacy(c.path); err != nil {
+			return nil, fmt.Errorf("moving the config to %s: %w", c.path, err)
+		}
+	}
 	b, err := os.ReadFile(c.path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):

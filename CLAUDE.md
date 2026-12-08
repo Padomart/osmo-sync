@@ -1,0 +1,44 @@
+# osmo-sync: notes for contributors and coding agents
+
+Cross-platform Go CLI that pulls photos and videos from DJI Osmo cameras over Bluetooth LE + Wi-Fi.
+The protocol is described in `docs/PROTOCOL.md`; code comments refer to its sections as
+`docs/PROTOCOL.md §N`.
+
+## Rules
+
+- **English only.** All code, comments, documentation and commit messages are in English.
+- **Read-only.** Never send the camera commands that delete (`0x00/0x28`), format, shoot or change
+  settings. Every outgoing frame goes through `internal/safety`; extend the allowlist only for read-only
+  commands and add a test in `internal/safety` for every change.
+- **Privacy.** Never log the camera's Wi-Fi password, the names of the user's Wi-Fi networks, or the
+  names of non-camera Bluetooth devices. The config file and debug logs are created with mode `0600`.
+- **Self-contained.** The repository does not reference or depend on other protocol projects. The only
+  attribution is the Acknowledgements line in `README.md` and `THIRD_PARTY_LICENSES`.
+- **OS-independent protocol code.** Only `internal/wifi` (per-OS backends behind `wifi.Backend`) and
+  small per-OS helpers (such as `internal/pull/free_*.go`) may contain OS-specific code. Config paths go
+  through `os.UserConfigDir()`.
+- **One commit per task**, with a clear English message.
+
+## Checks before committing
+
+```bash
+gofmt -l . && go vet ./... && go test ./...
+GOOS=linux go build ./... && GOOS=windows go build ./...
+go build ./...   # macOS: native only, the Bluetooth backend needs cgo
+```
+
+## Layout
+
+| path | what |
+|---|---|
+| `cmd/osmo-sync` | CLI: `scan`, `pair`, `list`, `pull`, diagnostics |
+| `internal/duml` | DUML frame codec, CRCs, addresses |
+| `internal/ble` | BLE scan, session, pairing, Wi-Fi credentials |
+| `internal/wifi` | joining the camera access point and restoring Wi-Fi, per OS |
+| `internal/datalink` | UDP datalink: handshake, registration, playback hold |
+| `internal/manifest` | media list queries and the manifest parser |
+| `internal/download` | HTTP download with resume |
+| `internal/pull` | planning and running a `pull` |
+| `internal/safety` | the outgoing-frame allowlist |
+| `internal/config` | identifier and per-camera credentials |
+| `reference/` | local research checkouts, git-ignored, never committed |

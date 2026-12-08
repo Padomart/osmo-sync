@@ -5,7 +5,7 @@
 // written to the BLE characteristic, TCP poke socket or UDP datalink. Anything not
 // explicitly listed here is refused.
 //
-// The allowlist mirrors docs/protocol-notes.md §8; each rule
+// The allowlist mirrors docs/PROTOCOL.md §8; each rule
 // names the captured frame (internal/duml/testdata/frames.txt) it is pinned to.
 package safety
 
@@ -53,7 +53,7 @@ type cmd struct{ set, id uint8 }
 func (c cmd) String() string { return fmt.Sprintf("%02x/%02x", c.set, c.id) }
 
 // denied are commands that change camera state. They are refused in any direction,
-// including as 0xC0 responses. See docs/protocol-notes.md §8.
+// including as 0xC0 responses. See docs/PROTOCOL.md §8.
 var denied = map[cmd]string{
 	{0x00, 0x28}: "delete files",
 	{0x02, 0xBF}: "set favourite",

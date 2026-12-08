@@ -18,7 +18,7 @@ import (
 // withCamera runs fn with a registered datalink session in playback mode:
 // BLE wake (and credentials) → join the camera Wi-Fi → datalink → registration →
 // playback. Everything is undone afterwards, including on Ctrl-C: leave playback,
-// close the socket, drop BLE, put the Mac back on its previous Wi-Fi.
+// close the socket, drop BLE, put this computer back on its previous Wi-Fi.
 func withCamera(ctx context.Context, g *globals, log *debuglog.Logger, fn func(ctx context.Context, s *datalink.Session) error) (err error) {
 	say := func(format string, a ...any) { fmt.Printf("  "+format+"\n", a...) }
 	cfg, err := config.Load()
@@ -66,20 +66,18 @@ func withCamera(ctx context.Context, g *globals, log *debuglog.Logger, fn func(c
 	}
 
 	// 2. Wi-Fi.
-	mac := &wifi.Mac{Log: log}
-	iface, err := mac.Interface(ctx)
+	w, err := wifi.New(log)
 	if err != nil {
 		return err
 	}
-	snap, err := mac.Take(ctx, iface)
-	if err != nil {
+	if err := w.Prepare(ctx); err != nil {
 		return err
 	}
-	fmt.Printf("joining the camera's Wi-Fi %q on %s...\n", res.SSID, iface)
-	addr, err := mac.Join(ctx, snap, res.SSID, res.Password, g.wifiTimeout, say)
+	fmt.Printf("joining the camera's Wi-Fi %q on %s...\n", res.SSID, w.Interface())
+	addr, err := w.Connect(ctx, res.SSID, res.Password, g.wifiTimeout, say)
 	defer func() {
 		fmt.Println("restoring Wi-Fi...")
-		if rerr := mac.Restore(snap, res.SSID, g.homeWiFi, say); rerr != nil {
+		if rerr := w.Restore(res.SSID, g.homeWiFi, say); rerr != nil {
 			fmt.Fprintf(os.Stderr, "warning: %v\n", rerr)
 			if err == nil {
 				err = rerr
@@ -131,7 +129,8 @@ func withCamera(ctx context.Context, g *globals, log *debuglog.Logger, fn func(c
 	return fn(ctx, s)
 }
 
-// localZoneName is the IANA name of this Mac's zone, from the /etc/localtime link.
+// localZoneName is the IANA name of the local time zone, from the /etc/localtime link
+// (macOS, Linux); elsewhere Go's name for the local zone.
 func localZoneName() string {
 	if p, err := os.Readlink("/etc/localtime"); err == nil {
 		if i := strings.Index(p, "zoneinfo/"); i >= 0 {

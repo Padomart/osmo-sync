@@ -1,7 +1,7 @@
-// Package ble talks to the camera over Bluetooth LE (CoreBluetooth via
-// tinygo.org/x/bluetooth).
+// Package ble talks to the camera over Bluetooth LE through tinygo.org/x/bluetooth:
+// CoreBluetooth on macOS, BlueZ (D-Bus) on Linux, WinRT on Windows.
 //
-// See docs/protocol-notes.md §2.
+// See docs/PROTOCOL.md §2.
 package ble
 
 import (
@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// DJI manufacturer company IDs as CoreBluetooth reports them (little-endian on air).
+// DJI manufacturer company IDs as the OS reports them (little-endian on air).
 
 const (
 	CompanyDJI     uint16 = 0x08AA

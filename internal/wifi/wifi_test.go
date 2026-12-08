@@ -90,7 +90,7 @@ func TestRestoreRemovesAddedCameraNetworkAndPowerCycles(t *testing.T) {
 		return "", nil
 	}}
 	snap := Snapshot{Iface: "en0", PowerOn: true, Address: "10.0.0.5", Preferred: []string{"Home"}}
-	if err := m.Restore(snap, "OsmoAction", "", func(string, ...any) {}); err != nil {
+	if err := m.restore(snap, "OsmoAction", "", func(string, ...any) {}); err != nil {
 		t.Fatal(err)
 	}
 	joined := strings.Join(calls, "\n")
@@ -111,7 +111,7 @@ func TestRestoreKeepsPreexistingCameraNetwork(t *testing.T) {
 		return "", nil
 	}}
 	snap := Snapshot{Iface: "en0", PowerOn: true, Address: "10.0.0.5", Preferred: []string{"OsmoAction"}}
-	if err := m.Restore(snap, "OsmoAction", "Home", func(string, ...any) {}); err != nil {
+	if err := m.restore(snap, "OsmoAction", "Home", func(string, ...any) {}); err != nil {
 		t.Fatal(err)
 	}
 	joined := strings.Join(calls, "\n")

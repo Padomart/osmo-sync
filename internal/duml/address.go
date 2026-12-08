@@ -3,7 +3,7 @@ package duml
 // Addr builds an address byte: (id << 5) | type.
 func Addr(id, typ uint8) uint8 { return id<<5 | typ&0x1F }
 
-// Address bytes used by osmo-sync. All are listed in docs/protocol-notes.md §1.
+// Address bytes used by osmo-sync. All are listed in docs/PROTOCOL.md §1.
 const (
 	AddrCamera    uint8 = 0x01 // type 0x01 id 0 — 0x02/0x0c, 0x00/0x26
 	AddrApp       uint8 = 0x02 // type 0x02 id 0 — sender of every frame we originate

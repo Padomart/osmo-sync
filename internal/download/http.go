@@ -1,7 +1,7 @@
 // Package download fetches media over the camera's read-only HTTP file API
 // (lighttpd, `GET /v2?storage=N&path=…`), resumably.
 //
-// See docs/protocol-notes.md §6.
+// See docs/PROTOCOL.md §6.
 package download
 
 import (

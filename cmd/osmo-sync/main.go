@@ -1,7 +1,7 @@
 // Command osmo-sync downloads photos and videos from a DJI Osmo Action 5 Pro over
 // Wi-Fi, without DJI Mimo.
 //
-// The wire protocol is described in docs/protocol-notes.md.
+// The wire protocol is described in docs/PROTOCOL.md.
 package main
 
 import (
@@ -36,9 +36,9 @@ func (g *globals) register(fs *flag.FlagSet) {
 	fs.StringVar(&g.logPath, "log", g.logPath, "debug log path (implies --debug; default ./osmo-sync-debug-<time>.log)")
 	fs.BoolVar(&g.keepalive, "keepalive", g.keepalive, "send the BLE keepalive 0x00/0x2b [01 01] once a second")
 	fs.BoolVar(&g.sharedIdentifier, "shared-identifier", g.sharedIdentifier, "pair with the well-known shared identifier instead of this install's own")
-	fs.BoolVar(&g.syncTime, "sync-time", g.syncTime, "set the camera clock and time zone to this Mac's (0x00/0x6A); off by default")
+	fs.BoolVar(&g.syncTime, "sync-time", g.syncTime, "set the camera clock and time zone to this computer's (0x00/0x6A); off by default")
 	fs.StringVar(&g.camera, "camera", g.camera, "camera to use: part of its BLE name, or its ID as printed by scan")
-	fs.StringVar(&g.homeWiFi, "home-wifi", g.homeWiFi, "Wi-Fi network to rejoin afterwards (default: let macOS rejoin its usual one)")
+	fs.StringVar(&g.homeWiFi, "home-wifi", g.homeWiFi, "Wi-Fi network to rejoin afterwards (default: the previous one, or the one the OS picks)")
 	fs.DurationVar(&g.wifiTimeout, "wifi-timeout", def(g.wifiTimeout, 45*time.Second), "how long to keep trying to join the camera's Wi-Fi")
 }
 
@@ -78,7 +78,7 @@ type command struct {
 var commands []*command
 
 func usage() {
-	fmt.Fprintf(os.Stderr, "osmo-sync — download media from a DJI Osmo Action 5 Pro over Wi-Fi\n\n")
+	fmt.Fprintf(os.Stderr, "osmo-sync — pull photos and videos from DJI Osmo cameras over Wi-Fi, without DJI Mimo\n\n")
 	fmt.Fprintf(os.Stderr, "usage: osmo-sync [global flags] <command> [flags]\n\ncommands:\n")
 	for _, c := range commands {
 		fmt.Fprintf(os.Stderr, "  %-8s %s\n", c.name, c.summary)

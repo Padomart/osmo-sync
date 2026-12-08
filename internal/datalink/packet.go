@@ -1,6 +1,6 @@
 // Package datalink speaks the camera's UDP DUML datalink over its Wi-Fi AP.
 //
-// See docs/protocol-notes.md §4.
+// See docs/PROTOCOL.md §4.
 package datalink
 
 import (

@@ -11,7 +11,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"osmo-sync/internal/debuglog"
@@ -178,7 +177,7 @@ func (r *Runner) Run(ctx context.Context, items []Item) (Summary, error) {
 		default:
 			r.Say("%s: size unknown (HEAD: HTTP %d %v); will take it from the transfer", it.Name, status, err)
 		}
-		if it.Hint > 0 && it.Size > 0 { // docs/protocol-notes.md §5.5
+		if it.Hint > 0 && it.Size > 0 { // docs/PROTOCOL.md §5.5
 			verdict := "MATCH"
 			if it.Hint != it.Size {
 				verdict = "MISMATCH"
@@ -271,11 +270,12 @@ func (r *Runner) Run(ctx context.Context, items []Item) (Summary, error) {
 	return s, nil
 }
 
+// freeBytes reports the space available at dir or its nearest existing parent
+// (diskFree is per-OS).
 func freeBytes(dir string) (int64, bool) {
 	for d := dir; ; d = filepath.Dir(d) {
-		var st syscall.Statfs_t
-		if err := syscall.Statfs(d, &st); err == nil {
-			return int64(st.Bavail) * int64(st.Bsize), true
+		if n, ok := diskFree(d); ok {
+			return n, true
 		}
 		if d == filepath.Dir(d) {
 			return 0, false

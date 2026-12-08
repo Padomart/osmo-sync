@@ -27,7 +27,7 @@ func fromManifest(in []manifest.File) []File {
 		file := File{
 			Name: f.Name(), Path: f.Path, Ext: f.Ext, Kind: k, Storage: Storage(f.Store),
 			Size: f.Size, SizeHint: f.SizeHint, Duration: time.Duration(f.Duration) * time.Second,
-			Taken: taken, Modified: f.MTime, ProxyExt: f.ProxyExt,
+			Taken: taken, Modified: f.MTime, ProxyExt: f.ProxyExt, Resolution: f.Resolution, FPS: f.FPS,
 		}
 		if file.Storage != StorageSD && file.Storage != StorageInternal {
 			file.Storage = StorageUnknown

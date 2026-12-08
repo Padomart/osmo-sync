@@ -133,3 +133,74 @@ func TestNoRecords(t *testing.T) {
 		t.Fatal(f)
 	}
 }
+
+// Videos in the other-model fixtures decode to their golden resolution and frame rate.
+func TestGoldenVideoFormat(t *testing.T) {
+	goldens, _ := filepath.Glob("testdata/models/*.golden.txt")
+	checked := 0
+	for _, g := range goldens {
+		name := strings.TrimSuffix(filepath.Base(g), ".golden.txt")
+		raw, err := os.ReadFile(filepath.Join("testdata/models", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]File{}
+		for _, f := range Decode(Merged(raw), -1) {
+			got[f.Name()] = f
+		}
+		b, _ := os.ReadFile(g)
+		for _, line := range strings.Split(strings.TrimRight(string(b), "\n"), "\n") {
+			c := strings.Split(line, "|")
+			if c[9] != "3" { // videos only: photo dimensions are not decoded
+				continue
+			}
+			f := got[c[0]]
+			fps := ""
+			if f.FPS > 0 {
+				fps = fmt.Sprintf("%dfps", f.FPS)
+			}
+			if c[6] == "" { // the golden has no rate for these (Osmo Nano): compare the resolution only
+				fps = ""
+			}
+			if f.Resolution != c[5] || fps != c[6] {
+				t.Errorf("%s %s: %q %q, want %q %q", name, c[0], f.Resolution, fps, c[5], c[6])
+			}
+			checked++
+		}
+	}
+	if checked < 80 {
+		t.Errorf("only %d videos checked", checked)
+	}
+}
+
+// Action 5 Pro clips decode to the format ffprobe reports for the downloaded files.
+func TestA5PVideoFormat(t *testing.T) {
+	raw, err := os.ReadFile("testdata/a5p_series_41.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{ // checked with ffprobe on the downloaded files
+		"DJI_20261208211611_0137_D.MP4": "2688x1512 120", // 120000/1001
+		"DJI_20261208164403_0133_D.MP4": "2688x1512 120",
+		"DJI_20261202145053_0112_D.MP4": "1920x1080 100",
+		"DJI_20261205031513_0132_D.MP4": "1920x1080 50",
+		"DJI_20261204173513_0127_D.MP4": "1920x1080 50",
+		"DJI_20261201145901_0075_D.MP4": "2688x1512 50",
+		"DJI_20261202092012_0102_D.MP4": "2688x1512 50",
+		"DJI_20260816052636_0051_D.MP4": "2688x1512 30", // 30000/1001
+	}
+	seen := 0
+	for _, f := range Replay(raw) {
+		if w, ok := want[f.Name()]; ok {
+			seen++
+			if got := fmt.Sprintf("%s %d", f.Resolution, f.FPS); got != w {
+				t.Errorf("%s: %s, want %s", f.Name(), got, w)
+			}
+		} else if f.Ext == "MP4" && (f.Resolution == "" || f.FPS == 0) {
+			t.Errorf("%s: no format (%q %d)", f.Name(), f.Resolution, f.FPS)
+		}
+	}
+	if seen != len(want) {
+		t.Errorf("%d of %d clips found", seen, len(want))
+	}
+}

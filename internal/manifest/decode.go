@@ -22,6 +22,10 @@ type File struct {
 	MediaType int       // 0x00 still, 0x03 video, 0x04 panorama, -1 unknown
 	Store     int       // 0 SD, 1 internal (from the query counter), -1 unknown
 	MTime     time.Time // FAT/DOS time @ T−18, camera-local; zero if absent
+	// Video format: the resolution code @ T−3 mapped to pixels ("" if unknown), and the
+	// frame rate rounded to whole fps (0 if not found). Display only.
+	Resolution string
+	FPS        int
 	// SizeHint is NOT used for decisions: a candidate u64 size for clips over 4 GiB,
 	// whose u32 size is 0 (docs §5.5). pull logs it next to the HTTP size to verify it.
 	SizeHint int64
@@ -270,6 +274,12 @@ func resolve(b []byte, mediaDir string, lo, hi, self int) File {
 	if isVideo && head >= 0 && head+6 <= len(b) {
 		f.Duration = int(binary.LittleEndian.Uint16(b[head+4:]))
 	}
+	if isVideo && head >= 0 && head+8 <= len(b) {
+		f.Resolution = resolutions[b[head+7]]
+		if f.FPS = frameRates[b[head+6]]; f.FPS == 0 {
+			f.FPS = frameRate(b, head, hi)
+		}
+	}
 	// T = offset of the `19 06` tag: at the fixed position, else head+10.
 	tag := -1
 	if tagAtFixed {
@@ -394,4 +404,40 @@ func sizeHint(b []byte, lo, hi int) int64 {
 		}
 	}
 	return 0
+}
+
+// resolutions maps the video resolution code (u8 @ T−3) to pixels.
+var resolutions = map[byte]string{
+	0x0A: "1920x1080", 0x0C: "1920x1440", 0x10: "3840x2160", 0x2D: "2688x1512",
+	0x42: "1080x1920", 0x43: "1512x2688", 0x5F: "2688x2016", 0x67: "3840x2880",
+	0x69: "1080x1080", 0x6A: "2160x2160", 0x6B: "3072x3072", 0x6C: "1728x3072",
+	0x7D: "3840x3840",
+}
+
+// frameRates maps the frame-rate code (u8 @ T−4) to whole fps; 29.97 and 119.88 round
+// to 30 and 120. 02, 03 and 06 agree with the rational in other models' records; 03, 05,
+// 07 and 0a were checked on the Action 5 Pro against the downloaded files.
+var frameRates = map[byte]int{0x02: 25, 0x03: 30, 0x05: 50, 0x06: 60, 0x07: 120, 0x0A: 100}
+
+// standardRates are the frame rates frameRate accepts.
+var standardRates = map[int]bool{24: true, 25: true, 30: true, 48: true, 50: true, 60: true,
+	100: true, 120: true, 200: true, 240: true}
+
+// frameRate is the fallback for an unknown code: a rational u32 num / u32 den with den
+// 1000 or 1001 (25000/1000 = 25, 30000/1001 = 29.97) in b[lo:hi], the last one that
+// rounds to a standard rate. Other models store one; in Action 5 Pro records the scan
+// also hits unrelated bytes (138 "fps" for a 50 fps clip), hence the code first. 0 if
+// there is none.
+func frameRate(b []byte, lo, hi int) int {
+	fps := 0
+	for i := max(lo, 0); i+8 <= min(hi, len(b)); i++ {
+		den := u32(b, i+4)
+		if den != 1000 && den != 1001 {
+			continue
+		}
+		if r := int(float64(u32(b, i))/float64(den) + 0.5); standardRates[r] {
+			fps = r
+		}
+	}
+	return fps
 }

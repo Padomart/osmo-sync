@@ -458,6 +458,13 @@ photo; `ff`/`fe` normal/favourite). On the A5P, `T` sits exactly at `(start of t
 | type (`03` MP4, `00` JPEG, `04` panorama) | u8 @ T−2 |
 | normal / favourite (`ff`/`fe`) | u8 @ T−1 |
 
+- **Frame-rate codes:** `02` 25, `03` 29.97/30, `05` 50, `06` 60, `07` 119.88/120, `0a` 100. **Resolution
+  codes:** `0a` 1920×1080, `0c` 1920×1440, `10` 3840×2160, `2d` 2688×1512, `42` 1080×1920, `43`
+  1512×2688, `5f` 2688×2016, `67` 3840×2880, `69` 1080×1080, `6a` 2160×2160, `6b` 3072×3072, `6c`
+  1728×3072, `7d` 3840×3840. **Verified on the A5P** against ffprobe on the downloaded files: frame-rate
+  codes `03 05 07 0a`, resolution codes `0a 2d`. Other models also store the rate as a rational
+  (`u32 num`, `u32 den` = 1000 or 1001) inside the record; in A5P records a scan for it also hits
+  unrelated bytes, so the code comes first and the rational is only a fallback for unknown codes.
 - Photo width and height cannot be read from the A5P manifest: in its layout those offsets fall inside
   the path.
 - The proxy size field (`T+28` in other layouts) also lands inside the path string on the A5P and is not

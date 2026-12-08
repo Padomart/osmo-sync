@@ -48,6 +48,8 @@ Consumers should ignore unknown types and fields: new ones may be added.
 | `taken` | string | omitted; capture time (from the name, else the file time) |
 | `modified` | string | omitted; file time from the camera's list |
 | `proxy_ext` | string | omitted; extension of a proxy the list names |
+| `resolution` | string | omitted; video resolution, e.g. `2688x1512` |
+| `fps` | int | omitted; video frame rate, whole (119.88 is `120`) |
 | `series` | string | omitted; base name shared by a burst, interval series or looping recording |
 | `series_index` | int | omitted; position in the series, from 1 |
 

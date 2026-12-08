@@ -126,6 +126,10 @@ type File struct {
 	Taken    time.Time `json:"taken,omitempty"`
 	Modified time.Time `json:"modified,omitempty"` // the file time from the camera's list
 	ProxyExt string    `json:"proxy_ext,omitempty"`
+	// Resolution ("2688x1512") and frame rate (whole fps; 119.88 is 120) of a video,
+	// when the list gives them.
+	Resolution string `json:"resolution,omitempty"`
+	FPS        int    `json:"fps,omitempty"`
 	// Series is the common base name of a burst, interval series or looping recording
 	// (…_0135_D for …_0135_D_001.JPG), "" for a single file; SeriesIndex is its NNN.
 	Series      string `json:"series,omitempty"`

@@ -1,0 +1,42 @@
+osmo-sync — third-party notices
+================================
+
+osmo-sync is an independent Go implementation. It contains no source code copied
+from the projects below, but its knowledge of the DJI Osmo wire protocol (DUML
+framing, CRC parameters, BLE pairing flow, UDP datalink, media-list format) comes
+from them. Their licenses are reproduced here as attribution.
+
+--------------------------------------------------------------------------------
+Osmosis — https://github.com/KonradIT/osmosis
+Used as the protocol reference (MEDIA_PROTOCOL.md, docs/, app/ sources),
+commit 0de3bfc763360c8d03ad202e32fc66f85f108ec5.
+--------------------------------------------------------------------------------
+
+MIT License
+
+Copyright (c) 2026 Konrad Iturbe
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--------------------------------------------------------------------------------
+dji-remote — https://github.com/dimadesu/dji-remote
+Osmosis vendors its DUML CRC and frame classes (DjiCrc, DjiMessage) from this
+project under the MIT License, as stated in the headers of those files. The CRC
+parameters used in osmo-sync (internal/duml/crc.go) originate there. See the
+upstream repository for its copyright notice; the MIT terms are the same as above.

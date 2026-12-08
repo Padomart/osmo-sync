@@ -33,10 +33,15 @@ type Transport struct {
 	Session uint16 // random 0x1000..0xFFFD, DumlTransport.kt:110
 	Base    uint16 // random 0x1000..0xEFFF & 0xFFF8, DumlTransport.kt:113
 
-	seq          uint16 // our send seq, +8 per type 0x00/0x05 packet (DumlTransport.kt:298)
-	dumlSeq      uint16 // DUML msg id, starts 0xA000 (DumlTransport.kt:42)
-	cmdCounter   uint8  // ++ before each command (DumlTransport.kt:200)
-	camChannel   uint16 // last non-zero u16 @8 of any received packet (DumlTransport.kt:251-254)
+	seq        uint16 // our send seq, +8 per type 0x00/0x05 packet (DumlTransport.kt:298)
+	dumlSeq    uint16 // DUML msg id, starts 0xA000 (DumlTransport.kt:42)
+	cmdCounter uint8  // ++ before each command (DumlTransport.kt:200)
+	camChannel uint16 // last non-zero u16 @8 of any received packet (DumlTransport.kt:251-254)
+	// firstChannel is u16 @8 of the camera's first non-handshake packet in this session.
+	// On the A5P it echoes our base in every session logged (notes §9.22); once the camera
+	// starts streaming, @8 runs with its stream and camChannel drifts away from it.
+	firstChannel uint16
+	haveFirst    bool
 	peerVideo    uint16 // u16 @10 of the camera's 34-byte type-0x01 frames (DumlTransport.kt:259-262)
 	peerDownload uint16 // u16 @18 of the same
 
@@ -157,6 +162,9 @@ func (t *Transport) Recv(d time.Duration) []Datagram {
 		if n >= 10 {
 			if ch := binary.LittleEndian.Uint16(raw[8:10]); ch != 0 {
 				t.camChannel = ch
+				if !t.haveFirst && h.Type != TypeHandshake && h.Session == t.Session {
+					t.firstChannel, t.haveFirst = ch, true
+				}
 			}
 		}
 		if n == 34 && raw[6] == TypeData {
@@ -192,7 +200,20 @@ func (t *Transport) Handshake(attempts int) (bool, error) {
 }
 
 // SyncSeqToChannel starts our seq at the camera's channel + 8. DumlTransport.kt:136-138.
-func (t *Transport) SyncSeqToChannel() { t.seq = t.camChannel + 8 }
+//
+// The reference syncs to the last channel seen (DumlTransport.kt:136-138). We sync to the
+// first: in one A5P session the camera began streaming during the drain, the last @8 had
+// run 0x0c30 past our base, and the camera dropped every command we sent (notes §9.22).
+// The two agree whenever the camera has not started streaming yet.
+func (t *Transport) SyncSeqToChannel() { t.seq = t.SyncChannel() + 8 }
+
+// SyncChannel is the channel our send seq follows: the first one seen, else the last.
+func (t *Transport) SyncChannel() uint16 {
+	if t.haveFirst {
+		return t.firstChannel
+	}
+	return t.camChannel
+}
 
 // FindReply returns the payload of the first non-empty response frame set/id in dgs
 // (the camera sends an empty transport ACK before the real reply). DumlTransport.kt:370-392.

@@ -63,3 +63,30 @@ func TestA5PDump(t *testing.T) {
 		t.Errorf("unsized %v, want %v", unsized, want)
 	}
 }
+
+// testdata/a5p_series_41.bin: the A5P list (41 internal records) plus the group-expand
+// answer for burst 0135, from `list --dump-manifest` on 2026-12-08 (notes §9.21).
+func TestA5PBurstExpand(t *testing.T) {
+	raw, err := os.ReadFile("testdata/a5p_series_41.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := Replay(raw)
+	if len(files) != 49 {
+		t.Fatalf("%d files, want 41 - 1 lead + 9 frames = 49", len(files))
+	}
+	var burst []File
+	for _, f := range files {
+		if f.GroupKey() == "DJI_20261208211242_0135_D" {
+			burst = append(burst, f)
+		}
+	}
+	if len(burst) != 9 {
+		t.Fatalf("%d burst frames, want 9", len(burst))
+	}
+	for i, f := range burst {
+		if f.SubIndex() != i+1 || f.Size < 2<<20 || f.Size > 4<<20 || f.Ext != "JPG" || f.Store != StoreInternal {
+			t.Errorf("frame %d: %s size %d store %d", i+1, f.Name(), f.Size, f.Store)
+		}
+	}
+}

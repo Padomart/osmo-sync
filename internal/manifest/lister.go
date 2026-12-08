@@ -209,6 +209,12 @@ func (l *Lister) now() time.Time {
 // Files is what was listed so far: internal first, then SD, each newest first as sent.
 func (l *Lister) Files() []File { return l.files }
 
+// NoAnswer: neither store sent anything under its counter, not even an empty answer.
+// An empty camera answers Empty; silence means the session is not being heard.
+func (l *Lister) NoAnswer() bool {
+	return len(l.files) == 0 && l.lastAnswer[StoreSD] == Silent && l.lastAnswer[StoreInternal] == Silent
+}
+
 // Pages is the number of pages fetched.
 func (l *Lister) Pages() int { return l.pages }
 

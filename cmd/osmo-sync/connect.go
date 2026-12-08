@@ -94,12 +94,27 @@ func withCamera(ctx context.Context, g *globals, log *debuglog.Logger, fn func(c
 
 	// 3. Datalink.
 	fmt.Println("opening the datalink...")
-	s, err := datalink.Open(ctx, datalink.Options{LocalIP: addr, Policy: g.policy(), Log: log, Say: say, SyncTime: g.syncTime})
+	opts := datalink.Options{LocalIP: addr, Policy: g.policy(), Log: log, Say: say, SyncTime: g.syncTime}
+	s, err := datalink.Open(ctx, opts)
 	if err != nil {
 		return err
 	}
+	answered, err := s.Register()
+	if err == nil && !answered {
+		// A session the camera does not answer stays deaf (DumlTransport.kt:17-20); a fresh
+		// one, with a new session id and base, is the reference's recovery (DumlSession.kt:145-148).
+		say("the camera did not answer register: opening a fresh datalink session")
+		s.T.Close()
+		if s, err = datalink.Open(ctx, opts); err != nil {
+			return err
+		}
+		answered, err = s.Register()
+		if err == nil && !answered {
+			say("WARNING: the camera still does not answer; carrying on")
+		}
+	}
 	defer s.Close()
-	if err := s.Register(); err != nil {
+	if err != nil {
 		return err
 	}
 	if g.syncTime {

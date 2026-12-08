@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -70,6 +71,10 @@ func listFiles(ctx context.Context, s *datalink.Session, log *debuglog.Logger, d
 	fmt.Println("listing media...")
 	if err := s.Hold(ctx, l.Tick); err != nil {
 		return l.Files(), err
+	}
+	if l.NoAnswer() {
+		return nil, errors.New("the camera did not answer the list request at all (not even \"empty\"); " +
+			"nothing was listed or downloaded. Run the command again; if it repeats, switch the camera off and on")
 	}
 	if l.Truncated {
 		fmt.Println("  WARNING: a page did not finish in time; the list may be incomplete")

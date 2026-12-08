@@ -194,3 +194,35 @@ func TestQueryPayloadsPassTheAllowlist(t *testing.T) {
 		t.Fatalf("query %s", got)
 	}
 }
+
+// A camera that hears nothing vs. a camera with nothing on it (notes §9.22).
+func TestListerNoAnswer(t *testing.T) {
+	run := func(deaf bool) *Lister {
+		cam := &fakeCam{t: t}
+		now := time.Unix(0, 0)
+		l := NewLister()
+		l.Now = func() time.Time { return now }
+		done := false
+		for tick := 0; tick < 400 && !done; tick++ {
+			var send []duml.Frame
+			send, done = l.Tick(tick, cam.datagrams())
+			for _, f := range send {
+				f.Sender, f.Seq = duml.AddrApp, uint16(tick)
+				if !deaf {
+					cam.receive(f)
+				}
+			}
+			now = now.Add(500 * time.Millisecond)
+		}
+		if !done {
+			t.Fatalf("deaf=%v: lister never finished", deaf)
+		}
+		return l
+	}
+	if l := run(true); !l.NoAnswer() {
+		t.Error("silent camera not reported")
+	}
+	if l := run(false); l.NoAnswer() {
+		t.Error("empty camera reported as silent")
+	}
+}

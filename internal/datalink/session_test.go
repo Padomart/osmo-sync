@@ -24,6 +24,8 @@ type fakeCamera struct {
 	routing [][]byte
 	acks    [][]byte
 	inPlay  bool
+	session uint16 // echoed from our handshake, as the A5P does
+	deaf    bool   // drops every command, as the wedged A5P session did (notes §9.22)
 }
 
 func startFake(t *testing.T) *fakeCamera {
@@ -41,7 +43,7 @@ func (f *fakeCamera) port() int { return f.conn.LocalAddr().(*net.UDPAddr).Port 
 
 func (f *fakeCamera) send(to *net.UDPAddr, pktType uint8, payload []byte) {
 	f.channel += 8
-	pkt := append(UDPHeader(pktType, len(payload), 0x1111, 0), payload...)
+	pkt := append(UDPHeader(pktType, len(payload), f.session, 0), payload...)
 	f.conn.WriteToUDP(pkt, to)
 }
 
@@ -80,6 +82,7 @@ func (f *fakeCamera) serve() {
 		}
 		switch h.Type {
 		case TypeHandshake:
+			f.session = h.Session
 			f.send(from, TypeHandshake, pkt[8:10])
 			f.status(from)
 		case TypeAck:
@@ -104,7 +107,12 @@ func (f *fakeCamera) serve() {
 			if fr.Cmd() == "02/0c" {
 				f.inPlay = bytes.Equal(fr.Payload, []byte{1, 1, 0, 1})
 			}
+			deaf := f.deaf
 			f.mu.Unlock()
+			if deaf {
+				f.status(from)
+				continue
+			}
 			f.send(from, TypeCommand, append(make([]byte, RoutingLen), fr.Reply([]byte{0}).MustEncode()...))
 			f.push80(from)
 		}
@@ -119,7 +127,7 @@ func TestSessionAgainstFakeCamera(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Register(); err != nil {
+	if ok, err := s.Register(); err != nil || !ok {
 		t.Fatal(err)
 	}
 	ok, err := s.EnterPlayback(ctx)
@@ -170,6 +178,11 @@ func TestSessionAgainstFakeCamera(t *testing.T) {
 		if binary.LittleEndian.Uint16(r[2:]) != h.Seq || binary.LittleEndian.Uint16(r[0:]) != h.Seq-8 || r[8] != uint8(i+1) || r[9] != 1 {
 			t.Errorf("cmd %d routing %x hdr seq %04x", i, r, h.Seq)
 		}
+		// The fake's @8 moves on every packet; our seq follows the first one after the
+		// handshake (0x3008, sent with the first status frame), not the last.
+		if i == 0 && h.Seq != 0x3010 {
+			t.Errorf("first command seq %04x, want 3010 (first channel + 8)", h.Seq)
+		}
 		if i > 0 && h.Seq != cam.hdrs[i-1].Seq+8 {
 			t.Errorf("cmd %d seq %04x does not follow %04x", i, h.Seq, cam.hdrs[i-1].Seq)
 		}
@@ -182,5 +195,21 @@ func TestSessionAgainstFakeCamera(t *testing.T) {
 	}
 	if ticks != 4 {
 		t.Fatalf("ticks %d", ticks)
+	}
+}
+
+// A camera that ignores our commands: Register says so, so the caller can reopen.
+func TestRegisterReportsSilence(t *testing.T) {
+	cam := startFake(t)
+	cam.deaf = true
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	s, err := Open(ctx, Options{IP: "127.0.0.1", plans: []portPlan{{cam.port(), false}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.T.Close()
+	if ok, err := s.Register(); err != nil || ok {
+		t.Fatalf("answered=%v err=%v, want false, nil", ok, err)
 	}
 }

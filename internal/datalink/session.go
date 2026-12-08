@@ -108,7 +108,13 @@ func Open(ctx context.Context, opt Options) (*Session, error) {
 			}
 		}
 		t.SyncSeqToChannel()
-		opt.say("session up: channel=%04x (base %04x)", t.Channel(), t.Base)
+		opt.say("session up: channel=%04x (base %04x)", t.SyncChannel(), t.Base)
+		if t.Channel() != t.SyncChannel() {
+			opt.say("  the camera's stream has moved @8 to %04x already; our seq follows %04x", t.Channel(), t.SyncChannel())
+		}
+		if t.SyncChannel() != t.Base { // DumlSession.kt:138-151
+			opt.say("  the camera answered on its own channel, not our base: it may still hold a previous session")
+		}
 		return s, nil
 	}
 	return nil, ErrNoHandshake
@@ -158,7 +164,9 @@ func playback(p []byte) duml.Frame {
 
 // Register sends device info, presence and gimbal init, each followed by 400 ms of
 // receive and an ACK; the 0x00/0x99 subscriptions are skipped (CameraSession.kt:297-322).
-func (s *Session) Register() error {
+// It reports whether the camera answered the presence frame: it did in every healthy A5P
+// session and did not in the one that then ignored all commands (notes §9.22).
+func (s *Session) Register() (bool, error) {
 	steps := []struct {
 		f    duml.Frame
 		what string
@@ -167,22 +175,26 @@ func (s *Session) Register() error {
 		{presence(), "register/presence"},
 		{duml.Frame{Receiver: duml.AddrGimbal, Flags: duml.FlagRequest, CmdSet: 0x03, CmdID: 0xDA, Payload: []byte{0x05, 0xFF, 0xFF, 0xFF, 0xFF}}, "gimbal init"},
 	}
+	answered := false
 	for _, st := range steps {
 		if err := s.T.SendDUML(st.f); err != nil {
-			return fmt.Errorf("%s: %w", st.what, err)
+			return false, fmt.Errorf("%s: %w", st.what, err)
 		}
 		dgs := s.T.Recv(400 * time.Millisecond)
 		s.parse(dgs)
 		reply := "no reply"
 		if p, ok := FindReply(dgs, st.f.CmdSet, st.f.CmdID); ok {
 			reply = fmt.Sprintf("reply %x", p)
+			if st.f.CmdID == 0x88 {
+				answered = true
+			}
 		}
 		s.opt.say("sent %s %s: %s", st.f.Cmd(), st.what, reply)
 		if err := s.T.Ack(); err != nil {
-			return err
+			return answered, err
 		}
 	}
-	return nil
+	return answered, nil
 }
 
 // SyncTime sends 0x00/0x6A with this Mac's clock and zone (only under --sync-time).

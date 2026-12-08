@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"osmo-sync/internal/debuglog"
+	"github.com/Padomart/osmo-sync/internal/debuglog"
 )
 
 // Netsh is the Windows backend, built on `netsh wlan`. Implemented, not yet tested

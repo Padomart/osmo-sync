@@ -10,9 +10,9 @@ import (
 	"strconv"
 	"time"
 
-	"osmo-sync/internal/config"
-	"osmo-sync/internal/manifest"
-	"osmo-sync/pkg/osmo"
+	"github.com/Padomart/osmo-sync/internal/config"
+	"github.com/Padomart/osmo-sync/internal/manifest"
+	"github.com/Padomart/osmo-sync/pkg/osmo"
 )
 
 // DemoFresh is how many of the newest items (a burst counts as one) the demo camera

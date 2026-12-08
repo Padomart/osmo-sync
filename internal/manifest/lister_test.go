@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"osmo-sync/internal/datalink"
-	"osmo-sync/internal/duml"
-	"osmo-sync/internal/safety"
+	"github.com/Padomart/osmo-sync/internal/datalink"
+	"github.com/Padomart/osmo-sync/internal/duml"
+	"github.com/Padomart/osmo-sync/internal/safety"
 )
 
 // record builds one Action-5-Pro-shaped CompositePack record:

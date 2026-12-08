@@ -12,7 +12,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 
-	"osmo-sync/pkg/osmo"
+	"github.com/Padomart/osmo-sync/pkg/osmo"
 )
 
 // downloadsModel shows a sync, or a download started from Browse.

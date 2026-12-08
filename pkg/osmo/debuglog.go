@@ -4,7 +4,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"osmo-sync/internal/debuglog"
+	"github.com/Padomart/osmo-sync/internal/debuglog"
 )
 
 // KeepLogs is how many debug logs NewDebugLog keeps in its directory.

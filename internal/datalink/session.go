@@ -8,11 +8,11 @@ import (
 	"net"
 	"time"
 
-	"osmo-sync/internal/ble"
-	"osmo-sync/internal/config"
-	"osmo-sync/internal/debuglog"
-	"osmo-sync/internal/duml"
-	"osmo-sync/internal/safety"
+	"github.com/Padomart/osmo-sync/internal/ble"
+	"github.com/Padomart/osmo-sync/internal/config"
+	"github.com/Padomart/osmo-sync/internal/debuglog"
+	"github.com/Padomart/osmo-sync/internal/duml"
+	"github.com/Padomart/osmo-sync/internal/safety"
 )
 
 // CameraIP is the camera's address on its own AP.

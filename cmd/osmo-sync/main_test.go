@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"osmo-sync/pkg/osmo"
-	"osmo-sync/pkg/osmo/osmotest"
+	"github.com/Padomart/osmo-sync/pkg/osmo"
+	"github.com/Padomart/osmo-sync/pkg/osmo/osmotest"
 )
 
 func fakeCamera(t *testing.T) *osmotest.Transport {

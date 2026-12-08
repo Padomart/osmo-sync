@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"osmo-sync/pkg/osmo"
-	"osmo-sync/pkg/osmo/osmotest"
+	"github.com/Padomart/osmo-sync/pkg/osmo"
+	"github.com/Padomart/osmo-sync/pkg/osmo/osmotest"
 )
 
 // The demo camera is the real A5P list; after SeedDemo, a sync takes the newest

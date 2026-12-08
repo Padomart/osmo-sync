@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"osmo-sync/internal/datalink"
-	"osmo-sync/internal/datalink/dltest"
-	"osmo-sync/pkg/osmo"
-	"osmo-sync/pkg/osmo/osmotest"
+	"github.com/Padomart/osmo-sync/internal/datalink"
+	"github.com/Padomart/osmo-sync/internal/datalink/dltest"
+	"github.com/Padomart/osmo-sync/pkg/osmo"
+	"github.com/Padomart/osmo-sync/pkg/osmo/osmotest"
 )
 
 // wiredTransport is the fake camera of osmotest for Bluetooth, Wi-Fi and HTTP, with

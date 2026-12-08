@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"osmo-sync/internal/duml"
+	"github.com/Padomart/osmo-sync/internal/duml"
 )
 
 func TestPasswordNeverLogged(t *testing.T) {

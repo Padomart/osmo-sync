@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"osmo-sync/internal/config"
-	"osmo-sync/internal/duml"
-	"osmo-sync/internal/safety"
+	"github.com/Padomart/osmo-sync/internal/config"
+	"github.com/Padomart/osmo-sync/internal/duml"
+	"github.com/Padomart/osmo-sync/internal/safety"
 )
 
 var fast = Timings{

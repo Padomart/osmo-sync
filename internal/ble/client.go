@@ -12,9 +12,9 @@ import (
 
 	"tinygo.org/x/bluetooth"
 
-	"osmo-sync/internal/debuglog"
-	"osmo-sync/internal/duml"
-	"osmo-sync/internal/safety"
+	"github.com/Padomart/osmo-sync/internal/debuglog"
+	"github.com/Padomart/osmo-sync/internal/duml"
+	"github.com/Padomart/osmo-sync/internal/safety"
 )
 
 // GATT UUIDs.

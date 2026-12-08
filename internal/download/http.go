@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"osmo-sync/internal/debuglog"
+	"github.com/Padomart/osmo-sync/internal/debuglog"
 )
 
 // URLPath is the /v2 address of a file. The path goes in as is, unescaped: camera

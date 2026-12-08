@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"osmo-sync/internal/tui"
-	"osmo-sync/pkg/osmo"
+	"github.com/Padomart/osmo-sync/internal/tui"
+	"github.com/Padomart/osmo-sync/pkg/osmo"
 )
 
 // runTUI opens the interactive UI (osmo-sync with no command, in a terminal).

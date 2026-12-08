@@ -13,7 +13,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"osmo-sync/pkg/osmo"
+	"github.com/Padomart/osmo-sync/pkg/osmo"
 )
 
 // row is a line of the table: a file, a series (collapsed or not), or a file of an

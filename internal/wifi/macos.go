@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"osmo-sync/internal/debuglog"
+	"github.com/Padomart/osmo-sync/internal/debuglog"
 )
 
 // Mac is the macOS backend, built on networksetup(8) and ipconfig(8).

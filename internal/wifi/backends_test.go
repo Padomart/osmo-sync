@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"osmo-sync/internal/debuglog"
+	"github.com/Padomart/osmo-sync/internal/debuglog"
 )
 
 var quiet Say = func(string, ...any) {}

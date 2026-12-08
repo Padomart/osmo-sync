@@ -3,7 +3,7 @@ package osmo
 import (
 	"context"
 
-	"osmo-sync/internal/datalink"
+	"github.com/Padomart/osmo-sync/internal/datalink"
 )
 
 // OpenWired opens a real datalink session with its hold loop against a fake camera on

@@ -8,14 +8,14 @@ import (
 	"sync"
 	"time"
 
-	"osmo-sync/internal/ble"
-	"osmo-sync/internal/datalink"
-	"osmo-sync/internal/debuglog"
-	"osmo-sync/internal/download"
-	"osmo-sync/internal/duml"
-	"osmo-sync/internal/manifest"
-	"osmo-sync/internal/safety"
-	"osmo-sync/internal/wifi"
+	"github.com/Padomart/osmo-sync/internal/ble"
+	"github.com/Padomart/osmo-sync/internal/datalink"
+	"github.com/Padomart/osmo-sync/internal/debuglog"
+	"github.com/Padomart/osmo-sync/internal/download"
+	"github.com/Padomart/osmo-sync/internal/duml"
+	"github.com/Padomart/osmo-sync/internal/manifest"
+	"github.com/Padomart/osmo-sync/internal/safety"
+	"github.com/Padomart/osmo-sync/internal/wifi"
 )
 
 // realTransport reaches a real camera.

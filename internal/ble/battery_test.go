@@ -4,7 +4,7 @@ import (
 	"encoding/hex"
 	"testing"
 
-	"osmo-sync/internal/duml"
+	"github.com/Padomart/osmo-sync/internal/duml"
 )
 
 // A real 0x0D/0x02 push from the user's Action 5 Pro over BLE (probe, 2026-12-08).

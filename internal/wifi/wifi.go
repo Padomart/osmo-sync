@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"osmo-sync/internal/debuglog"
+	"github.com/Padomart/osmo-sync/internal/debuglog"
 )
 
 // CameraSubnet is the prefix of the addresses the camera's DHCP server hands out

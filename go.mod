@@ -1,4 +1,4 @@
-module osmo-sync
+module github.com/Padomart/osmo-sync
 
 go 1.26.0
 

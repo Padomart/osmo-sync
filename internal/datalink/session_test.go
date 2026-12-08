@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"osmo-sync/internal/duml"
-	"osmo-sync/internal/safety"
+	"github.com/Padomart/osmo-sync/internal/duml"
+	"github.com/Padomart/osmo-sync/internal/safety"
 )
 
 // fakeCamera is a UDP peer that behaves like the A5P.

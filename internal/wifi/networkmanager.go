@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"osmo-sync/internal/debuglog"
+	"github.com/Padomart/osmo-sync/internal/debuglog"
 )
 
 // NetworkManager is the Linux backend, built on nmcli(1). Implemented, not yet tested

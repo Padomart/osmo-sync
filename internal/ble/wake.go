@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	"osmo-sync/internal/debuglog"
-	"osmo-sync/internal/duml"
+	"github.com/Padomart/osmo-sync/internal/debuglog"
+	"github.com/Padomart/osmo-sync/internal/duml"
 )
 
 // Conn is the part of a Link the wake sequence needs; tests substitute a fake camera.

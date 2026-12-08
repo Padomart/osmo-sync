@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"testing"
 
-	"osmo-sync/internal/duml"
-	"osmo-sync/internal/safety"
+	"github.com/Padomart/osmo-sync/internal/duml"
+	"github.com/Padomart/osmo-sync/internal/safety"
 )
 
 func TestSessionOpen(t *testing.T) {

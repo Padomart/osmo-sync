@@ -12,8 +12,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/exp/teatest/v2"
 
-	"osmo-sync/pkg/osmo"
-	"osmo-sync/pkg/osmo/osmotest"
+	"github.com/Padomart/osmo-sync/pkg/osmo"
+	"github.com/Padomart/osmo-sync/pkg/osmo/osmotest"
 )
 
 // demoFixture is the UI as osmo-sync --demo runs it, with the delays cut to 2%.

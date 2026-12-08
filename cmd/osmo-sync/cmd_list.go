@@ -9,7 +9,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"osmo-sync/pkg/osmo"
+	"github.com/Padomart/osmo-sync/pkg/osmo"
 )
 
 func init() {

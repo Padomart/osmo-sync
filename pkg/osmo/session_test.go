@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"osmo-sync/internal/datalink"
-	"osmo-sync/internal/duml"
+	"github.com/Padomart/osmo-sync/internal/datalink"
+	"github.com/Padomart/osmo-sync/internal/duml"
 )
 
 // fakeHolder ticks every millisecond like datalink.Session.Hold: fn, then the frames

@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"osmo-sync/pkg/osmo"
+	"github.com/Padomart/osmo-sync/pkg/osmo"
 )
 
 // Camera describes the fake camera. Zero fields get the defaults noted.

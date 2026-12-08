@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"osmo-sync/pkg/osmo/osmotest"
+	"github.com/Padomart/osmo-sync/pkg/osmo/osmotest"
 )
 
 // startDemo points e at a simulated Osmo Action 5 Pro (osmotest.Demo): the files of

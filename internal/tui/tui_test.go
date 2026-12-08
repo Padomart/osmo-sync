@@ -19,8 +19,8 @@ import (
 	"github.com/charmbracelet/x/exp/teatest/v2"
 	"github.com/charmbracelet/x/vt"
 
-	"osmo-sync/pkg/osmo"
-	"osmo-sync/pkg/osmo/osmotest"
+	"github.com/Padomart/osmo-sync/pkg/osmo"
+	"github.com/Padomart/osmo-sync/pkg/osmo/osmotest"
 )
 
 // cameraFiles: a burst of three photos, a photo and two videos, small enough to fetch.
@@ -462,7 +462,7 @@ func TestImportsOnlyThePublicCore(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, imp := range f.Imports {
-			if strings.HasPrefix(imp.Path.Value, `"osmo-sync/internal/`) {
+			if strings.HasPrefix(imp.Path.Value, `"github.com/Padomart/osmo-sync/internal/`) {
 				t.Errorf("%s imports %s", p, imp.Path.Value)
 			}
 		}

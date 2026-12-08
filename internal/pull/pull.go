@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"osmo-sync/internal/debuglog"
-	"osmo-sync/internal/download"
-	"osmo-sync/internal/manifest"
+	"github.com/Padomart/osmo-sync/internal/debuglog"
+	"github.com/Padomart/osmo-sync/internal/download"
+	"github.com/Padomart/osmo-sync/internal/manifest"
 )
 
 // UnknownDate is the folder for files with neither a name timestamp nor a FAT time.

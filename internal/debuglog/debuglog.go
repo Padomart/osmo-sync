@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"osmo-sync/internal/duml"
+	"github.com/Padomart/osmo-sync/internal/duml"
 )
 
 // Logger is safe for concurrent use. A nil *Logger discards everything, so

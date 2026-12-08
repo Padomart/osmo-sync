@@ -11,10 +11,10 @@ import (
 	"sync"
 	"time"
 
-	"osmo-sync/internal/config"
-	"osmo-sync/internal/download"
-	"osmo-sync/internal/pull"
-	"osmo-sync/internal/safety"
+	"github.com/Padomart/osmo-sync/internal/config"
+	"github.com/Padomart/osmo-sync/internal/download"
+	"github.com/Padomart/osmo-sync/internal/pull"
+	"github.com/Padomart/osmo-sync/internal/safety"
 )
 
 // Options configure a Client. The zero value works: it finds the first Osmo Action 5

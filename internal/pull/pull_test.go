@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"osmo-sync/internal/download"
-	"osmo-sync/internal/manifest"
+	"github.com/Padomart/osmo-sync/internal/download"
+	"github.com/Padomart/osmo-sync/internal/manifest"
 )
 
 func files() []manifest.File {

@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
-	"osmo-sync/internal/debuglog"
-	"osmo-sync/internal/duml"
-	"osmo-sync/internal/safety"
+	"github.com/Padomart/osmo-sync/internal/debuglog"
+	"github.com/Padomart/osmo-sync/internal/duml"
+	"github.com/Padomart/osmo-sync/internal/safety"
 )
 
 // Datagram is one received UDP packet with whatever DUML frames it carries.

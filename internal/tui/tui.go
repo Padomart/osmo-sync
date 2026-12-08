@@ -1,5 +1,5 @@
 // Package tui is the interactive terminal UI of osmo-sync, built with Bubble Tea. It
-// talks to the camera only through package osmo-sync/pkg/osmo: core events arrive as
+// talks to the camera only through package github.com/Padomart/osmo-sync/pkg/osmo: core events arrive as
 // messages, and every long operation runs as a cancellable command.
 //
 // Leaving the UI, by q, Ctrl-C or a signal, first cancels what is running and puts
@@ -25,7 +25,7 @@ import (
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 
-	"osmo-sync/pkg/osmo"
+	"github.com/Padomart/osmo-sync/pkg/osmo"
 )
 
 // Options configure the UI.

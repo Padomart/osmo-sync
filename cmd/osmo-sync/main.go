@@ -1,5 +1,5 @@
 // Command osmo-sync pulls photos and videos from DJI Osmo cameras over Wi-Fi, without
-// DJI Mimo. It is a thin front end over package osmo-sync/pkg/osmo.
+// DJI Mimo. It is a thin front end over package github.com/Padomart/osmo-sync/pkg/osmo.
 //
 // The wire protocol is described in docs/PROTOCOL.md.
 package main
@@ -17,7 +17,7 @@ import (
 	"syscall"
 	"time"
 
-	"osmo-sync/pkg/osmo"
+	"github.com/Padomart/osmo-sync/pkg/osmo"
 )
 
 // globals holds flags accepted by every command, before or after its name.

@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"osmo-sync/pkg/osmo"
-	"osmo-sync/pkg/osmo/osmotest"
+	"github.com/Padomart/osmo-sync/pkg/osmo"
+	"github.com/Padomart/osmo-sync/pkg/osmo/osmotest"
 )
 
 // A fake camera with one burst of three photos and a video.

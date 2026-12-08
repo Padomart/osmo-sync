@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 
-	"osmo-sync/internal/ble"
-	"osmo-sync/internal/datalink"
-	"osmo-sync/internal/pull"
-	"osmo-sync/internal/wifi"
+	"github.com/Padomart/osmo-sync/internal/ble"
+	"github.com/Padomart/osmo-sync/internal/datalink"
+	"github.com/Padomart/osmo-sync/internal/pull"
+	"github.com/Padomart/osmo-sync/internal/wifi"
 )
 
 // Errors returned by a Client match one of these with errors.Is. The message of the

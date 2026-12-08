@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"osmo-sync/internal/debuglog"
+	"github.com/Padomart/osmo-sync/internal/debuglog"
 )
 
 // Shape of `networksetup -listallhardwareports` on macOS 26.7.2 (addresses zeroed).

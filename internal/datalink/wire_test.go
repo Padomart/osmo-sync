@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"osmo-sync/internal/datalink"
-	"osmo-sync/internal/datalink/dltest"
-	"osmo-sync/internal/duml"
+	"github.com/Padomart/osmo-sync/internal/datalink"
+	"github.com/Padomart/osmo-sync/internal/datalink/dltest"
+	"github.com/Padomart/osmo-sync/internal/duml"
 )
 
 // presence is the 0x00/0x88 beat (docs/PROTOCOL.md §4.5), sent here as filler.

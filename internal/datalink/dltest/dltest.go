@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"osmo-sync/internal/datalink"
-	"osmo-sync/internal/duml"
-	"osmo-sync/internal/manifest"
-	"osmo-sync/internal/safety"
+	"github.com/Padomart/osmo-sync/internal/datalink"
+	"github.com/Padomart/osmo-sync/internal/duml"
+	"github.com/Padomart/osmo-sync/internal/manifest"
+	"github.com/Padomart/osmo-sync/internal/safety"
 )
 
 // typeReply is the camera's pktType for DUML replies (docs/PROTOCOL.md §4.2).

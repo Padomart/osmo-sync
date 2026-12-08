@@ -7,8 +7,8 @@ import (
 	"io"
 	"time"
 
-	"osmo-sync/internal/datalink"
-	"osmo-sync/internal/duml"
+	"github.com/Padomart/osmo-sync/internal/datalink"
+	"github.com/Padomart/osmo-sync/internal/duml"
 )
 
 // Stores and their query counters.

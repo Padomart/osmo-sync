@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"osmo-sync/internal/datalink"
-	"osmo-sync/internal/duml"
+	"github.com/Padomart/osmo-sync/internal/datalink"
+	"github.com/Padomart/osmo-sync/internal/duml"
 )
 
 // Group expand: a burst / interval series or a looping recording is listed by one lead

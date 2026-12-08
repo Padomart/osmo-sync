@@ -3,7 +3,7 @@ package tui
 import (
 	"fmt"
 
-	"osmo-sync/pkg/osmo"
+	"github.com/Padomart/osmo-sync/pkg/osmo"
 )
 
 // phaseOf describes what the core is doing, from one of its events; "" if the event

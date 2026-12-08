@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"runtime"
 
-	"osmo-sync/internal/debuglog"
+	"github.com/Padomart/osmo-sync/internal/debuglog"
 )
 
 // New reports that this OS has no Wi-Fi backend.

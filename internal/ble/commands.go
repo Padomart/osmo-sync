@@ -1,6 +1,6 @@
 package ble
 
-import "osmo-sync/internal/duml"
+import "github.com/Padomart/osmo-sync/internal/duml"
 
 // Message ids for BLE commands. The camera echoes them, so fixed values are fine.
 const (

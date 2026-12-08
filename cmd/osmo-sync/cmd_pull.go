@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"osmo-sync/pkg/osmo"
+	"github.com/Padomart/osmo-sync/pkg/osmo"
 )
 
 // destHelp describes --dest: by default the folder set in the terminal UI.

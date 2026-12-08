@@ -6,7 +6,7 @@ import (
 	"io"
 	"time"
 
-	"osmo-sync/pkg/osmo"
+	"github.com/Padomart/osmo-sync/pkg/osmo"
 )
 
 // printer renders a client's events: as the human-readable lines osmo-sync has always

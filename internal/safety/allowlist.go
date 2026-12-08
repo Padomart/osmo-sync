@@ -15,7 +15,7 @@ import (
 	"errors"
 	"fmt"
 
-	"osmo-sync/internal/duml"
+	"github.com/Padomart/osmo-sync/internal/duml"
 )
 
 // Transport is the channel a frame is about to be sent on.

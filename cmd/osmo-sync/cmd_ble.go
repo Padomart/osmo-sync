@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"osmo-sync/pkg/osmo"
+	"github.com/Padomart/osmo-sync/pkg/osmo"
 )
 
 func init() {

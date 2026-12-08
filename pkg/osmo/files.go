@@ -4,8 +4,8 @@ import (
 	"os"
 	"time"
 
-	"osmo-sync/internal/manifest"
-	"osmo-sync/internal/pull"
+	"github.com/Padomart/osmo-sync/internal/manifest"
+	"github.com/Padomart/osmo-sync/internal/pull"
 )
 
 // DecodeDump decodes a raw list dump (ListOptions.Dump, `osmo-sync list

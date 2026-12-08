@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"osmo-sync/internal/duml"
+	"github.com/Padomart/osmo-sync/internal/duml"
 )
 
 // Every captured frame, classified: which ones osmo-sync may send, on

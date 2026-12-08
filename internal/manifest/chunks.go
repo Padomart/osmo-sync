@@ -10,7 +10,7 @@ import (
 	"sort"
 	"strings"
 
-	"osmo-sync/internal/duml"
+	"github.com/Padomart/osmo-sync/internal/duml"
 )
 
 // Sub-header subtypes, byte +1 of every 0x00/0x27 payload.

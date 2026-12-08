@@ -80,11 +80,18 @@ for Bluetooth LE, and [Bubble Tea](https://github.com/charmbracelet/bubbletea), 
 
 ## Install
 
+Prebuilt binaries for macOS, Linux and Windows are attached to each
+[release](https://github.com/Padomart/osmo-sync/releases). With Go installed:
+
 ```bash
-git clone <this repository> osmo-sync && cd osmo-sync
+go install github.com/Padomart/osmo-sync/cmd/osmo-sync@latest
+```
+
+Or from a checkout:
+
+```bash
+git clone https://github.com/Padomart/osmo-sync.git && cd osmo-sync
 go build -o bin/osmo-sync ./cmd/osmo-sync
-# optional: put it on your PATH
-go install ./cmd/osmo-sync
 ```
 
 On Windows, build `bin\osmo-sync.exe` the same way. On macOS, build on macOS (see [macOS](#macos)).
@@ -334,7 +341,7 @@ import (
 	"os"
 	"os/signal"
 
-	"osmo-sync/pkg/osmo"
+	"github.com/Padomart/osmo-sync/pkg/osmo"
 )
 
 func main() {
@@ -384,8 +391,7 @@ To browse first and pick files, call `Connect`, then `List` and `Pull` with `Pul
 `Disconnect` (deferred) to restore Wi-Fi. Runnable examples against the fake camera are in
 [`pkg/osmo/example_test.go`](pkg/osmo/example_test.go) (`go test ./pkg/osmo -run Example`).
 
-The module path is `osmo-sync` and is not published, so in another module point it at a checkout:
-`go mod edit -require osmo-sync@v0.0.0 -replace osmo-sync=../osmo-sync`.
+To use it in your module: `go get github.com/Padomart/osmo-sync/pkg/osmo`.
 
 ## Security and data
 

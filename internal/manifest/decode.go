@@ -1,0 +1,334 @@
+package manifest
+
+import (
+	"encoding/binary"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// File is one media record.
+type File struct {
+	Path      string // DCIM/DJI_001_OA5/DJI_20260724070214_0002_D_DOA5.MP4 (no extension if the record has none)
+	Ext       string // MP4, JPG, ... (upper case), "" if unknown
+	ProxyExt  string // LRF / LRV if the record lists a proxy
+	Size      int64  // bytes, 0 = unknown
+	Duration  int    // seconds, videos
+	Handle    uint32 // camera handle; 0 = none. Only used as a page cursor, never to delete.
+	Candidate uint32 // handle at the fixed tag position, trusted only when the fit agrees
+	MediaType int    // 0x00 still, 0x03 video, 0x04 panorama, -1 unknown
+	Store     int    // 0 SD, 1 internal (from the query counter), -1 unknown
+
+	group int // list within one manifest (0, or 1 past the declared count)
+}
+
+// Name is the last path component.
+func (f File) Name() string { return f.Path[strings.LastIndexByte(f.Path, '/')+1:] }
+
+// Base is the media path without extension.
+func (f File) Base() string { return strings.TrimSuffix(f.Path, "."+f.Ext) }
+
+// ProxyPath is the proxy's path, "" if none.
+func (f File) ProxyPath() string {
+	if f.ProxyExt == "" {
+		return ""
+	}
+	return f.Base() + "." + f.ProxyExt
+}
+
+// IsVideo by extension.
+func (f File) IsVideo() bool { return videoExts[f.Ext] }
+
+var (
+	stampRe = regexp.MustCompile(`_(\d{14})_`) // $SRC/core/CameraFile.kt:135
+	seqRe   = regexp.MustCompile(`_(\d{4})_D`) // $SRC/core/CameraFile.kt:141-142
+)
+
+// Taken is the capture time encoded in the name (`<prefix>_YYYYMMDDhhmmss_NNNN_…`), in
+// the camera's local clock. ok is false when the name carries none.
+func (f File) Taken() (time.Time, bool) {
+	m := stampRe.FindStringSubmatch(f.Name())
+	if m == nil {
+		return time.Time{}, false
+	}
+	t, err := time.ParseInLocation("20060102150405", m[1], time.Local)
+	return t, err == nil
+}
+
+// Seq is the 4-digit file number in the name, 0 if none.
+func (f File) Seq() int {
+	m := seqRe.FindStringSubmatch(f.Name())
+	if m == nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(m[1])
+	return n
+}
+
+// $CS:74 and $CS:2088-2092.
+var (
+	videoExts = map[string]bool{"MP4": true, "MOV": true, "OSV": true, "INSV": true}
+	photoExts = map[string]bool{"JPG": true, "JPEG": true, "DNG": true, "HEIC": true}
+	proxyExts = map[string]bool{"LRF": true, "LRV": true, "XRF": true}
+)
+
+func u32(b []byte, i int) uint32 {
+	if i < 0 || i+4 > len(b) {
+		return 0
+	}
+	return binary.LittleEndian.Uint32(b[i:])
+}
+
+type field struct {
+	pos, end int
+	value    string
+}
+
+// pathField reads `1a <total> 00 00 00 <sub> <ascii total-6>` at i when the value is
+// printable and starts with prefix. $CS:1916-1932.
+func pathField(b []byte, i int, sub byte, prefix string) (field, bool) {
+	if i+6 > len(b) || b[i] != 0x1A || b[i+2] != 0 || b[i+3] != 0 || b[i+4] != 0 || b[i+5] != sub {
+		return field{}, false
+	}
+	n := int(b[i+1]) - 6
+	if n < len(prefix) || i+6+n > len(b) {
+		return field{}, false
+	}
+	s := string(b[i+6 : i+6+n])
+	if !strings.HasPrefix(s, prefix) {
+		return field{}, false
+	}
+	for j := 0; j < len(s); j++ {
+		if s[j] < 0x20 || s[j] > 0x7E {
+			return field{}, false
+		}
+	}
+	return field{i, i + 6 + n, s}, true
+}
+
+// CountPaths counts distinct media paths. $CS:1567-1575.
+func CountPaths(b []byte) int {
+	seen := map[string]bool{}
+	for i := 0; i < len(b); {
+		if f, ok := pathField(b, i, 1, "DCIM/"); ok {
+			seen[f.value] = true
+			i = f.end
+		} else {
+			i++
+		}
+	}
+	return len(seen)
+}
+
+// Decode reads every CompositePack record of a reassembled manifest, anchored on the
+// media-path field; nothing depends on the filename prefix. $CS:1945-1970. Records are
+// deduplicated by path, in manifest order; Store is set to store.
+func Decode(b []byte, store int) []File {
+	var medias []field
+	for i := 0; i < len(b); {
+		if f, ok := pathField(b, i, 1, "DCIM/"); ok {
+			medias = append(medias, f)
+			i = f.end
+		} else {
+			i++
+		}
+	}
+	// Two lists back to back (SD then internal) when the leading count covers fewer records
+	// than there are: the records past it are the second list. $CS:2060-2070.
+	boundary := -1
+	if d := Declared(b); d >= 1 && d < len(medias) {
+		boundary = d
+	}
+	seen := map[string]bool{}
+	var out []File
+	for k, m := range medias {
+		if seen[m.value] {
+			continue
+		}
+		seen[m.value] = true
+		lo, hi := 0, len(b)
+		if k > 0 {
+			lo = medias[k-1].end
+		}
+		if k+1 < len(medias) {
+			hi = medias[k+1].pos
+		}
+		f := resolve(b, m.value, lo, hi, m.pos)
+		f.Store = store
+		if boundary > 0 && k >= boundary {
+			f.group = 1
+		}
+		out = append(out, f)
+	}
+	return withFittedHandles(out)
+}
+
+// resolve builds one record from its media-path field at self, looking in [lo, hi).
+// A port of $CS:2072-2267, reduced to what a downloader needs.
+func resolve(b []byte, mediaDir string, lo, hi, self int) File {
+	base := mediaDir[strings.LastIndexByte(mediaDir, '/')+1:]
+
+	// Extension: the `0d <len> <base>.<ext>` filename fields. $CS:2085-2100.
+	ext, proxy := "", ""
+	for n := lo; n < hi-2; n++ {
+		if b[n] != 0x0D {
+			continue
+		}
+		l := int(b[n+1])
+		if l <= len(base) || n+2+l > len(b) {
+			continue
+		}
+		v := string(b[n+2 : n+2+l])
+		if len(v) > len(base)+1 && strings.HasPrefix(v, base) && v[len(base)] == '.' {
+			e := strings.ToUpper(v[len(base)+1:])
+			switch {
+			case videoExts[e] || photoExts[e]:
+				ext = e
+			case proxyExts[e]:
+				proxy = e
+			}
+		}
+	}
+	isVideo := videoExts[ext]
+
+	// Handle marker `[03|00] [ff|fe] 19 06` at head+8, searched only up to this record's own
+	// path so a photo cannot borrow the next record's marker. $CS:2102-2136.
+	head := -1
+	markerEnd := hi
+	if self > lo && self <= hi {
+		markerEnd = self
+	}
+	for m := lo; m < markerEnd-4; m++ {
+		if (b[m] == 0x03 || b[m] == 0x00) && (b[m+1] == 0xFF || b[m+1] == 0xFE) &&
+			b[m+2] == 0x19 && b[m+3] == 0x06 && m >= 8 {
+			head = m - 8
+			break
+		}
+	}
+	tagAtFixed := self >= 9 && self <= len(b) && b[self-7] == 0x19 && b[self-6] == 0x06
+	// Video with an unusual guard byte: the tag's fixed position. $CS:2137-2146.
+	if head < 0 && isVideo && self >= 21 && tagAtFixed && b[self-9] == 0x03 {
+		head = self - 17
+	}
+
+	// Photo size: u32 @ (19 06) − 14, at the fixed position first, else scanned. $CS:2150-2194.
+	var photoSize int64
+	if !isVideo {
+		if self >= 21 && tagAtFixed {
+			photoSize = int64(u32(b, self-7-14))
+		}
+		for q := lo; photoSize == 0 && q < markerEnd-3; q++ {
+			if (b[q] == 0xFF || b[q] == 0xFE) && b[q+1] == 0x19 && b[q+2] == 0x06 {
+				if mk := q + 1; mk >= 14 {
+					photoSize = int64(u32(b, mk-14))
+				}
+				break
+			}
+		}
+	}
+
+	f := File{Path: mediaDir, Ext: ext, ProxyExt: proxy, MediaType: -1}
+	if ext != "" {
+		f.Path = mediaDir + "." + ext
+	}
+	if head >= 0 {
+		f.Handle = u32(b, head)
+	}
+	// Video size u32 @ head−4 (= marker−12), photo from its own marker. $CS:2198-2201.
+	if isVideo && head >= 4 {
+		f.Size = int64(u32(b, head-4))
+	} else if !isVideo {
+		f.Size = photoSize
+	}
+	// Duration u16 @ head+4. $CS:2214-2219.
+	if isVideo && head >= 0 && head+6 <= len(b) {
+		f.Duration = int(binary.LittleEndian.Uint16(b[head+4:]))
+	}
+	if tagAtFixed {
+		f.MediaType = int(b[self-9]) // $CS:2234-2241
+		if self >= 17 {
+			f.Candidate = u32(b, self-17) // $CS:2242-2250
+		}
+	}
+	return f
+}
+
+// withFittedHandles fits handle = base + seq*step over the records that expose a handle
+// and uses it to (a) promote a fixed-position candidate the fit agrees with and (b) drop
+// a scanned handle the fit contradicts. $CS:1999-2058. Handles here are page cursors only.
+func withFittedHandles(files []File) []File {
+	out := append([]File(nil), files...)
+	for g := 0; g <= 1; g++ {
+		var idx []int
+		for i, f := range out {
+			if f.group == g {
+				idx = append(idx, i)
+			}
+		}
+		fitGroup(out, idx)
+	}
+	return out
+}
+
+func fitGroup(all []File, idx []int) {
+	files := make([]File, len(idx))
+	for k, i := range idx {
+		files[k] = all[i]
+	}
+	type pt struct{ seq, h int64 }
+	var pts []pt
+	seen := map[int64]bool{}
+	for _, f := range files {
+		if s := int64(f.Seq()); f.Handle != 0 && s > 0 && !seen[s] {
+			seen[s] = true
+			pts = append(pts, pt{s, int64(f.Handle)})
+		}
+	}
+	if len(pts) < 2 {
+		return
+	}
+	sort.SliceStable(pts, func(a, b int) bool { return pts[a].seq < pts[b].seq })
+	mode := func(vals []int64) (int64, bool) {
+		cnt := map[int64]int{}
+		best, bestN := int64(0), 0
+		for _, v := range vals { // first value reaching the highest count wins, as maxByOrNull
+			cnt[v]++
+		}
+		for _, v := range vals {
+			if cnt[v] > bestN {
+				best, bestN = v, cnt[v]
+			}
+		}
+		return best, bestN > 0
+	}
+	var steps []int64
+	for i := 1; i < len(pts); i++ {
+		if d := (pts[i].h - pts[i-1].h) / (pts[i].seq - pts[i-1].seq); d > 0 {
+			steps = append(steps, d)
+		}
+	}
+	step, ok := mode(steps)
+	if !ok {
+		return
+	}
+	var bases []int64
+	for _, p := range pts {
+		bases = append(bases, p.h-p.seq*step)
+	}
+	base, _ := mode(bases)
+	for k, f := range files {
+		s := int64(f.Seq())
+		if s <= 0 {
+			continue
+		}
+		fitted := base + s*step
+		switch {
+		case f.Handle == 0 && f.Candidate != 0 && int64(f.Candidate) == fitted:
+			all[idx[k]].Handle = f.Candidate
+		case f.Handle != 0 && int64(f.Handle) != fitted:
+			all[idx[k]].Handle = 0
+		}
+	}
+}

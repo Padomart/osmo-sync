@@ -41,6 +41,9 @@ type Transport struct {
 	peerDownload uint16 // u16 @18 of the same
 
 	buf []byte
+
+	// OnSend, if set, sees every DUML frame after it was sent (the --dump-manifest markers).
+	OnSend func(raw []byte)
 }
 
 func randRange(lo, hi int) uint16 {
@@ -124,6 +127,9 @@ func (t *Transport) SendDUML(f duml.Frame) error {
 	}
 	t.dumlSeq++
 	t.seq += 8
+	if t.OnSend != nil {
+		t.OnSend(raw)
+	}
 	return nil
 }
 

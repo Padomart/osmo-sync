@@ -42,6 +42,10 @@ func TestPlan(t *testing.T) {
 		"/out/2026-12-08/DJI_20261208164403_0133_D.MP4 /v2?storage=1&path=DCIM/DJI_001/DJI_20261208164403_0133_D.MP4",
 		"/out/2026-12-08/DJI_20261208164403_0133_D.LRF /v2?storage=1&path=DCIM/DJI_001/DJI_20261208164403_0133_D.LRF",
 	}
+	for i, w := range want { // destinations are native paths (\out\... on Windows); URLs are not
+		dest, url, _ := strings.Cut(w, " ")
+		want[i] = filepath.FromSlash(dest) + " " + url
+	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("plan:\n%s", strings.Join(got, "\n"))
 	}

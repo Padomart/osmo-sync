@@ -166,8 +166,8 @@ func (b *browseModel) keys(m *Model) []key.Binding {
 	case m.busy():
 		return []key.Binding{keyCancel}
 	}
-	return []key.Binding{keyUp, keyDown, keySelect, keySelAll, keyFilter, keyStore, keyOpen, keyGet,
-		key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "leave"))}
+	return []key.Binding{keyGet, keySelect, keySelAll, keyFilter, keyStore, keyOpen,
+		key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "leave (restores Wi-Fi)")), keyUp, keyDown}
 }
 
 func (b *browseModel) update(m *Model, msg tea.Msg) tea.Cmd {

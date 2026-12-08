@@ -387,7 +387,7 @@ func (m *Model) View() string {
 	} else if m.op != nil && m.op.name == "leave" {
 		footer = append(footer, m.spinner.View()+" "+m.phase)
 	}
-	footer = append(footer, dimStyle.Render(m.help.ShortHelpView(m.keys())))
+	footer = append(footer, m.helpView())
 	foot := strings.Join(footer, "\n")
 	bodyHeight := m.height - 2 - lipgloss.Height(foot)
 	body := fit(m.body(bodyHeight), m.width, max(bodyHeight, 0))
@@ -464,9 +464,9 @@ func (m *Model) statusBar() string {
 // errorView explains the error and how to fix it.
 func (m *Model) errorView() string {
 	w := max(m.width-2, 10)
-	s := errStyle.Render("✗ ") + lipgloss.NewStyle().Width(w).Render(m.err.Error())
+	s := errStyle.Render("✗ ") + keepWiFi(lipgloss.NewStyle().Width(w), m.err.Error())
 	if h := osmo.Hint(m.err); h != "" {
-		s += "\n" + lipgloss.NewStyle().Width(w).PaddingLeft(2).Render("Hint: "+h)
+		s += "\n" + keepWiFi(lipgloss.NewStyle().Width(w).PaddingLeft(2), "Hint: "+h)
 	}
 	return s
 }
@@ -497,5 +497,35 @@ const noInternet = "While osmo-sync talks to the camera, this computer is on the
 
 // wrap fits a paragraph to the terminal width.
 func (m *Model) wrap(s string) string {
-	return lipgloss.NewStyle().Width(max(m.width-1, 20)).Render(s)
+	return keepWiFi(lipgloss.NewStyle().Width(max(m.width-1, 20)), s)
+}
+
+// keepWiFi renders s with st without breaking a line inside "Wi-Fi": the hyphen is
+// swapped for a non-breaking one of the same width while wrapping, then put back.
+func keepWiFi(st lipgloss.Style, s string) string {
+	const nbh = "\u2011"
+	if strings.Contains(s, nbh) {
+		return st.Render(s)
+	}
+	return strings.ReplaceAll(st.Render(strings.ReplaceAll(s, "Wi-Fi", "Wi"+nbh+"Fi")), nbh, "-")
+}
+
+// helpView lists the keys of the screen, wrapped onto more lines rather than cut.
+func (m *Model) helpView() string {
+	var lines []string
+	line := ""
+	for _, k := range m.keys() {
+		h := k.Help()
+		item := m.help.Styles.ShortKey.Render(h.Key) + " " + m.help.Styles.ShortDesc.Render(h.Desc)
+		switch {
+		case line == "":
+			line = item
+		case lipgloss.Width(line)+2+lipgloss.Width(item) <= m.width:
+			line += "  " + item
+		default:
+			lines = append(lines, line)
+			line = item
+		}
+	}
+	return strings.Join(append(lines, line), "\n")
 }

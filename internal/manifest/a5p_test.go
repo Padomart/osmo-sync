@@ -65,7 +65,9 @@ func TestA5PDump(t *testing.T) {
 }
 
 // testdata/a5p_series_41.bin: the A5P list (41 internal records) plus the group-expand
-// answer for burst 0135, from `list --dump-manifest` on 2026-12-08 (docs §5.7).
+// answer for burst 0135, from `list --dump-manifest` on 2026-12-08 (docs §5.7). The
+// burst is listed as one record; expanding it must give its 9 frames, with the sizes
+// of the files downloaded from the camera that day (checked on disk, byte for byte).
 func TestA5PBurstExpand(t *testing.T) {
 	raw, err := os.ReadFile("testdata/a5p_series_41.bin")
 	if err != nil {
@@ -75,18 +77,42 @@ func TestA5PBurstExpand(t *testing.T) {
 	if len(files) != 49 {
 		t.Fatalf("%d files, want 41 - 1 lead + 9 frames = 49", len(files))
 	}
+	want := []struct {
+		path string
+		size int64
+	}{
+		{"DCIM/DJI_001/DJI_20261208211242_0135_D_001.JPG", 2781184},
+		{"DCIM/DJI_001/DJI_20261208211242_0135_D_002.JPG", 2994176},
+		{"DCIM/DJI_001/DJI_20261208211242_0135_D_003.JPG", 3096576},
+		{"DCIM/DJI_001/DJI_20261208211242_0135_D_004.JPG", 3096576},
+		{"DCIM/DJI_001/DJI_20261208211242_0135_D_005.JPG", 2961408},
+		{"DCIM/DJI_001/DJI_20261208211242_0135_D_006.JPG", 3133440},
+		{"DCIM/DJI_001/DJI_20261208211242_0135_D_007.JPG", 3108864},
+		{"DCIM/DJI_001/DJI_20261208211242_0135_D_008.JPG", 3108864},
+		{"DCIM/DJI_001/DJI_20261208211242_0135_D_009.JPG", 3137536},
+	}
 	var burst []File
 	for _, f := range files {
 		if f.GroupKey() == "DJI_20261208211242_0135_D" {
 			burst = append(burst, f)
 		}
+		if f.Name() == "DJI_20261208211242_0135_D.JPG" {
+			t.Errorf("the burst's lead record %s is still listed", f.Path)
+		}
 	}
-	if len(burst) != 9 {
-		t.Fatalf("%d burst frames, want 9", len(burst))
+	if len(burst) != len(want) {
+		t.Fatalf("%d burst frames, want %d", len(burst), len(want))
 	}
+	taken := time.Date(2026, 12, 8, 21, 12, 42, 0, time.Local)
 	for i, f := range burst {
-		if f.SubIndex() != i+1 || f.Size < 2<<20 || f.Size > 4<<20 || f.Ext != "JPG" || f.Store != StoreInternal {
-			t.Errorf("frame %d: %s size %d store %d", i+1, f.Name(), f.Size, f.Store)
+		w := want[i]
+		if f.Path != w.path || f.Size != w.size || f.SubIndex() != i+1 || f.Ext != "JPG" ||
+			f.Store != StoreInternal || f.IsVideo() {
+			t.Errorf("frame %d: %s %d bytes, sub %d, ext %s, store %d; want %s %d bytes",
+				i+1, f.Path, f.Size, f.SubIndex(), f.Ext, f.Store, w.path, w.size)
+		}
+		if tk, ok := f.Taken(); !ok || !tk.Equal(taken) {
+			t.Errorf("frame %d taken %v, want %v", i+1, tk, taken)
 		}
 	}
 }

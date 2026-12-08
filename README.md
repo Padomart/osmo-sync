@@ -11,6 +11,8 @@ it was.
 
 The protocol is documented in [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
 
+Not affiliated with or endorsed by DJI. DJI and Osmo are trademarks of SZ DJI Technology Co., Ltd.
+
 ## Features
 
 - **Read-only by construction.** Every frame passes an allowlist right before it is sent; delete,

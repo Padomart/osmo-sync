@@ -145,11 +145,14 @@ osmo-sync --camera OsmoAction pull               # when several cameras are near
 
 ### `sync`
 
-`sync` remembers, per camera, when it last finished successfully and the capture time of the newest
-file the camera had then. The next `sync` takes only the files taken from that time on. The time comes
-from the camera's own clock, so a camera clock that is off does not make files go missing. Files that
-are already in `--dest` are skipped as with `pull`, so overlap costs nothing. A sync where a file did not
-finish records nothing; the next one starts from the same place.
+`sync` remembers, per camera, when it last finished successfully, the capture time of the newest file
+the camera had then, and the highest file number (the `NNNN` in `DJI_<time>_NNNN_D.MP4`) per storage. The
+next `sync` takes the files taken from that time on, by the camera's own clock, so a camera clock that
+is off does not make files go missing, and also those numbered after the last sync. The number covers
+a camera clock that went backwards (a reset clock stamps new files with an old date): such files are
+taken, with a warning to check the camera's date and time. Files that are already in `--dest` are
+skipped as with `pull`, so overlap costs nothing. A sync where a file did not finish records nothing;
+the next one starts from the same place.
 
 The first `sync` with a camera has nothing to start from and stops (before touching Wi-Fi) with a hint:
 say where to start once, and from then on plain `sync` is enough.
@@ -217,8 +220,8 @@ camera for tests. See the runnable examples in [`pkg/osmo/example_test.go`](pkg/
   - Linux: `$XDG_CONFIG_HOME/osmo-sync/` (usually `~/.config/osmo-sync/`)
   - Windows: `%AppData%\osmo-sync\`
 
-  It holds the pairing identifier, the camera's Wi-Fi SSID and password, and the time of the last
-  sync. `OSMO_SYNC_CONFIG_DIR`
+  It holds the pairing identifier, the camera's Wi-Fi SSID and password, and where the last sync
+  ended. `OSMO_SYNC_CONFIG_DIR`
   overrides the directory. A config from an older version in `~/.config/osmo-sync/` is moved to the new
   location on first run, so the camera keeps recognising this computer.
 - **Wi-Fi password.** Never written to the output or the debug log: frames that carry it are masked in

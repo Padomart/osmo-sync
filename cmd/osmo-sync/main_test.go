@@ -135,7 +135,7 @@ func TestSyncAndJSON(t *testing.T) {
 
 	// The next sync takes what was shot from the newest file of the last one on.
 	out, errOut, code = runCLI(t, ft, "sync", "--dest", dest)
-	if code != 0 || !strings.Contains(out, "sync: files taken from 2026-12-08 21:16:11 on (camera clock), new since the last sync at ") ||
+	if code != 0 || !strings.Contains(out, "sync: files taken from 2026-12-08 21:16:11 on (camera clock) or numbered after it, new since the last sync at ") ||
 		!strings.Contains(out, "49 files on the camera, 1 to consider") || !strings.Contains(out, "saved 0 (0 B), already there 1") {
 		t.Fatalf("second sync: exit %d\n%s\n%s", code, out, errOut)
 	}

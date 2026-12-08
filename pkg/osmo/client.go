@@ -555,20 +555,25 @@ func (c *Client) Pull(ctx context.Context, opts PullOptions) (sum PullSummary, e
 		return sum, err
 	}
 	defer done()
-	sum, _, err = c.pull(ctx, sess, dest, opts)
+	sum, _, err = c.pull(ctx, sess, dest, opts, nil)
 	return sum, err
 }
 
-// pull is Pull on an open session, into the expanded dest. It also returns the files
-// that were considered: the camera's list when opts.Files is nil.
-func (c *Client) pull(ctx context.Context, sess Session, dest string, opts PullOptions) (sum PullSummary, files []File, err error) {
+// pull is Pull on an open session, into the expanded dest. choose, if set, picks the
+// files to consider. It also returns the files on the camera: its list when
+// opts.Files is nil.
+func (c *Client) pull(ctx context.Context, sess Session, dest string, opts PullOptions, choose func([]File) []File) (sum PullSummary, files []File, err error) {
 	files = opts.Files
 	if files == nil {
 		if files, err = c.list(ctx, sess, opts.Dump); err != nil {
 			return sum, files, err
 		}
 	}
-	items := pull.Plan(toManifest(files), dest, opts.WithProxies, opts.Since)
+	chosen := files
+	if choose != nil {
+		chosen = choose(files)
+	}
+	items := pull.Plan(toManifest(chosen), dest, opts.WithProxies, opts.Since)
 	c.emit(PullPlanned{OnCamera: len(files), Considered: len(items), Dest: dest})
 
 	base, hc := sess.HTTP()
@@ -628,6 +633,9 @@ type SyncHistory struct {
 	// Through is the capture time of the newest file on the camera then, in the
 	// camera's clock.
 	Through time.Time `json:"through,omitzero"`
+	// Numbers is the highest file number (the NNNN in DJI_<time>_NNNN_D.MP4) then, per
+	// storage and folder ("internal:DCIM/DJI_001").
+	Numbers map[string]int `json:"numbers,omitempty"`
 }
 
 // History returns the sync history of the camera with this ID (Camera.ID).
@@ -635,7 +643,14 @@ func (c *Client) History(id string) SyncHistory {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if cc := c.cfg.Cameras[id]; cc != nil {
-		return SyncHistory{LastSync: cc.LastSync, Through: cc.SyncedThrough}
+		h := SyncHistory{LastSync: cc.LastSync, Through: cc.SyncedThrough}
+		if len(cc.SyncedNumbers) > 0 {
+			h.Numbers = map[string]int{}
+			for k, v := range cc.SyncedNumbers {
+				h.Numbers[k] = v
+			}
+		}
+		return h
 	}
 	return SyncHistory{}
 }
@@ -645,10 +660,15 @@ func (c *Client) History(id string) SyncHistory {
 // connects and disconnects as Pull does.
 //
 // New means taken at or after the capture time of the newest file the camera had at
-// the last sync. That time comes from the camera's own clock, so a camera clock that
-// is off does not make files go missing. With no history for the camera, Sync fails
-// with ErrNoSyncHistory before joining its Wi-Fi, unless opts.Since or opts.All says
-// where to start. Files already in Dest are skipped as in Pull, so overlap is harmless.
+// the last sync, by the camera's own clock, or numbered above the highest file number
+// the camera had then (see SyncHistory). The number catches files shot after the
+// camera clock went backwards; Sync then warns, as it does when the newest file on the
+// camera is older than the last sync. Without file numbers to go by, that case takes
+// every file not downloaded yet.
+//
+// With no history for the camera, Sync fails with ErrNoSyncHistory before joining its
+// Wi-Fi, unless opts.Since or opts.All says where to start. Files already in Dest are
+// skipped as in Pull, so overlap is harmless.
 func (c *Client) Sync(ctx context.Context, opts SyncOptions) (sum PullSummary, err error) {
 	end, err := c.begin("sync", &err)
 	if err != nil {
@@ -674,45 +694,74 @@ func (c *Client) Sync(ctx context.Context, opts SyncOptions) (sum PullSummary, e
 		}
 	}
 	hist := c.History(cam.ID)
-	since := opts.Since
+	ev := SyncSince{Camera: cam, Since: opts.Since, LastSync: hist.LastSync, Through: hist.Through}
+	var choose func([]File) []File
 	switch {
 	case opts.All:
-		since = time.Time{}
-	case since.IsZero() && hist.Through.IsZero():
+		ev.Since = time.Time{}
+	case !opts.Since.IsZero():
+	case hist.Through.IsZero():
 		return sum, withKind(ErrNoSyncHistory, fmt.Errorf("no earlier sync with %s is recorded", cam.Name))
-	case since.IsZero():
-		since = hist.Through
+	default:
+		ev.Since, ev.ByNumber = hist.Through, len(hist.Numbers) > 0
+		choose = func(files []File) []File { return c.chooseNew(files, hist) }
 	}
-	c.emit(SyncSince{Camera: cam, Since: since, LastSync: hist.LastSync, Through: hist.Through})
+	c.emit(ev)
 
 	sess, done, err := c.sessionTo(ctx, &cam, &err)
 	if err != nil {
 		return sum, err
 	}
 	defer done()
-	sum, files, err := c.pull(ctx, sess, dest, PullOptions{Since: since, WithProxies: opts.WithProxies,
-		DryRun: opts.DryRun, Dump: opts.Dump})
+	popts := PullOptions{WithProxies: opts.WithProxies, DryRun: opts.DryRun, Dump: opts.Dump}
+	if choose == nil {
+		popts.Since = ev.Since
+	}
+	sum, files, err := c.pull(ctx, sess, dest, popts, choose)
 	if err != nil || opts.DryRun {
 		return sum, err
 	}
-	through := hist.Through
-	for _, f := range files {
-		if f.Taken.After(through) {
-			through = f.Taken
-		}
-	}
+	newest, _ := newestTaken(files)
 	c.mu.Lock()
 	cc := c.cfg.Camera(cam.ID)
 	if cc.Name == "" {
 		cc.Name = cam.Name
 	}
-	cc.LastSync, cc.SyncedThrough = time.Now(), through
+	cc.LastSync = time.Now()
+	if newest.After(cc.SyncedThrough) {
+		cc.SyncedThrough = newest
+	}
+	cc.SyncedNumbers = counters(cc.SyncedNumbers, files)
 	serr := c.cfg.Save()
 	c.mu.Unlock()
 	if serr != nil {
 		c.warn(fmt.Sprintf("could not record this sync (%v); the next sync starts from the previous one", serr))
 	}
 	return sum, nil
+}
+
+// chooseNew picks the files new since hist and warns when the camera clock seems to
+// have gone backwards.
+func (c *Client) chooseNew(files []File, hist SyncHistory) []File {
+	const day = "2006-01-02 15:04:05"
+	picked, byNumber := newSince(files, hist)
+	newest, anyNumber := newestTaken(files)
+	switch {
+	case len(byNumber) > 0:
+		f := byNumber[0]
+		c.warn(fmt.Sprintf("camera clock went backwards? %d file(s) numbered after the last sync are dated before it "+
+			"(%s: %s, last sync through %s); taking them. Check the camera's date and time.",
+			len(byNumber), f.Name, f.Taken.Format(day), hist.Through.Format(day)))
+	case len(files) > 0 && newest.Before(hist.Through) && !anyNumber:
+		c.warn(fmt.Sprintf("camera clock went backwards? The newest file on the camera (%s) is older than the last sync "+
+			"(%s), and the file names carry no numbers to go by; considering every file not downloaded yet.",
+			newest.Format(day), hist.Through.Format(day)))
+		return files
+	case len(files) > 0 && newest.Before(hist.Through):
+		c.warn(fmt.Sprintf("the newest file on the camera (%s) is older than the last sync (%s): files were deleted "+
+			"from the camera, or its clock went backwards with nothing shot since.", newest.Format(day), hist.Through.Format(day)))
+	}
+	return picked
 }
 
 // ProbeOptions configure Probe.

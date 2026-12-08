@@ -94,7 +94,7 @@ Consumers should ignore unknown types and fields: new ones may be added.
 
 | type | fields | when |
 |---|---|---|
-| `sync_since` [SyncSince] | `camera`, `since` (omitted: every file), `last_sync`, `through` (omitted when there is no history) | `sync` knows where to start: files taken from `since` on, in the camera's clock. `last_sync` is when the previous successful sync ended (this computer's clock); `through` is the capture time of the newest file at that sync |
+| `sync_since` [SyncSince] | `camera`, `since` (omitted: every file), `by_number` (bool, omitted if false), `last_sync`, `through` (omitted when there is no history) | `sync` knows where to start: files taken from `since` on, in the camera's clock, and with `by_number` also those numbered after the last sync (catches a camera clock that went backwards; a `warning` says so when it happens). `last_sync` is when the previous successful sync ended (this computer's clock); `through` is the capture time of the newest file at that sync |
 | `pull_planned` [PullPlanned] | `on_camera`, `considered`, `dest` | the files to consider are known |
 | `file_started` [FileStarted] | `index`, `count`, `name`, `dest`, `size` | a download begins (`index` counts from 1) |
 | `file_progress` [FileProgress] | `index`, `count`, `name`, `done`, `size`, `bytes_per_sec`, `all_done`, `all_total` | at most every 200 ms per file |
@@ -167,7 +167,7 @@ A failed command prints an `error` object and exits with status 1, or 130 if it 
 {"type":"camera_found","time":"…","camera":{"name":"OsmoAction","id":"…","rssi":-52,"model_id":21,"model":"OsmoAction5Pro"},"selected":true,"identified":true}
 {"type":"pairing_started","time":"…","identity":"own identifier","explicit":false}
 {"type":"paired","time":"…","camera":{…},"state":"already_paired","ssid":"OsmoAction"}
-{"type":"sync_since","time":"…","camera":{…},"since":"2026-12-07T19:40:02+07:00","last_sync":"2026-12-07T21:03:15.2+07:00","through":"2026-12-07T19:40:02+07:00"}
+{"type":"sync_since","time":"…","camera":{…},"since":"2026-12-07T19:40:02+07:00","last_sync":"2026-12-07T21:03:15.2+07:00","by_number":true,"through":"2026-12-07T19:40:02+07:00"}
 {"type":"wifi_connecting","time":"…","ssid":"OsmoAction","interface":"en0"}
 {"type":"wifi_connected","time":"…","ssid":"OsmoAction","address":"192.168.2.132"}
 {"type":"connected","time":"…","camera":{…},"playback":true}

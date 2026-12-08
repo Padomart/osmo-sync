@@ -326,12 +326,10 @@ func TestSyncHistory(t *testing.T) {
 	if !h.Through.Equal(b.Taken) || h.LastSync.Before(before) {
 		t.Fatalf("history %+v", h)
 	}
-	// 4. New files: one shot later, one stamped earlier than the last sync (another
-	// camera clock); only the later one is new. The newest old one is reconsidered
-	// and skipped as already there.
+	// 4. A file shot later is new; the newest old one is reconsidered and skipped as
+	// already there.
 	cNew := photo(3, day.Add(12*time.Hour))
-	dOld := photo(4, day.Add(9*time.Hour))
-	ft.SetFiles([]osmo.File{a, b, cNew, dOld})
+	ft.SetFiles([]osmo.File{a, b, cNew})
 	sum, err = c.Sync(ctx, osmo.SyncOptions{Dest: dest})
 	if err != nil || sum.Saved != 1 || sum.Skipped != 1 {
 		t.Fatalf("incremental: %+v %v", sum, err)
@@ -339,12 +337,12 @@ func TestSyncHistory(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dest, "2026-12-08", cNew.Name)); err != nil {
 		t.Fatal(err)
 	}
-	if h := c.History(id); !h.Through.Equal(cNew.Taken) {
+	if h := c.History(id); !h.Through.Equal(cNew.Taken) || h.Numbers["internal:DCIM/DJI_001"] != 3 {
 		t.Fatalf("history %+v", h)
 	}
 	// 5. An explicit --since overrides the history.
 	sum, err = c.Sync(ctx, osmo.SyncOptions{Dest: dest, Since: day})
-	if err != nil || sum.Saved != 1 || sum.Skipped != 3 {
+	if err != nil || sum.Saved != 0 || sum.Skipped != 3 {
 		t.Fatalf("since: %+v %v", sum, err)
 	}
 	if len(since) != 4 || !since[0].Since.IsZero() || !since[2].Since.Equal(b.Taken) || !since[3].Since.Equal(day) {
@@ -372,4 +370,100 @@ func TestSyncIncompleteKeepsHistory(t *testing.T) {
 	if ft.OnCameraNetwork() {
 		t.Error("left on the camera network")
 	}
+}
+
+// syncFixture is a client whose camera holds files, already synced once with --all.
+func syncFixture(t *testing.T, files ...osmo.File) (*osmo.Client, *osmotest.Transport, string, *[]string) {
+	t.Helper()
+	var warnings []string
+	var mu sync.Mutex
+	c, ft, rec := newClient(t, osmotest.Camera{Files: files}, func(e osmo.Event) {
+		if w, ok := e.(osmo.Warning); ok {
+			mu.Lock()
+			warnings = append(warnings, w.Message)
+			mu.Unlock()
+		}
+	})
+	t.Cleanup(func() { rec.stop() })
+	dest := t.TempDir()
+	if _, err := c.Sync(context.Background(), osmo.SyncOptions{Dest: dest, All: true}); err != nil {
+		t.Fatal(err)
+	}
+	return c, ft, dest, &warnings
+}
+
+func numberedPhoto(n int, taken time.Time) osmo.File {
+	name := fmt.Sprintf("DJI_%s_%04d_D.JPG", taken.Format("20060102150405"), n)
+	return osmo.File{Name: name, Path: "DCIM/DJI_001/" + name, Ext: "JPG", Kind: osmo.KindPhoto,
+		Storage: osmo.StorageInternal, Size: 1000, Taken: taken}
+}
+
+// After the camera clock went backwards (a reset clock stamps new files with an old
+// date), the file number still says what is new: those files are taken, with a warning.
+func TestSyncClockWentBackwards(t *testing.T) {
+	day := time.Date(2026, 12, 8, 0, 0, 0, 0, time.Local)
+	a := numberedPhoto(136, day.Add(10*time.Hour))
+	b := numberedPhoto(137, day.Add(11*time.Hour))
+	c, ft, dest, warnings := syncFixture(t, a, b)
+
+	reset := time.Date(2024, 1, 1, 0, 3, 0, 0, time.Local)
+	r1, r2 := numberedPhoto(138, reset), numberedPhoto(139, reset.Add(time.Minute))
+	ft.SetFiles([]osmo.File{a, b, r1, r2})
+	sum, err := c.Sync(context.Background(), osmo.SyncOptions{Dest: dest})
+	if err != nil || sum.Saved != 2 || sum.Skipped != 1 {
+		t.Fatalf("sync: %+v %v", sum, err)
+	}
+	if len(*warnings) != 1 || !strings.HasPrefix((*warnings)[0], "camera clock went backwards? 2 file(s) numbered after the last sync") ||
+		!strings.Contains((*warnings)[0], r1.Name) {
+		t.Fatalf("warnings %q", *warnings)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "2024-01-01", r2.Name)); err != nil {
+		t.Fatal(err)
+	}
+	h := c.History("00000000-0000-0000-0000-0000000000a5")
+	if !h.Through.Equal(b.Taken) || h.Numbers["internal:DCIM/DJI_001"] != 139 {
+		t.Fatalf("history %+v", h)
+	}
+	// Next time the same files are not new any more.
+	*warnings = nil
+	sum, err = c.Sync(context.Background(), osmo.SyncOptions{Dest: dest})
+	if err != nil || sum.Saved != 0 || sum.Skipped != 1 || len(*warnings) != 0 {
+		t.Fatalf("again: %+v %v %q", sum, err, *warnings)
+	}
+}
+
+// The newest file on the camera is older than the last sync: with file numbers, nothing
+// numbered after it means files were deleted; without, every file not downloaded yet
+// is considered.
+func TestSyncNewestOlderThanHistory(t *testing.T) {
+	day := time.Date(2026, 12, 8, 0, 0, 0, 0, time.Local)
+	t.Run("numbers", func(t *testing.T) {
+		a, b := numberedPhoto(1, day.Add(10*time.Hour)), numberedPhoto(2, day.Add(11*time.Hour))
+		c, ft, dest, warnings := syncFixture(t, a, b)
+		ft.SetFiles([]osmo.File{a}) // b deleted on the camera
+		sum, err := c.Sync(context.Background(), osmo.SyncOptions{Dest: dest})
+		if err != nil || sum.Saved+sum.Skipped != 0 {
+			t.Fatalf("sync: %+v %v", sum, err)
+		}
+		if len(*warnings) != 1 || !strings.Contains((*warnings)[0], "files were deleted from the camera, or its clock went backwards") {
+			t.Fatalf("warnings %q", *warnings)
+		}
+	})
+	t.Run("no numbers", func(t *testing.T) {
+		file := func(name string, taken time.Time) osmo.File {
+			return osmo.File{Name: name, Path: "DCIM/100MEDIA/" + name, Ext: "JPG", Kind: osmo.KindPhoto,
+				Storage: osmo.StorageSD, Size: 1000, Taken: taken, Modified: taken}
+		}
+		a := file("PIC_A.JPG", day.Add(10*time.Hour))
+		c, ft, dest, warnings := syncFixture(t, a)
+		old := file("PIC_B.JPG", time.Date(2024, 1, 1, 0, 3, 0, 0, time.Local))
+		ft.SetFiles([]osmo.File{old})
+		sum, err := c.Sync(context.Background(), osmo.SyncOptions{Dest: dest})
+		if err != nil || sum.Saved != 1 {
+			t.Fatalf("sync: %+v %v", sum, err)
+		}
+		if len(*warnings) != 1 || !strings.Contains((*warnings)[0], "carry no numbers to go by; considering every file not downloaded yet") {
+			t.Fatalf("warnings %q", *warnings)
+		}
+	})
 }

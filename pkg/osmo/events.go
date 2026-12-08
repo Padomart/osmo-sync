@@ -209,10 +209,12 @@ type ProbeFrame struct {
 }
 
 // SyncSince: Sync takes the files taken from Since on (in the camera's clock); zero
-// means every file. LastSync and Through are the recorded history (zero if none).
+// means every file. With ByNumber, also those numbered after the last sync (see
+// SyncHistory). LastSync and Through are the recorded history (zero if none).
 type SyncSince struct {
 	Camera   Camera    `json:"camera"`
 	Since    time.Time `json:"since,omitzero"`
+	ByNumber bool      `json:"by_number,omitempty"`
 	LastSync time.Time `json:"last_sync,omitzero"`
 	Through  time.Time `json:"through,omitzero"`
 }

@@ -33,6 +33,9 @@ type Camera struct {
 	// SyncedThrough is the capture time of the newest file on the camera at that sync,
 	// in the camera's clock: the next sync takes files from this time on.
 	SyncedThrough time.Time `json:"synced_through,omitzero"`
+	// SyncedNumbers is the highest file number (the NNNN in DJI_<time>_NNNN_D.MP4) per
+	// storage and folder at that sync.
+	SyncedNumbers map[string]int `json:"synced_numbers,omitempty"`
 }
 
 // Config is the whole file.

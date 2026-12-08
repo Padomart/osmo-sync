@@ -130,8 +130,12 @@ func (p *printer) text(e osmo.Event) {
 		case e.Since.IsZero():
 			p.line(false, "sync: every file on the camera")
 		case e.Since.Equal(e.Through):
-			p.line(false, "sync: files taken from %s on (camera clock), new since the last sync at %s",
-				e.Since.Format("2006-01-02 15:04:05"), e.LastSync.Local().Format("2006-01-02 15:04"))
+			by := ""
+			if e.ByNumber {
+				by = " or numbered after it"
+			}
+			p.line(false, "sync: files taken from %s on (camera clock)%s, new since the last sync at %s",
+				e.Since.Format("2006-01-02 15:04:05"), by, e.LastSync.Local().Format("2006-01-02 15:04"))
 		default:
 			p.line(false, "sync: files taken from %s on (camera clock)", e.Since.Format("2006-01-02 15:04:05"))
 		}

@@ -1,0 +1,112 @@
+package osmotest
+
+import (
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"time"
+
+	"osmo-sync/internal/config"
+	"osmo-sync/internal/manifest"
+	"osmo-sync/pkg/osmo"
+)
+
+// DemoFresh is how many of the newest items (a burst counts as one) the demo camera
+// has that were not there at the last sync.
+const DemoFresh = 5
+
+// Demo returns a fake Osmo Action 5 Pro holding the files of a real one (49 files,
+// with a 9-frame burst), timed like the real camera: a second to find it, a few to
+// wake it and join its Wi-Fi, a second or two to list, and downloads at 55 MiB/s.
+// scale multiplies every delay (1: real time) and divides the speed; tests use a
+// small one. Nothing touches Bluetooth or Wi-Fi. osmo-sync --demo runs against it.
+func Demo(scale float64) *Transport {
+	raw := manifest.A5PSeriesDump()
+	d := func(sec float64) time.Duration { return time.Duration(sec * scale * float64(time.Second)) }
+	rate := int64(55 << 20)
+	if scale > 0 {
+		rate = int64(float64(rate) / scale)
+	}
+	return New(Camera{
+		Files: osmo.DecodeDump(raw), Dump: raw, Proxies: true,
+		ScanDelay: d(1.2), WakeDelay: d(1.6), JoinDelay: d(3.5), OpenDelay: d(0.8),
+		ListDelay: d(1.5), RestoreDelay: d(1.5), BytesPerSec: rate,
+	})
+}
+
+var fileNumber = regexp.MustCompile(`^[A-Za-z]+_\d{14}_(\d{4})(?:[_.]|$)`)
+
+// SeedDemo prepares dir as osmo-sync's config directory as if this computer had
+// paired with the demo camera t and synced it before its DemoFresh newest items were
+// shot. Settings.Dest is dir/Osmo, where the files of that sync are put as
+// placeholders of the right size (sparse where the file system allows), so that they
+// count as downloaded. It returns the destination.
+func SeedDemo(dir string, t *Transport) (string, error) {
+	files := t.files()
+	sort.SliceStable(files, func(i, j int) bool { return files[i].Taken.After(files[j].Taken) })
+	// The newest DemoFresh items, a series counting once.
+	fresh := map[string]bool{}
+	var through osmo.File
+	for _, f := range files {
+		key := f.Series
+		if key == "" {
+			key = f.Path
+		}
+		if len(fresh) == DemoFresh && !fresh[key] {
+			through = f
+			break
+		}
+		fresh[key] = true
+	}
+	dest := filepath.Join(dir, "Osmo")
+
+	c, err := config.LoadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	storage, _ := through.Storage.MarshalText()
+	numbers := map[string]int{}
+	if m := fileNumber.FindStringSubmatch(through.Name); m != nil {
+		n, _ := strconv.Atoi(m[1])
+		numbers[string(storage)+":"+path.Dir(through.Path)] = n
+	}
+	paired := through.Taken.AddDate(0, 0, -30)
+	c.Cameras = map[string]*config.Camera{t.cam.ID: {
+		Name: t.cam.Name, SSID: t.cam.SSID, Password: t.cam.Password, PairedAt: paired, Identifier: c.Identifier,
+		LastSync: through.Taken.Add(2 * time.Hour), SyncedThrough: through.Taken, SyncedNumbers: numbers,
+	}}
+	c.Settings.Dest = dest
+	if err := c.Save(); err != nil {
+		return "", err
+	}
+
+	for _, f := range files {
+		if !f.Taken.After(through.Taken) {
+			if err := placeholder(osmo.LocalPath(dest, f), max(f.Size, f.SizeHint)); err != nil {
+				return "", fmt.Errorf("demo folder: %w", err)
+			}
+		}
+	}
+	return dest, nil
+}
+
+// placeholder creates path with size bytes without writing them.
+func placeholder(path string, size int64) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := makeSparse(f); err != nil && size > 64<<20 {
+		f.Close()
+		return os.Remove(path) // no sparse files here: do not fill the disk for a demo
+	}
+	return f.Truncate(size)
+}

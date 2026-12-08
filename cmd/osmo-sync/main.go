@@ -31,8 +31,12 @@ type globals struct {
 	camera           string
 	homeWiFi         string
 	wifiTimeout      time.Duration
+	demo             bool     // hidden: a simulated camera (see demo.go)
 	args             []string // the command line, for the debug log
 }
+
+// hiddenFlags are accepted but not listed in the help.
+var hiddenFlags = map[string]bool{"demo": true}
 
 func (g *globals) register(fs *flag.FlagSet) {
 	fs.BoolVar(&g.debug, "debug", g.debug, "write a hex dump of every BLE/UDP frame to a new log file (see --log)")
@@ -44,6 +48,20 @@ func (g *globals) register(fs *flag.FlagSet) {
 	fs.StringVar(&g.camera, "camera", g.camera, "camera to use: part of its BLE name, or its ID as printed by scan")
 	fs.StringVar(&g.homeWiFi, "home-wifi", g.homeWiFi, "Wi-Fi network to rejoin afterwards (default: the previous one, or the one the OS picks)")
 	fs.DurationVar(&g.wifiTimeout, "wifi-timeout", def(g.wifiTimeout, 45*time.Second), "how long to keep trying to join the camera's Wi-Fi")
+	fs.BoolVar(&g.demo, "demo", g.demo, "run against a simulated camera, for demos and recordings")
+}
+
+// printFlags is fs.PrintDefaults without the hidden flags.
+func printFlags(fs *flag.FlagSet) {
+	vis := flag.NewFlagSet("", flag.ContinueOnError)
+	vis.SetOutput(fs.Output())
+	fs.VisitAll(func(f *flag.Flag) {
+		if !hiddenFlags[f.Name] {
+			vis.Var(f.Value, f.Name, f.Usage)
+			vis.Lookup(f.Name).DefValue = f.DefValue
+		}
+	})
+	vis.PrintDefaults()
 }
 
 func def(v, d time.Duration) time.Duration {
@@ -59,8 +77,10 @@ type app struct {
 	log    *osmo.DebugLog
 	events chan osmo.Event
 	out    *printer
-	// transport replaces the real camera (tests).
+	// transport replaces the real camera (tests, --demo), configDir the config
+	// directory (--demo).
 	transport osmo.Transport
+	configDir string
 }
 
 // client creates a core client wired to the printer; scan sets its scan timeout.
@@ -76,6 +96,7 @@ func (a *app) client(scan time.Duration) (*osmo.Client, error) {
 		Events:           a.events,
 		DebugLog:         a.log,
 		Transport:        a.transport,
+		ConfigDir:        a.configDir,
 	})
 }
 
@@ -124,7 +145,7 @@ func usage() {
 	fs := flag.NewFlagSet("", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	(&globals{}).register(fs)
-	fs.PrintDefaults()
+	printFlags(fs)
 }
 
 func main() {
@@ -138,6 +159,8 @@ type env struct {
 	tty            bool // stdout is a terminal
 	ttyIn          bool // stdin is a terminal
 	transport      osmo.Transport
+	configDir      string  // "" = the user's (set by --demo)
+	demoScale      float64 // --demo timing; 0 = real time (tests make it faster)
 }
 
 // run executes one command line.
@@ -154,6 +177,14 @@ func run(argv []string, e env) int {
 	}
 	if top.NArg() == 0 {
 		if e.tty && e.ttyIn && !g.jsonOut {
+			if g.demo {
+				stop, err := startDemo(&e)
+				if err != nil {
+					fmt.Fprintf(e.stderr, "error: %v\n", err)
+					return 1
+				}
+				defer stop()
+			}
 			return runTUI(g, e)
 		}
 		usage()
@@ -176,11 +207,29 @@ func run(argv []string, e env) int {
 	if cmd.setup != nil {
 		cmd.setup(fs)
 	}
+	fs.Usage = func() {
+		fmt.Fprintf(fs.Output(), "Usage of %s:\n", fs.Name())
+		printFlags(fs)
+	}
 	if err := fs.Parse(top.Args()[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		return 2
+	}
+	if g.demo {
+		set := false
+		fs.Visit(func(f *flag.Flag) { set = set || f.Name == "dest" })
+		if set {
+			fmt.Fprintln(e.stderr, "--dest cannot be used with --demo: the demo downloads into a temporary folder")
+			return 2
+		}
+		stop, err := startDemo(&e)
+		if err != nil {
+			fmt.Fprintf(e.stderr, "error: %v\n", err)
+			return 1
+		}
+		defer stop()
 	}
 
 	var log *osmo.DebugLog
@@ -195,7 +244,7 @@ func run(argv []string, e env) int {
 		fmt.Fprintf(e.stderr, "debug log: %s\n", log.Path())
 	}
 	a := &app{
-		g: g, log: log, events: make(chan osmo.Event, 64), transport: e.transport,
+		g: g, log: log, events: make(chan osmo.Event, 64), transport: e.transport, configDir: e.configDir,
 		out: &printer{out: e.stdout, errOut: e.stderr, json: g.jsonOut, tty: e.tty},
 	}
 	printed := make(chan struct{})

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -29,9 +30,10 @@ type settingsModel struct {
 	storage int
 	debug   bool
 	focus   int
+	locked  bool // --demo: the destination stays the demo's temporary folder
 }
 
-func newSettings(s osmo.Settings) settingsModel {
+func newSettings(s osmo.Settings, demo bool) settingsModel {
 	in := textinput.New()
 	in.SetValue(s.Dest)
 	in.Placeholder = osmo.DefaultDest
@@ -43,6 +45,10 @@ func newSettings(s osmo.Settings) settingsModel {
 		if v == s.Storage {
 			st = i
 		}
+	}
+	if demo {
+		in.Blur()
+		return settingsModel{dest: in, storage: st, debug: s.Debug, locked: true, focus: fieldStorage}
 	}
 	return settingsModel{dest: in, storage: st, debug: s.Debug}
 }
@@ -56,6 +62,9 @@ func (s *settingsModel) keys() []key.Binding {
 
 func (s *settingsModel) move(d int) tea.Cmd {
 	s.focus = (s.focus + d + fields) % fields
+	if s.focus == fieldDest && s.locked {
+		s.focus = (s.focus + d + fields) % fields
+	}
 	if s.focus == fieldDest {
 		return s.dest.Focus()
 	}
@@ -66,6 +75,9 @@ func (s *settingsModel) move(d int) tea.Cmd {
 func (s *settingsModel) update(m *Model, msg tea.Msg) tea.Cmd {
 	k, ok := msg.(tea.KeyMsg)
 	if !ok {
+		if s.locked {
+			return nil
+		}
 		var cmd tea.Cmd
 		s.dest, cmd = s.dest.Update(msg)
 		return cmd
@@ -139,8 +151,13 @@ func (s *settingsModel) view(m *Model) string {
 		debug = "on: a hex dump of every frame, in a new log each run"
 	}
 	out := titleStyle.Render("Settings") + "\n\n"
-	out += field(fieldDest, "Destination   ", s.dest.View())
-	out += dimStyle.Render("                files go to <destination>/YYYY-MM-DD/; empty = "+osmo.DefaultDest) + "\n"
+	if s.locked {
+		out += field(fieldDest, "Destination   ", truncMiddle(tildeHome(s.dest.Value()), max(m.width-17, 10)))
+		out += dimStyle.Render("                demo: a temporary folder, deleted at exit") + "\n"
+	} else {
+		out += field(fieldDest, "Destination   ", s.dest.View())
+		out += dimStyle.Render("                files go to <destination>/YYYY-MM-DD/; empty = "+osmo.DefaultDest) + "\n"
+	}
 	out += field(fieldStorage, "Show first    ", "‹ "+storageLabel(storages[s.storage])+" ›")
 	out += field(fieldDebug, "Debug log     ", "["+map[bool]string{true: "x", false: " "}[s.debug]+"] "+debug)
 	if s.debug {

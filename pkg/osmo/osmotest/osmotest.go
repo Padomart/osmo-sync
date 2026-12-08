@@ -42,6 +42,11 @@ type Camera struct {
 	// 64 KiB of a download (useful to test cancellation and progress).
 	ListDelay  time.Duration
 	ChunkDelay time.Duration
+	// ScanDelay, WakeDelay, JoinDelay, OpenDelay and RestoreDelay are how long the
+	// scan, the Bluetooth wake-up, joining and leaving the camera's Wi-Fi and opening
+	// the datalink take. BytesPerSec caps the download speed (0: no cap). See Demo.
+	ScanDelay, WakeDelay, JoinDelay, OpenDelay, RestoreDelay time.Duration
+	BytesPerSec                                              int64
 
 	// Errors to inject, returned by the corresponding step.
 	ScanErr, WakeErr, JoinErr, OpenErr, ListErr error
@@ -168,6 +173,9 @@ func (t *Transport) Scan(ctx context.Context, timeout time.Duration, stop func(o
 	if t.cam.ScanErr != nil {
 		return nil, 0, t.cam.ScanErr
 	}
+	if err := sleep(ctx, t.cam.ScanDelay); err != nil {
+		return nil, 0, err
+	}
 	return []osmo.Camera{t.cam.Camera}, t.cam.Others, ctx.Err()
 }
 
@@ -178,6 +186,9 @@ func (t *Transport) Wake(ctx context.Context, cam osmo.Camera, req osmo.WakeRequ
 			req.Note(s)
 		}
 	}
+	if err := sleep(ctx, t.cam.WakeDelay/2); err != nil {
+		return osmo.WakeResult{}, err
+	}
 	note("connected (fake)")
 	if t.cam.Pair == osmo.Approved && req.ApprovalNeeded != nil {
 		req.ApprovalNeeded(90 * time.Second)
@@ -187,6 +198,9 @@ func (t *Transport) Wake(ctx context.Context, cam osmo.Camera, req osmo.WakeRequ
 	}
 	if t.cam.WakeErr != nil {
 		return osmo.WakeResult{}, t.cam.WakeErr
+	}
+	if err := sleep(ctx, t.cam.WakeDelay/2); err != nil {
+		return osmo.WakeResult{}, err
 	}
 	note(fmt.Sprintf("paired (%s)", t.cam.Pair))
 	return osmo.WakeResult{Pair: t.cam.Pair, SSID: t.cam.SSID, Password: t.cam.Password, Close: func() error { return nil }}, nil
@@ -206,6 +220,9 @@ func (w fakeWiFi) Prepare(ctx context.Context) error { return ctx.Err() }
 func (w fakeWiFi) Interface() string                 { return "fake0" }
 
 func (w fakeWiFi) Connect(ctx context.Context, ssid, password string, timeout time.Duration, note func(string)) (string, error) {
+	if err := sleep(ctx, w.t.cam.JoinDelay); err != nil {
+		return "", err
+	}
 	w.t.mu.Lock()
 	defer w.t.mu.Unlock()
 	w.t.joins++
@@ -223,6 +240,7 @@ func (w fakeWiFi) Connect(ctx context.Context, ssid, password string, timeout ti
 }
 
 func (w fakeWiFi) Restore(cameraSSID, homeSSID string, note func(string)) error {
+	time.Sleep(w.t.cam.RestoreDelay)
 	w.t.mu.Lock()
 	defer w.t.mu.Unlock()
 	w.t.onCamera = false
@@ -240,6 +258,9 @@ func (t *Transport) Open(ctx context.Context, req osmo.OpenRequest) (osmo.Sessio
 	}
 	if !t.OnCameraNetwork() {
 		return nil, fmt.Errorf("not on the camera network")
+	}
+	if err := sleep(ctx, t.cam.OpenDelay); err != nil {
+		return nil, err
 	}
 	t.mu.Lock()
 	t.sessions++
@@ -337,8 +358,8 @@ func (t *Transport) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var rs io.ReadSeeker = io.NewSectionReader(content{name: path, size: size}, 0, size)
-	if t.cam.ChunkDelay > 0 {
-		rs = &slow{ReadSeeker: rs, ctx: r.Context(), d: t.cam.ChunkDelay}
+	if t.cam.ChunkDelay > 0 || t.cam.BytesPerSec > 0 {
+		rs = &slow{ReadSeeker: rs, ctx: r.Context(), d: t.cam.ChunkDelay, rate: t.cam.BytesPerSec}
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	http.ServeContent(w, r, "", time.Time{}, rs)
@@ -368,19 +389,32 @@ func (c content) ReadAt(p []byte, off int64) (int, error) {
 	return n, nil
 }
 
-// slow pauses d per 64 KiB read.
+// slow pauses d per 64 KiB read, and keeps the reads under rate bytes per second.
 type slow struct {
 	io.ReadSeeker
-	ctx context.Context
-	d   time.Duration
+	ctx  context.Context
+	d    time.Duration
+	rate int64
+
+	start time.Time
+	n     int64
 }
 
 func (s *slow) Read(p []byte) (int, error) {
 	if len(p) > 64<<10 {
 		p = p[:64<<10]
 	}
-	if err := sleep(s.ctx, s.d); err != nil {
+	if s.start.IsZero() {
+		s.start = time.Now()
+	}
+	wait := s.d
+	if s.rate > 0 {
+		wait = max(wait, time.Until(s.start.Add(time.Duration(float64(s.n)/float64(s.rate)*float64(time.Second)))))
+	}
+	if err := sleep(s.ctx, wait); err != nil {
 		return 0, err
 	}
-	return s.ReadSeeker.Read(p)
+	n, err := s.ReadSeeker.Read(p)
+	s.n += int64(n)
+	return n, err
 }

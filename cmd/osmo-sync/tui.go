@@ -12,6 +12,7 @@ import (
 func runTUI(g *globals, e env) int {
 	err := tui.Run(tui.Options{
 		ForceDebug: g.debug || g.logPath != "",
+		Demo:       g.demo,
 		Client: func(events chan<- osmo.Event, debug bool) (*osmo.Client, string, func(), error) {
 			var log *osmo.DebugLog
 			if debug {
@@ -25,7 +26,7 @@ func runTUI(g *globals, e env) int {
 			c, err := osmo.New(osmo.Options{
 				Camera: g.camera, WiFiTimeout: g.wifiTimeout, HomeWiFi: g.homeWiFi,
 				SharedIdentifier: g.sharedIdentifier, Keepalive: g.keepalive, SyncTime: g.syncTime,
-				Events: events, DebugLog: log, Transport: e.transport,
+				Events: events, DebugLog: log, Transport: e.transport, ConfigDir: e.configDir,
 			})
 			if err != nil {
 				log.Close()

@@ -78,7 +78,7 @@ func (h *homeModel) choose(m *Model) tea.Cmd {
 		m.screen = scrPair
 		return m.run("pair", func(ctx context.Context, c *osmo.Client) (any, error) { return c.Pair(ctx) })
 	case itemSettings:
-		m.settingsForm = newSettings(m.settings)
+		m.settingsForm = newSettings(m.settings, m.opts.Demo)
 		m.screen = scrSettings
 	case itemProbe:
 		m.probe = probeModel{}

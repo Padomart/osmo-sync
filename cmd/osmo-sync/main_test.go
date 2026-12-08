@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"flag"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -219,5 +220,58 @@ func TestDebugLogLocation(t *testing.T) {
 	}
 	if after, _ := filepath.Glob(filepath.Join(dir, "osmo-sync-*.log")); len(after) != osmo.KeepLogs {
 		t.Errorf("--log touched the log directory: %d logs", len(after))
+	}
+}
+
+// --demo runs a command against the simulated camera in a temporary folder, which is
+// gone afterwards; it refuses --dest, and the help does not list it.
+func TestDemo(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp) // os.MkdirTemp on Unix
+	t.Setenv("TMP", tmp)    // and on Windows
+	t.Setenv("OSMO_SYNC_CONFIG_DIR", filepath.Join(t.TempDir(), "user-config"))
+	var out, errOut bytes.Buffer
+	code := run([]string{"--demo", "sync", "--json"}, env{stdout: &out, stderr: &errOut, demoScale: 0.01})
+	if code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, out.String(), errOut.String())
+	}
+	var saved int
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		var ev struct {
+			Type    string `json:"type"`
+			Summary struct {
+				Saved int `json:"saved"`
+			} `json:"summary"`
+		}
+		if json.Unmarshal([]byte(line), &ev) == nil && ev.Type == "pull_done" {
+			saved = ev.Summary.Saved
+		}
+	}
+	if saved != osmotest.DemoFresh+8 { // the newest 5 items, one a 9-frame burst
+		t.Errorf("saved %d\n%s", saved, out.String())
+	}
+	if !strings.Contains(errOut.String(), "demo: a simulated camera") {
+		t.Errorf("no demo notice: %s", errOut.String())
+	}
+	if left, _ := os.ReadDir(tmp); len(left) != 0 {
+		t.Errorf("demo folder left behind: %v", left)
+	}
+	if _, err := os.Stat(filepath.Join(os.Getenv("OSMO_SYNC_CONFIG_DIR"), "config.json")); err == nil {
+		t.Error("the demo wrote the user's config")
+	}
+
+	errOut.Reset()
+	if code := run([]string{"--demo", "pull", "--dest", t.TempDir()}, env{stdout: &out, stderr: &errOut}); code != 2 ||
+		!strings.Contains(errOut.String(), "--dest cannot be used with --demo") {
+		t.Errorf("--demo --dest: exit %d, %s", code, errOut.String())
+	}
+
+	var help bytes.Buffer
+	fs := flag.NewFlagSet("x", flag.ContinueOnError)
+	fs.SetOutput(&help)
+	(&globals{}).register(fs)
+	printFlags(fs)
+	if strings.Contains(help.String(), "demo") || !strings.Contains(help.String(), "-json") {
+		t.Errorf("help:\n%s", help.String())
 	}
 }

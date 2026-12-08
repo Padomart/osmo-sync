@@ -34,6 +34,9 @@ type Options struct {
 	Client func(events chan<- osmo.Event, debug bool) (c *osmo.Client, logPath string, closeLog func(), err error)
 	// ForceDebug keeps the debug log on whatever the settings say (--debug).
 	ForceDebug bool
+	// Demo marks a simulated camera (--demo): the status bar says so and the
+	// destination cannot be changed.
+	Demo bool
 }
 
 type screen int
@@ -441,6 +444,9 @@ func (m *Model) statusBar() string {
 	} else {
 		k := m.known[0]
 		left += " · " + k.Name
+		if m.opts.Demo {
+			left += warnStyle.Render(" (demo)")
+		}
 		if k.History.LastSync.IsZero() {
 			left += " · never synced"
 		} else {

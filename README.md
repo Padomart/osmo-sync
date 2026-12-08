@@ -7,7 +7,7 @@ osmo-sync wakes the camera over Bluetooth LE, moves your computer onto the camer
 duration of the download, sorts files into `YYYY-MM-DD` folders, and then puts your Wi-Fi back the way
 it was.
 
-<!-- Screenshot or GIF of the terminal UI goes here (docs/tui.gif). Until then, the Browse screen, a few rows shortened: -->
+<!-- docs/tui.gif goes here once recorded with `make gif` (see Development). Until then, the Browse screen, a few rows shortened: -->
 
 ```text
 osmo-sync · OsmoAction · last sync 2026-12-08 23:10  Wi-Fi: CAMERA, no internet
@@ -481,10 +481,25 @@ ends (in the UI, on Home and when it quits).
 ## Development
 
 ```bash
-go test ./...       # DUML codec, allowlist, pairing, datalink, list parser, download, Wi-Fi backends
+go test ./...       # DUML codec, allowlist, pairing, datalink, list parser, download, Wi-Fi backends, UI
 go vet ./...
 GOOS=linux go build ./... && GOOS=windows go build ./...
+make check          # all of the above, plus gofmt
 ```
+
+**Without a camera.** The hidden global flag `--demo` runs the UI or any command against a simulated
+Osmo Action 5 Pro: the file list of a real one (49 files, a 9-frame burst), its timing (a few seconds
+to connect, about 55 MiB/s), no Bluetooth and no Wi-Fi changes. Config and downloads live in a
+temporary folder that is deleted at exit; `--dest` is refused.
+
+```bash
+go build -o bin/osmo-sync ./cmd/osmo-sync && ./bin/osmo-sync --demo
+./bin/osmo-sync --demo sync
+```
+
+**The UI recording.** `make gif` rebuilds `docs/tui.gif` from [`docs/tui.tape`](docs/tui.tape) with
+[vhs](https://github.com/charmbracelet/vhs), on the demo camera. `TestDemoTape` replays the tape's
+keys and waits against the UI, so a UI change that would break the recording fails the tests.
 
 The list parser is checked against 16 reference dumps from other Osmo models
 (`internal/manifest/testdata/models`) and real Osmo Action 5 Pro dumps

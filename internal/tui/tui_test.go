@@ -379,7 +379,7 @@ func TestLayoutFits(t *testing.T) {
 		for _, s := range []screen{scrHome, scrBrowse, scrDownloads, scrSettings, scrPair, scrProbe} {
 			m.screen = s
 			if s == scrSettings {
-				m.settingsForm = newSettings(m.settings)
+				m.settingsForm = newSettings(m.settings, m.opts.Demo)
 			}
 			v := m.View()
 			lines := strings.Split(v, "\n")

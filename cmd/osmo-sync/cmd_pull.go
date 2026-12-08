@@ -108,6 +108,7 @@ func fetchHolding(ctx context.Context, s *datalink.Session, log *debuglog.Logger
 		}
 		res = <-ch
 	}
+	r.EndLine()
 	return res.sum, res.err
 }
 

@@ -70,9 +70,16 @@ type Mac struct {
 	Run func(ctx context.Context, name string, args ...string) (string, error)
 }
 
-func (m *Mac) run(ctx context.Context, secret bool, name string, args ...string) (string, error) {
+// Logging modes for run.
+const (
+	logAll       = iota
+	hidePassword // last argument is a password
+	hideOutput   // output names the user's networks: log only its size
+)
+
+func (m *Mac) run(ctx context.Context, mode int, name string, args ...string) (string, error) {
 	shown := strings.Join(args, " ")
-	if secret && len(args) > 0 {
+	if mode == hidePassword && len(args) > 0 {
 		shown = strings.Join(append(append([]string{}, args[:len(args)-1]...), "<password>"), " ")
 	}
 	run := m.Run
@@ -83,13 +90,17 @@ func (m *Mac) run(ctx context.Context, secret bool, name string, args ...string)
 		}
 	}
 	out, err := run(ctx, name, args...)
-	m.Log.Eventf("exec: %s %s -> err=%v out=%q", name, shown, err, strings.TrimSpace(out))
+	if mode == hideOutput {
+		m.Log.Eventf("exec: %s %s -> err=%v (%d bytes of output, not logged: network names)", name, shown, err, len(out))
+	} else {
+		m.Log.Eventf("exec: %s %s -> err=%v out=%q", name, shown, err, strings.TrimSpace(out))
+	}
 	return out, err
 }
 
 // Interface finds the Wi-Fi device (en0 on most Macs).
 func (m *Mac) Interface(ctx context.Context) (string, error) {
-	out, err := m.run(ctx, false, "networksetup", "-listallhardwareports")
+	out, err := m.run(ctx, logAll, "networksetup", "-listallhardwareports")
 	if err != nil {
 		return "", err
 	}
@@ -110,7 +121,7 @@ type Snapshot struct {
 
 // IP returns the interface's IPv4 address, "" if none.
 func (m *Mac) IP(ctx context.Context, iface string) string {
-	out, err := m.run(ctx, false, "ipconfig", "getifaddr", iface)
+	out, err := m.run(ctx, logAll, "ipconfig", "getifaddr", iface)
 	if err != nil {
 		return ""
 	}
@@ -120,16 +131,16 @@ func (m *Mac) IP(ctx context.Context, iface string) string {
 // Take records the current state.
 func (m *Mac) Take(ctx context.Context, iface string) (Snapshot, error) {
 	s := Snapshot{Iface: iface}
-	out, err := m.run(ctx, false, "networksetup", "-getairportpower", iface)
+	out, err := m.run(ctx, logAll, "networksetup", "-getairportpower", iface)
 	if err != nil {
 		return s, err
 	}
 	s.PowerOn = strings.HasSuffix(strings.TrimSpace(out), "On")
 	s.Address = m.IP(ctx, iface)
-	if out, err := m.run(ctx, false, "ipconfig", "getsummary", iface); err == nil {
+	if out, err := m.run(ctx, hideOutput, "ipconfig", "getsummary", iface); err == nil {
 		s.SSID = ParseSummarySSID(out)
 	}
-	if out, err := m.run(ctx, false, "networksetup", "-listpreferredwirelessnetworks", iface); err == nil {
+	if out, err := m.run(ctx, hideOutput, "networksetup", "-listpreferredwirelessnetworks", iface); err == nil {
 		s.Preferred = ParsePreferred(out)
 	}
 	m.Log.Eventf("wifi: snapshot iface=%s power=%v addr=%q ssid-known=%v preferred=%d networks",
@@ -153,14 +164,14 @@ func OnCamera(addr string) bool { return strings.HasPrefix(addr, CameraSubnet) }
 // for a DHCP address in the camera subnet. It returns that address.
 func (m *Mac) Join(ctx context.Context, snap Snapshot, ssid, password string, timeout time.Duration, say func(string, ...any)) (string, error) {
 	if !snap.PowerOn {
-		if _, err := m.run(ctx, false, "networksetup", "-setairportpower", snap.Iface, "on"); err != nil {
+		if _, err := m.run(ctx, logAll, "networksetup", "-setairportpower", snap.Iface, "on"); err != nil {
 			return "", err
 		}
 	}
 	deadline := time.Now().Add(timeout)
 	for attempt := 1; ; attempt++ {
 		// networksetup exits 0 even on failure and reports it on stdout.
-		out, err := m.run(ctx, true, "networksetup", "-setairportnetwork", snap.Iface, ssid, password)
+		out, err := m.run(ctx, hidePassword, "networksetup", "-setairportnetwork", snap.Iface, ssid, password)
 		msg := strings.TrimSpace(out)
 		if err == nil && msg == "" {
 			say("joined %q, waiting for an address...", ssid)
@@ -207,13 +218,13 @@ func (m *Mac) Restore(snap Snapshot, cameraSSID, homeSSID string, say func(strin
 	defer cancel()
 
 	if !snap.hadPreferred(cameraSSID) {
-		out, err := m.run(ctx, false, "networksetup", "-removepreferredwirelessnetwork", snap.Iface, cameraSSID)
+		out, err := m.run(ctx, logAll, "networksetup", "-removepreferredwirelessnetwork", snap.Iface, cameraSSID)
 		if err != nil || strings.Contains(strings.ToLower(out), "error") {
 			say("could not remove %q from preferred networks (%s); macOS may auto-join it later", cameraSSID, firstLine(strings.TrimSpace(out)))
 		}
 	}
 	if !snap.PowerOn {
-		_, err := m.run(ctx, false, "networksetup", "-setairportpower", snap.Iface, "off")
+		_, err := m.run(ctx, logAll, "networksetup", "-setairportpower", snap.Iface, "off")
 		say("Wi-Fi turned back off")
 		return err
 	}
@@ -224,7 +235,7 @@ func (m *Mac) Restore(snap Snapshot, cameraSSID, homeSSID string, say func(strin
 	notCamera := func(a string) bool { return !OnCamera(a) }
 	if target != "" {
 		say("rejoining %q...", target)
-		out, err := m.run(ctx, false, "networksetup", "-setairportnetwork", snap.Iface, target)
+		out, err := m.run(ctx, logAll, "networksetup", "-setairportnetwork", snap.Iface, target)
 		if err == nil && strings.TrimSpace(out) == "" {
 			if a, err := m.waitAddr(ctx, snap.Iface, notCamera, 20*time.Second); err == nil {
 				say("back on %q (%s)", target, a)
@@ -235,19 +246,19 @@ func (m *Mac) Restore(snap Snapshot, cameraSSID, homeSSID string, say func(strin
 	}
 	if snap.Address == "" {
 		// We were not on any network: just leave the camera's.
-		_, err := m.run(ctx, false, "networksetup", "-setairportpower", snap.Iface, "off")
+		_, err := m.run(ctx, logAll, "networksetup", "-setairportpower", snap.Iface, "off")
 		if err == nil {
-			_, err = m.run(ctx, false, "networksetup", "-setairportpower", snap.Iface, "on")
+			_, err = m.run(ctx, logAll, "networksetup", "-setairportpower", snap.Iface, "on")
 		}
 		say("left the camera network")
 		return err
 	}
 	say("power-cycling Wi-Fi so macOS rejoins its usual network...")
-	if _, err := m.run(ctx, false, "networksetup", "-setairportpower", snap.Iface, "off"); err != nil {
+	if _, err := m.run(ctx, logAll, "networksetup", "-setairportpower", snap.Iface, "off"); err != nil {
 		return err
 	}
 	time.Sleep(time.Second)
-	if _, err := m.run(ctx, false, "networksetup", "-setairportpower", snap.Iface, "on"); err != nil {
+	if _, err := m.run(ctx, logAll, "networksetup", "-setairportpower", snap.Iface, "on"); err != nil {
 		return err
 	}
 	a, err := m.waitAddr(ctx, snap.Iface, func(a string) bool { return a != "" && !OnCamera(a) }, 30*time.Second)

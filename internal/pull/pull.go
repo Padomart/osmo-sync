@@ -108,6 +108,17 @@ func (r *Runner) Say(format string, a ...any) {
 	fmt.Fprintf(r.Out, "  "+format+"\n", a...)
 }
 
+// EndLine finishes a progress line left open (an interrupted transfer), so what is
+// printed next starts on a line of its own.
+func (r *Runner) EndLine() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.inLine {
+		fmt.Fprintln(r.Out)
+		r.inLine = false
+	}
+}
+
 func (r *Runner) progress(line string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

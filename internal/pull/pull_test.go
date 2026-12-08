@@ -138,3 +138,14 @@ func TestDryRunWritesNothing(t *testing.T) {
 		t.Fatalf("requests %v", *reqs)
 	}
 }
+
+func TestEndLine(t *testing.T) {
+	var out bytes.Buffer
+	r := &Runner{Out: &out}
+	r.progress("[1/2] x 21%")
+	r.EndLine()
+	r.EndLine()
+	if out.String() != "\r\x1b[K[1/2] x 21%\n" {
+		t.Fatalf("%q", out.String())
+	}
+}

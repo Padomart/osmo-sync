@@ -119,3 +119,25 @@ func TestRestoreKeepsPreexistingCameraNetwork(t *testing.T) {
 		t.Fatalf("calls:\n%s", joined)
 	}
 }
+
+func TestSnapshotNeverLogsNetworkNames(t *testing.T) {
+	var buf bytes.Buffer
+	m := &Mac{Log: debuglog.New(&buf), Run: func(_ context.Context, name string, args ...string) (string, error) {
+		switch {
+		case name == "ipconfig" && args[0] == "getsummary":
+			return "  SSID : HomeSecretNet\n", nil
+		case len(args) > 0 && args[0] == "-listpreferredwirelessnetworks":
+			return "Preferred networks on en0:\n\tHomeSecretNet\n\tCafeSecretNet\n", nil
+		case len(args) > 0 && args[0] == "-getairportpower":
+			return "Wi-Fi Power (en0): On\n", nil
+		}
+		return "10.0.0.5\n", nil
+	}}
+	snap, err := m.Take(context.Background(), "en0")
+	if err != nil || snap.SSID != "HomeSecretNet" || len(snap.Preferred) != 2 {
+		t.Fatalf("%+v %v", snap, err)
+	}
+	if strings.Contains(buf.String(), "SecretNet") {
+		t.Fatalf("network name in log:\n%s", buf.String())
+	}
+}

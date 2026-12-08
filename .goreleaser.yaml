@@ -1,0 +1,46 @@
+# Release builds, run by .github/workflows/release.yml on a v* tag, on a macOS runner:
+# the macOS Bluetooth backend needs cgo, so darwin is built natively there; Linux and
+# Windows need no cgo and are cross-compiled.
+#
+# Try it locally: goreleaser release --snapshot --clean   (output in dist/)
+version: 2
+
+project_name: osmo-sync
+
+builds:
+  - id: darwin
+    main: ./cmd/osmo-sync
+    binary: osmo-sync
+    env: [CGO_ENABLED=1]
+    goos: [darwin]
+    goarch: [arm64, amd64]
+    flags: [-trimpath]
+    ldflags: [-s -w]
+
+  - id: linux-windows
+    main: ./cmd/osmo-sync
+    binary: osmo-sync
+    env: [CGO_ENABLED=0]
+    goos: [linux, windows]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags: [-s -w]
+
+archives:
+  - name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files: [README.md, LICENSE, THIRD_PARTY_LICENSES]
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  use: git
+  sort: asc
+
+# A draft: the release is published by hand on GitHub after a look at it.
+release:
+  draft: true

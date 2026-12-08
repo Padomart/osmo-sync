@@ -85,7 +85,9 @@ for Bluetooth LE, and [Bubble Tea](https://github.com/charmbracelet/bubbletea), 
 ## Install
 
 Prebuilt binaries for macOS, Linux and Windows are attached to each
-[release](https://github.com/Padomart/osmo-sync/releases). With Go installed:
+[release](https://github.com/Padomart/osmo-sync/releases). The macOS binaries are not signed: after
+unpacking, clear the download quarantine with `xattr -d com.apple.quarantine osmo-sync`, or build
+from source. With Go installed:
 
 ```bash
 go install github.com/Padomart/osmo-sync/cmd/osmo-sync@latest

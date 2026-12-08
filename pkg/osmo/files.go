@@ -1,6 +1,7 @@
 package osmo
 
 import (
+	"os"
 	"time"
 
 	"osmo-sync/internal/manifest"
@@ -58,4 +59,30 @@ func toManifest(in []File) []manifest.File {
 		})
 	}
 	return out
+}
+
+// LocalPath is where Pull saves f in dest: dest/YYYY-MM-DD/<name>. A leading ~ in dest
+// is the home directory.
+func LocalPath(dest string, f File) string {
+	if d, err := ExpandHome(dest); err == nil {
+		dest = d
+	}
+	return pull.Plan(toManifest([]File{f}), dest, false, time.Time{})[0].Dest
+}
+
+// Downloaded reports whether Pull would skip f as already in dest: a local file of the
+// same size, or any local file when the list gives no size (files over 4 GiB, unless
+// their size candidate matches).
+func Downloaded(dest string, f File) bool {
+	st, err := os.Stat(LocalPath(dest, f))
+	if err != nil || !st.Mode().IsRegular() {
+		return false
+	}
+	switch {
+	case f.Size > 0:
+		return st.Size() == f.Size
+	case f.SizeHint > 0:
+		return st.Size() == f.SizeHint
+	}
+	return true
 }

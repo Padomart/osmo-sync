@@ -38,11 +38,19 @@ type Camera struct {
 	SyncedNumbers map[string]int `json:"synced_numbers,omitempty"`
 }
 
+// Settings are the user's preferences, set in the terminal UI.
+type Settings struct {
+	Dest    string `json:"dest,omitempty"`    // destination folder; "" = the default
+	Storage string `json:"storage,omitempty"` // storage shown first: "", "sd" or "internal"
+	Debug   bool   `json:"debug,omitempty"`   // write a debug log
+}
+
 // Config is the whole file.
 type Config struct {
 	// Identifier is this install's own pairing identity, minted once.
 	Identifier string             `json:"identifier"`
 	Cameras    map[string]*Camera `json:"cameras,omitempty"`
+	Settings   Settings           `json:"settings,omitzero"`
 
 	path string
 }

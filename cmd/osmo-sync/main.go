@@ -30,6 +30,7 @@ type globals struct {
 	camera           string
 	homeWiFi         string
 	wifiTimeout      time.Duration
+	args             []string // the command line, for the debug log
 }
 
 func (g *globals) register(fs *flag.FlagSet) {
@@ -113,7 +114,8 @@ var commands []*command
 
 func usage() {
 	fmt.Fprintf(os.Stderr, "osmo-sync — pull photos and videos from DJI Osmo cameras over Wi-Fi, without DJI Mimo\n\n")
-	fmt.Fprintf(os.Stderr, "usage: osmo-sync [global flags] <command> [flags]\n\ncommands:\n")
+	fmt.Fprintf(os.Stderr, "usage: osmo-sync [global flags] <command> [flags]\n")
+	fmt.Fprintf(os.Stderr, "       osmo-sync [global flags]    (in a terminal: the interactive UI)\n\ncommands:\n")
 	for _, c := range commands {
 		fmt.Fprintf(os.Stderr, "  %-8s %s\n", c.name, c.summary)
 	}
@@ -125,21 +127,21 @@ func usage() {
 }
 
 func main() {
-	st, _ := os.Stdout.Stat()
-	tty := st != nil && st.Mode()&os.ModeCharDevice != 0
-	os.Exit(run(os.Args[1:], env{stdout: os.Stdout, stderr: os.Stderr, tty: tty}))
+	isTTY := func(f *os.File) bool { st, _ := f.Stat(); return st != nil && st.Mode()&os.ModeCharDevice != 0 }
+	os.Exit(run(os.Args[1:], env{stdout: os.Stdout, stderr: os.Stderr, tty: isTTY(os.Stdout), ttyIn: isTTY(os.Stdin)}))
 }
 
 // env is where a command line runs: its output streams, and in tests a fake camera.
 type env struct {
 	stdout, stderr io.Writer
-	tty            bool
+	tty            bool // stdout is a terminal
+	ttyIn          bool // stdin is a terminal
 	transport      osmo.Transport
 }
 
 // run executes one command line.
 func run(argv []string, e env) int {
-	g := &globals{}
+	g := &globals{args: argv}
 	top := flag.NewFlagSet("osmo-sync", flag.ContinueOnError)
 	top.Usage = usage
 	g.register(top)
@@ -150,6 +152,9 @@ func run(argv []string, e env) int {
 		return 2
 	}
 	if top.NArg() == 0 {
+		if e.tty && e.ttyIn && !g.jsonOut {
+			return runTUI(g, e)
+		}
 		usage()
 		return 2
 	}

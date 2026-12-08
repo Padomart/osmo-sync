@@ -1,6 +1,6 @@
 # osmo-sync: notes for contributors and coding agents
 
-Cross-platform Go CLI that pulls photos and videos from DJI Osmo cameras over Bluetooth LE + Wi-Fi.
+Cross-platform Go CLI and terminal UI that pull photos and videos from DJI Osmo cameras over Bluetooth LE + Wi-Fi.
 The protocol is described in `docs/PROTOCOL.md`; code comments refer to its sections as
 `docs/PROTOCOL.md §N`.
 
@@ -37,6 +37,7 @@ go build ./...   # macOS: native only, the Bluetooth backend needs cgo
 | `cmd/osmo-sync` | CLI: `scan`, `pair`, `list`, `pull`, `sync`, diagnostics; `--json` |
 | `pkg/osmo` | public core: `Client`, events, typed errors, `Transport` seam |
 | `pkg/osmo/osmotest` | fake camera for tests |
+| `internal/tui` | the terminal UI (Bubble Tea); imports `pkg/osmo` only |
 | `internal/duml` | DUML frame codec, CRCs, addresses |
 | `internal/ble` | BLE scan, session, pairing, Wi-Fi credentials |
 | `internal/wifi` | joining the camera access point and restoring Wi-Fi, per OS |

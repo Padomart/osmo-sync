@@ -11,7 +11,8 @@ import (
 	"osmo-sync/pkg/osmo"
 )
 
-const defaultDest = "~/Movies/Osmo"
+// destHelp describes --dest: by default the folder set in the terminal UI.
+const destHelp = "destination folder (default: the one set in the terminal UI, else " + osmo.DefaultDest + ")"
 
 func init() {
 	var dest, since, dump string
@@ -20,7 +21,7 @@ func init() {
 		name:    "pull",
 		summary: "download new photos and videos into <dest>/YYYY-MM-DD/",
 		setup: func(fs *flag.FlagSet) {
-			fs.StringVar(&dest, "dest", defaultDest, "destination folder")
+			fs.StringVar(&dest, "dest", "", destHelp)
 			fs.BoolVar(&withLRF, "with-lrf", false, "also fetch the .LRF low-res proxy of each video, where the camera has one")
 			fs.BoolVar(&dryRun, "dry-run", false, "list what would be downloaded, download nothing")
 			fs.StringVar(&since, "since", "", "only files taken on or after this date (YYYY-MM-DD)")
@@ -53,7 +54,7 @@ func init() {
 		name:    "sync",
 		summary: "find the camera, pair if needed, download what is new since the last sync, restore Wi-Fi",
 		setup: func(fs *flag.FlagSet) {
-			fs.StringVar(&syncDest, "dest", defaultDest, "destination folder")
+			fs.StringVar(&syncDest, "dest", "", destHelp)
 			fs.StringVar(&syncSince, "since", "", "take files taken on or after this date (YYYY-MM-DD) instead of those new since the last sync")
 			fs.BoolVar(&syncAll, "all", false, "take every file on the camera instead of those new since the last sync")
 			fs.BoolVar(&syncLRF, "with-lrf", false, "also fetch the .LRF low-res proxy of each video, where the camera has one")
@@ -74,6 +75,9 @@ func init() {
 			if err != nil {
 				return err
 			}
+			if opts.Dest == "" {
+				opts.Dest = c.Settings().DestOrDefault()
+			}
 			sum, err := c.Sync(ctx, opts)
 			return report(a, sum, err, syncLRF)
 		},
@@ -85,6 +89,9 @@ func pullAndReport(ctx context.Context, a *app, opts osmo.PullOptions) error {
 	c, err := a.client(0)
 	if err != nil {
 		return err
+	}
+	if opts.Dest == "" {
+		opts.Dest = c.Settings().DestOrDefault()
 	}
 	sum, err := c.Pull(ctx, opts)
 	return report(a, sum, err, opts.WithProxies)

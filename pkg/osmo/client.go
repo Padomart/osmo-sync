@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -147,6 +148,85 @@ func New(opts Options) (*Client, error) {
 		t = newRealTransport(opts.DebugLog.logger(), safety.Policy{Keepalive: opts.Keepalive, SyncTime: opts.SyncTime})
 	}
 	return &Client{opts: opts, t: t, cfg: cfg, log: opts.DebugLog}, nil
+}
+
+// DefaultDest is the destination folder when none is set.
+const DefaultDest = "~/Movies/Osmo"
+
+// Settings are the user's preferences, kept in the config file next to the pairing
+// data. The terminal UI edits them; the osmo-sync command uses Dest as its default.
+type Settings struct {
+	// Dest is the destination folder; "" means DefaultDest.
+	Dest string `json:"dest,omitempty"`
+	// Storage is the storage to show first: "" (all), "sd" or "internal".
+	Storage string `json:"storage,omitempty"`
+	// Debug asks for a debug log (OpenDebugLog); the front end opens it.
+	Debug bool `json:"debug,omitempty"`
+}
+
+// DestOrDefault is Dest, or DefaultDest if it is empty.
+func (s Settings) DestOrDefault() string {
+	if s.Dest == "" {
+		return DefaultDest
+	}
+	return s.Dest
+}
+
+// Settings returns the saved settings.
+func (c *Client) Settings() Settings {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	st := c.cfg.Settings
+	return Settings{Dest: st.Dest, Storage: st.Storage, Debug: st.Debug}
+}
+
+// SaveSettings validates s and writes it to the config file.
+func (c *Client) SaveSettings(s Settings) error {
+	switch s.Storage {
+	case "", "sd", "internal":
+	default:
+		return fmt.Errorf("storage %q: want \"\", \"sd\" or \"internal\"", s.Storage)
+	}
+	s.Dest = strings.TrimSpace(s.Dest)
+	if _, err := ExpandHome(s.Dest); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cfg.Settings = config.Settings{Dest: s.Dest, Storage: s.Storage, Debug: s.Debug}
+	return c.cfg.Save()
+}
+
+// KnownCamera is a camera this computer has paired with.
+type KnownCamera struct {
+	ID       string      `json:"id"`
+	Name     string      `json:"name"`
+	PairedAt time.Time   `json:"paired_at,omitzero"`
+	History  SyncHistory `json:"history"`
+}
+
+// Known lists the cameras in the config, most recently paired first.
+func (c *Client) Known() []KnownCamera {
+	c.mu.Lock()
+	var ids []string
+	for id := range c.cfg.Cameras {
+		ids = append(ids, id)
+	}
+	c.mu.Unlock()
+	var out []KnownCamera
+	for _, id := range ids {
+		c.mu.Lock()
+		cc := *c.cfg.Cameras[id]
+		c.mu.Unlock()
+		out = append(out, KnownCamera{ID: id, Name: cc.Name, PairedAt: cc.PairedAt, History: c.History(id)})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].PairedAt.Equal(out[j].PairedAt) {
+			return out[i].PairedAt.After(out[j].PairedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
 }
 
 // ConfigPath is the config file's location.

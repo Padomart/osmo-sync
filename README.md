@@ -1,6 +1,7 @@
 # osmo-sync
 
-Cross-platform CLI to pull photos and videos from DJI Osmo cameras over Wi-Fi, without DJI Mimo.
+Cross-platform command-line tool and terminal UI to pull photos and videos from DJI Osmo cameras over
+Wi-Fi, without DJI Mimo.
 
 osmo-sync wakes the camera over Bluetooth LE, moves your computer onto the camera's Wi-Fi for the
 duration of the download, sorts files into `YYYY-MM-DD` folders, and then puts your Wi-Fi back the way
@@ -21,6 +22,8 @@ The protocol is documented in [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
   the capture time.
 - **Optional `.LRF` proxies** (low-res 720p copies of each video).
 - **Wi-Fi restore** on exit, including after Ctrl-C.
+- **Terminal UI.** Run `osmo-sync` with no arguments to browse the camera, pick files and watch the
+  downloads; the commands stay for scripts, with `--json` output.
 - **Private by default.** The camera's Wi-Fi password, the names of your saved networks and the names of
   other Bluetooth devices never reach the output or the debug log.
 
@@ -100,6 +103,29 @@ and `pull` pair on their own if needed.
 While `list` or `pull` runs, your computer is off your network and on the camera's access point, so
 **you have no internet access** during that time. Wi-Fi is restored at the end, including after Ctrl-C.
 
+## Terminal UI
+
+Run `osmo-sync` with no arguments in a terminal (it needs one for input and output; global flags such
+as `--camera` or `--debug` still apply). The screen fits 80×24 and follows resizes; `NO_COLOR` turns
+colours off, and every state is also spelled out in text.
+
+> **No internet while connected.** Syncing and browsing put this computer on the camera's Wi-Fi. The
+> status bar says `Wi-Fi: CAMERA, no internet` while that lasts. Wi-Fi is put back when the operation
+> ends, on errors, on Esc, and before the UI quits on `q`, Ctrl-C or a signal.
+
+| screen | what it does | keys |
+|---|---|---|
+| Home | status bar (camera, last sync, Wi-Fi) and the menu | `↑↓`/`1`–`6`, `enter`, `q` |
+| Sync new files | like `osmo-sync sync`; the first time it asks whether to take everything or start from a date | `a`, `d`, `esc` cancels |
+| Browse camera files | connects and lists both storages: name, type (video/photo/series), storage, size, length, resolution and fps, `✓` if already downloaded. A series is one row | `↑↓`, `space` select, `a` all, `/` filter, `tab` storage, `→`/`←` open/close a series, `enter` download, `esc` leave (restores Wi-Fi) |
+| Downloads | file and overall progress, speed, ETA, files skipped and not finished | `esc` cancels |
+| Pair camera | waits for the confirmation on the camera screen, with its timeout | `esc` cancels |
+| Settings | destination folder, storage shown first, debug log; saved in the config file | `tab`, `space`, `ctrl+s` |
+| Diagnostics | Bluetooth probe: the frames the camera sends for 15 s | `esc` cancels |
+
+Errors appear under the screen with a hint. `q` quits from anywhere except while typing in a field,
+where Ctrl-C does.
+
 ## Commands
 
 | command | what it does |
@@ -115,7 +141,7 @@ While `list` or `pull` runs, your computer is off your network and on the camera
 
 | flag | default | |
 |---|---|---|
-| `--dest DIR` | `~/Movies/Osmo` | where to put the files |
+| `--dest DIR` | the UI's setting, else `~/Movies/Osmo` | where to put the files |
 | `--since YYYY-MM-DD` | all | only files taken on or after this date |
 | `--with-lrf` | off | also fetch the `.LRF` low-res proxy (720p) of each video |
 | `--dry-run` | off | show what would be downloaded, download nothing |

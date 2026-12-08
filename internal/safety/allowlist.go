@@ -1,7 +1,7 @@
 // Package safety is the last gate before any byte goes to the camera.
 //
 // osmo-sync is read-only: it must never delete, format, shoot, or change settings.
-// Every outgoing DUML frame is passed through Policy.CheckRaw right before it is
+// Every outgoing DUML frame is passed through Policy. CheckRaw right before it is
 // written to the BLE characteristic, TCP poke socket or UDP datalink. Anything not
 // explicitly listed here is refused.
 //

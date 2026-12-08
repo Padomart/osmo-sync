@@ -1,0 +1,368 @@
+// Package osmotest provides a fake camera for testing code built on package osmo.
+//
+// A Transport plays the camera's part in an osmo.Client: it is found by scans, pairs,
+// hands out Wi-Fi credentials, "joins" a fake Wi-Fi network, lists Camera.Files and
+// serves their contents from a local HTTP server. File contents are generated, so large
+// files cost nothing until they are downloaded.
+package osmotest
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"osmo-sync/pkg/osmo"
+)
+
+// Camera describes the fake camera. Zero fields get the defaults noted.
+type Camera struct {
+	// Camera is how it appears in scans (default: "OsmoAction", an Osmo Action 5 Pro).
+	osmo.Camera
+	Others int // other Bluetooth devices seen in scans
+
+	// Pair is how pairing ends (default AlreadyPaired). Approved first raises
+	// ApprovalNeeded, then waits ApprovalDelay.
+	Pair          osmo.PairState
+	ApprovalDelay time.Duration
+	SSID          string // default "OsmoAction"
+	Password      string // default "fake-password"
+
+	Files   []osmo.File
+	Dump    []byte // written to ListOptions.Dump when listing, if set
+	Proxies bool   // every video has a .LRF proxy (1/20 of its size)
+	Battery osmo.Battery
+
+	// ListDelay and ChunkDelay slow the camera down: before the list answer, and per
+	// 64 KiB of a download (useful to test cancellation and progress).
+	ListDelay  time.Duration
+	ChunkDelay time.Duration
+
+	// Errors to inject, returned by the corresponding step.
+	ScanErr, WakeErr, JoinErr, OpenErr, ListErr error
+}
+
+// Transport is a fake osmo.Transport. Close it when done.
+type Transport struct {
+	cam Camera
+	srv *httptest.Server
+
+	mu       sync.Mutex
+	onCamera bool
+	joins    int
+	restores int
+	sessions int
+	open     int
+	requests []string
+}
+
+// New starts a fake camera.
+func New(cam Camera) *Transport {
+	if cam.Name == "" {
+		cam.Name = "OsmoAction"
+	}
+	if cam.ID == "" {
+		cam.ID = "00000000-0000-0000-0000-0000000000a5"
+	}
+	if cam.ModelID == 0 && cam.Model == "" {
+		cam.ModelID, cam.Model = osmo.ModelAction5Pro, "OsmoAction5Pro"
+	}
+	if cam.RSSI == 0 {
+		cam.RSSI = -50
+	}
+	if cam.Pair == osmo.NotPaired {
+		cam.Pair = osmo.AlreadyPaired
+	}
+	if cam.SSID == "" {
+		cam.SSID = "OsmoAction"
+	}
+	if cam.Password == "" {
+		cam.Password = "fake-password"
+	}
+	if cam.Battery == (osmo.Battery{}) {
+		cam.Battery = osmo.Battery{Percent: 87, MilliVolts: 4120, MilliAmps: -350}
+	}
+	t := &Transport{cam: cam}
+	t.srv = httptest.NewServer(http.HandlerFunc(t.serve))
+	return t
+}
+
+// LoadDump reads a raw list dump (osmo-sync list --dump-manifest) and returns its
+// files, for Camera.Files.
+func LoadDump(path string) ([]osmo.File, []byte, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	return osmo.DecodeDump(raw), raw, nil
+}
+
+// Close stops the HTTP server.
+func (t *Transport) Close() { t.srv.Close() }
+
+// OnCameraNetwork reports whether the fake Wi-Fi is on the camera's network.
+func (t *Transport) OnCameraNetwork() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.onCamera
+}
+
+// Restores counts Wi-Fi restores.
+func (t *Transport) Restores() int { t.mu.Lock(); defer t.mu.Unlock(); return t.restores }
+
+// Joins counts joins of the camera network.
+func (t *Transport) Joins() int { t.mu.Lock(); defer t.mu.Unlock(); return t.joins }
+
+// OpenSessions is the number of sessions opened and not yet closed.
+func (t *Transport) OpenSessions() int { t.mu.Lock(); defer t.mu.Unlock(); return t.open }
+
+// Requests lists the HTTP requests served, as "METHOD path".
+func (t *Transport) Requests() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return append([]string(nil), t.requests...)
+}
+
+// Content returns the bytes the fake camera serves for a file of the given size.
+func Content(name string, size int64) []byte {
+	b, _ := io.ReadAll(io.NewSectionReader(content{name: name, size: size}, 0, size))
+	return b
+}
+
+func sleep(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
+	}
+}
+
+// Scan always sees the camera (or fails with Camera.ScanErr).
+func (t *Transport) Scan(ctx context.Context, timeout time.Duration, stop func(osmo.Camera) bool) ([]osmo.Camera, int, error) {
+	if t.cam.ScanErr != nil {
+		return nil, 0, t.cam.ScanErr
+	}
+	return []osmo.Camera{t.cam.Camera}, t.cam.Others, ctx.Err()
+}
+
+// Wake pairs as Camera.Pair says, raising ApprovalNeeded for Approved.
+func (t *Transport) Wake(ctx context.Context, cam osmo.Camera, req osmo.WakeRequest) (osmo.WakeResult, error) {
+	note := func(s string) {
+		if req.Note != nil {
+			req.Note(s)
+		}
+	}
+	note("connected (fake)")
+	if t.cam.Pair == osmo.Approved && req.ApprovalNeeded != nil {
+		req.ApprovalNeeded(90 * time.Second)
+		if err := sleep(ctx, t.cam.ApprovalDelay); err != nil {
+			return osmo.WakeResult{}, err
+		}
+	}
+	if t.cam.WakeErr != nil {
+		return osmo.WakeResult{}, t.cam.WakeErr
+	}
+	note(fmt.Sprintf("paired (%s)", t.cam.Pair))
+	return osmo.WakeResult{Pair: t.cam.Pair, SSID: t.cam.SSID, Password: t.cam.Password, Close: func() error { return nil }}, nil
+}
+
+// Battery returns Camera.Battery.
+func (t *Transport) Battery(ctx context.Context, cam osmo.Camera) (osmo.Battery, error) {
+	return t.cam.Battery, ctx.Err()
+}
+
+// WiFi returns a fake Wi-Fi that only records whether it is on the camera network.
+func (t *Transport) WiFi() (osmo.WiFi, error) { return fakeWiFi{t}, nil }
+
+type fakeWiFi struct{ t *Transport }
+
+func (w fakeWiFi) Prepare(ctx context.Context) error { return ctx.Err() }
+func (w fakeWiFi) Interface() string                 { return "fake0" }
+
+func (w fakeWiFi) Connect(ctx context.Context, ssid, password string, timeout time.Duration, note func(string)) (string, error) {
+	w.t.mu.Lock()
+	defer w.t.mu.Unlock()
+	w.t.joins++
+	if ssid != w.t.cam.SSID || password != w.t.cam.Password {
+		return "", fmt.Errorf("could not join %q: wrong credentials", ssid)
+	}
+	w.t.onCamera = true // a failed join may leave the computer half-way; restore must undo it
+	if w.t.cam.JoinErr != nil {
+		return "", w.t.cam.JoinErr
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return "192.168.2.20", nil
+}
+
+func (w fakeWiFi) Restore(cameraSSID, homeSSID string, note func(string)) error {
+	w.t.mu.Lock()
+	defer w.t.mu.Unlock()
+	w.t.onCamera = false
+	w.t.restores++
+	if note != nil {
+		note("back on the previous network (fake)")
+	}
+	return nil
+}
+
+// Open starts a session; it fails unless the fake Wi-Fi joined the camera network.
+func (t *Transport) Open(ctx context.Context, req osmo.OpenRequest) (osmo.Session, error) {
+	if t.cam.OpenErr != nil {
+		return nil, t.cam.OpenErr
+	}
+	if !t.OnCameraNetwork() {
+		return nil, fmt.Errorf("not on the camera network")
+	}
+	t.mu.Lock()
+	t.sessions++
+	t.open++
+	t.mu.Unlock()
+	return &session{t: t}, ctx.Err()
+}
+
+// Probe reports one battery frame.
+func (t *Transport) Probe(ctx context.Context, cam osmo.Camera, req osmo.ProbeRequest) (osmo.ProbeStats, error) {
+	if req.Listening != nil {
+		req.Listening(req.Listen)
+	}
+	if req.Frame != nil {
+		req.Frame(osmo.ProbeFrame{At: 100 * time.Millisecond, Char: "fff4", Desc: "05->02 cmd=0d/02 (fake)", Note: "<- " + t.cam.Battery.String()})
+	}
+	return osmo.ProbeStats{Received: 1, Pinged: !req.NoPing}, ctx.Err()
+}
+
+type session struct {
+	t      *Transport
+	closed bool
+}
+
+func (s *session) Playback() bool { return true }
+
+func (s *session) List(ctx context.Context, req osmo.ListRequest) ([]osmo.File, error) {
+	if req.Page != nil {
+		req.Page(1, "newest page")
+	}
+	if err := sleep(ctx, s.t.cam.ListDelay); err != nil {
+		return nil, err
+	}
+	if s.t.cam.ListErr != nil {
+		return nil, s.t.cam.ListErr
+	}
+	if req.Dump != nil && s.t.cam.Dump != nil {
+		req.Dump.Write(s.t.cam.Dump)
+	}
+	series := map[string]bool{}
+	for _, f := range s.t.cam.Files {
+		if f.Series != "" {
+			series[f.Series] = true
+		}
+	}
+	if len(series) > 0 && req.Expanding != nil {
+		req.Expanding(len(series))
+	}
+	return append([]osmo.File(nil), s.t.cam.Files...), nil
+}
+
+func (s *session) HTTP() (string, *http.Client) { return s.t.srv.URL, s.t.srv.Client() }
+
+func (s *session) Status() osmo.Status {
+	b := s.t.cam.Battery
+	return osmo.Status{PlaybackKnown: true, Playback: true, StorageTotal: 128 << 30, StorageFree: 100 << 30, Battery: &b}
+}
+
+func (s *session) Close() error {
+	s.t.mu.Lock()
+	defer s.t.mu.Unlock()
+	if !s.closed {
+		s.closed = true
+		s.t.open--
+	}
+	return nil
+}
+
+// sizeOf finds the size of path among the camera's files and their proxies.
+func (t *Transport) sizeOf(path string) (int64, bool) {
+	for _, f := range t.cam.Files {
+		size := f.Size
+		if size == 0 {
+			size = f.SizeHint
+		}
+		if f.Path == path {
+			return size, true
+		}
+		if t.cam.Proxies && f.Kind == osmo.KindVideo && strings.TrimSuffix(f.Path, "."+f.Ext)+".LRF" == path {
+			return max(size/20, 1), true
+		}
+	}
+	return 0, false
+}
+
+func (t *Transport) serve(w http.ResponseWriter, r *http.Request) {
+	path := r.URL.Query().Get("path")
+	t.mu.Lock()
+	t.requests = append(t.requests, r.Method+" "+path)
+	t.mu.Unlock()
+	size, ok := t.sizeOf(path)
+	if r.URL.Path != "/v2" || !ok {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	var rs io.ReadSeeker = io.NewSectionReader(content{name: path, size: size}, 0, size)
+	if t.cam.ChunkDelay > 0 {
+		rs = &slow{ReadSeeker: rs, ctx: r.Context(), d: t.cam.ChunkDelay}
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	http.ServeContent(w, r, "", time.Time{}, rs)
+}
+
+// content is a file of size bytes whose byte at offset i depends on name and i.
+type content struct {
+	name string
+	size int64
+}
+
+func (c content) ReadAt(p []byte, off int64) (int, error) {
+	if off >= c.size {
+		return 0, io.EOF
+	}
+	h := byte(len(c.name))
+	for i := range c.name {
+		h = h*31 + c.name[i]
+	}
+	n := int(min(int64(len(p)), c.size-off))
+	for i := 0; i < n; i++ {
+		p[i] = h ^ byte((off+int64(i))*7)
+	}
+	if n < len(p) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+// slow pauses d per 64 KiB read.
+type slow struct {
+	io.ReadSeeker
+	ctx context.Context
+	d   time.Duration
+}
+
+func (s *slow) Read(p []byte) (int, error) {
+	if len(p) > 64<<10 {
+		p = p[:64<<10]
+	}
+	if err := sleep(s.ctx, s.d); err != nil {
+		return 0, err
+	}
+	return s.ReadSeeker.Read(p)
+}

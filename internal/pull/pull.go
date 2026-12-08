@@ -5,12 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"osmo-sync/internal/debuglog"
@@ -84,46 +82,52 @@ type Summary struct {
 	Failed                  []string
 }
 
-// Runner probes, skips and fetches the planned items.
+// Skip says why an item was not fetched.
+type Skip int
+
+const (
+	SkipSameSize    Skip = iota // a local file with the same name and size exists
+	SkipUnknownSize             // a local file exists and the camera does not know the size
+	SkipNoProxy                 // the camera has no .LRF proxy for this video
+)
+
+// Progress describes one file of a run.
+type Progress struct {
+	Index, Count int   // 1-based position among the files to fetch
+	Item         Item  //
+	Done, Size   int64 // bytes of this file so far / expected (Size 0 = unknown)
+	Rate         float64
+	AllDone      int64 // bytes of the whole run so far
+	AllTotal     int64
+}
+
+// Runner probes, skips and fetches the planned items. It prints nothing: everything
+// it has to say goes through Note and the On* hooks, any of which may be nil.
 type Runner struct {
 	F      *download.Fetcher
 	Log    *debuglog.Logger
-	Out    io.Writer
-	TTY    bool
 	DryRun bool
 	Sleep  func(ctx context.Context, d time.Duration) error
 
-	mu     sync.Mutex
-	inLine bool
+	Note       func(format string, a ...any) // a progress line for the user
+	OnSkip     func(it Item, why Skip)
+	OnStart    func(p Progress)
+	OnProgress func(p Progress) // at most every 200 ms, and once at the end of a file
+	OnDone     func(p Progress, elapsed time.Duration)
+	OnFail     func(p Progress, err error)
 }
 
-// Say prints a message on its own line, clearing a progress line first.
+// Say passes a line to Note.
 func (r *Runner) Say(format string, a ...any) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.inLine {
-		fmt.Fprint(r.Out, "\r\x1b[K")
-		r.inLine = false
-	}
-	fmt.Fprintf(r.Out, "  "+format+"\n", a...)
-}
-
-// EndLine finishes a progress line left open (an interrupted transfer), so what is
-// printed next starts on a line of its own.
-func (r *Runner) EndLine() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.inLine {
-		fmt.Fprintln(r.Out)
-		r.inLine = false
+	if r.Note != nil {
+		r.Note(format, a...)
 	}
 }
 
-func (r *Runner) progress(line string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	fmt.Fprint(r.Out, "\r\x1b[K"+line)
-	r.inLine = true
+func (r *Runner) skip(it Item, why Skip) {
+	if r.OnSkip != nil {
+		r.OnSkip(it, why)
+	}
 }
 
 func (r *Runner) sleep(ctx context.Context, d time.Duration) error {
@@ -173,6 +177,7 @@ func (r *Runner) Run(ctx context.Context, items []Item) (Summary, error) {
 		case it.Proxy:
 			r.Log.Eventf("pull: no proxy %s (HTTP %d, %v)", it.Name, status, err)
 			s.NoProxy++
+			r.skip(it, SkipNoProxy)
 			continue
 		default:
 			r.Say("%s: size unknown (HEAD: HTTP %d %v); will take it from the transfer", it.Name, status, err)
@@ -196,10 +201,12 @@ func (r *Runner) Run(ctx context.Context, items []Item) (Summary, error) {
 		case have >= 0 && it.Size > 0 && have == it.Size:
 			s.Skipped++
 			r.Log.Eventf("pull: skip %s (have %d bytes)", it.Dest, have)
+			r.skip(it, SkipSameSize)
 			continue
 		case have >= 0 && it.Size <= 0:
 			s.Skipped++
 			r.Say("%s: already there, size unknown on the camera; skipped", it.Name)
+			r.skip(it, SkipUnknownSize)
 			continue
 		case have >= 0:
 			r.Say("%s: local copy is %d bytes, camera has %d; downloading again", it.Name, have, it.Size)
@@ -211,7 +218,7 @@ func (r *Runner) Run(ctx context.Context, items []Item) (Summary, error) {
 		return s, nil
 	}
 	if free, ok := freeBytes(filepath.Dir(todo[0].Dest)); ok && need > free {
-		return s, fmt.Errorf("not enough disk space: need %s, %s free", Human(need), Human(free))
+		return s, &SpaceError{Need: need, Free: free}
 	}
 	if r.DryRun {
 		for _, it := range todo {
@@ -232,6 +239,10 @@ func (r *Runner) Run(ctx context.Context, items []Item) (Summary, error) {
 		var startAt int64 = -1
 		var last time.Time
 		base := done
+		p := Progress{Index: i + 1, Count: len(todo), Item: it, Size: it.Size, AllDone: base, AllTotal: total}
+		if r.OnStart != nil {
+			r.OnStart(p)
+		}
 		err := r.F.Fetch(ctx, download.Job{URLPath: it.URLPath, Dest: it.Dest, Size: it.Size, ModTime: it.ModTime},
 			func(n, size int64) {
 				if startAt < 0 {
@@ -240,17 +251,13 @@ func (r *Runner) Run(ctx context.Context, items []Item) (Summary, error) {
 				if size <= 0 {
 					size = it.Size
 				}
-				if !r.TTY || time.Since(last) < 200*time.Millisecond && n != size {
+				if r.OnProgress == nil || time.Since(last) < 200*time.Millisecond && n != size {
 					return
 				}
 				last = time.Now()
-				rate := float64(n-startAt) / max(time.Since(start).Seconds(), 0.001)
-				pct := 0.0
-				if size > 0 {
-					pct = 100 * float64(n) / float64(size)
-				}
-				r.progress(fmt.Sprintf("[%d/%d] %s %5.1f%% %s/%s %s/s  all %s/%s",
-					i+1, len(todo), it.Name, pct, Human(n), Human(size), Human(int64(rate)), Human(base+n), Human(total)))
+				p.Done, p.Size, p.AllDone = n, size, base+n
+				p.Rate = float64(n-startAt) / max(time.Since(start).Seconds(), 0.001)
+				r.OnProgress(p)
 			})
 		switch {
 		case err == nil:
@@ -258,16 +265,28 @@ func (r *Runner) Run(ctx context.Context, items []Item) (Summary, error) {
 			s.Saved++
 			s.SavedBytes += got
 			done += got
-			r.Say("[%d/%d] %s  %s in %s", i+1, len(todo), it.Dest, Human(got), time.Since(start).Round(time.Second))
+			p.Done, p.AllDone = got, done
+			if r.OnDone != nil {
+				r.OnDone(p, time.Since(start))
+			}
 		case errors.Is(err, download.ErrStalled):
 			s.Failed = append(s.Failed, it.Name)
-			r.Say("[%d/%d] FAILED %v", i+1, len(todo), err)
 			done += max(it.Size, 0)
+			if r.OnFail != nil {
+				r.OnFail(p, err)
+			}
 		default:
 			return s, err
 		}
 	}
 	return s, nil
+}
+
+// SpaceError reports that the destination cannot hold the files to fetch.
+type SpaceError struct{ Need, Free int64 }
+
+func (e *SpaceError) Error() string {
+	return fmt.Sprintf("not enough disk space: need %s, %s free", Human(e.Need), Human(e.Free))
 }
 
 // freeBytes reports the space available at dir or its nearest existing parent

@@ -108,6 +108,7 @@ While `list` or `pull` runs, your computer is off your network and on the camera
 | `pair` | pairs (one on-screen confirmation the first time) and saves the camera's Wi-Fi SSID and password |
 | `list` | lists files on the SD card and internal storage: date, size, duration, path |
 | `pull` | downloads what is not on disk yet into `<dest>/YYYY-MM-DD/` |
+| `sync [--dest DIR] [--with-lrf]` | the whole routine in one go: find the camera, pair if needed, download everything new, restore Wi-Fi |
 | `probe`, `session` | diagnostics: BLE only / the whole path up to playback mode, without downloading |
 
 ### `pull`
@@ -156,6 +157,7 @@ Global flags can go before or after the command name.
 
 | flag | |
 |---|---|
+| `--json` | print newline-delimited JSON events instead of text, for scripts (schema: [`docs/EVENTS.md`](docs/EVENTS.md)) |
 | `--debug` | write a log with a hex dump of every BLE/UDP frame to `./osmo-sync-debug-<time>.log` |
 | `--log FILE` | the same, to the given file |
 | `--camera NAME\|ID` | which camera to use: part of its name, or the ID printed by `scan` |
@@ -178,6 +180,14 @@ Global flags can go before or after the command name.
 6. **Cleanup.** It leaves playback mode, drops the camera network and restores your Wi-Fi.
 
 The details, frame formats and constants are in [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
+
+## Using it as a Go library
+
+The CLI is a thin front end over [`pkg/osmo`](pkg/osmo): a `Client` with `Scan`, `Pair`,
+`Connect`/`Disconnect`, `Battery`, `List` and `Pull`, all cancellable through a `context.Context`, with
+progress as typed events on a channel and errors that match sentinels such as `osmo.ErrWiFiJoin` with
+`errors.Is`. Wi-Fi is restored on success, error and cancellation. `pkg/osmo/osmotest` provides a fake
+camera for tests. See the runnable examples in [`pkg/osmo/example_test.go`](pkg/osmo/example_test.go).
 
 ## Security and data
 

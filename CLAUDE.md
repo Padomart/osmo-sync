@@ -14,6 +14,9 @@ The protocol is described in `docs/PROTOCOL.md`; code comments refer to its sect
   names of non-camera Bluetooth devices. The config file and debug logs are created with mode `0600`.
 - **Self-contained.** The repository does not reference or depend on other protocol projects. The only
   attribution is the Acknowledgements line in `README.md` and `THIRD_PARTY_LICENSES`.
+- **Front ends talk only to `pkg/osmo`.** The CLI (`cmd/osmo-sync`) and the TUI use the public core
+  package, never `internal/` directly. The core never prints, exits or parses flags: it reports through
+  events and returns typed errors (`docs/EVENTS.md` documents the JSON form; keep it in sync).
 - **OS-independent protocol code.** Only `internal/wifi` (per-OS backends behind `wifi.Backend`) and
   small per-OS helpers (such as `internal/pull/free_*.go`) may contain OS-specific code. Config paths go
   through `os.UserConfigDir()`.
@@ -31,7 +34,9 @@ go build ./...   # macOS: native only, the Bluetooth backend needs cgo
 
 | path | what |
 |---|---|
-| `cmd/osmo-sync` | CLI: `scan`, `pair`, `list`, `pull`, diagnostics |
+| `cmd/osmo-sync` | CLI: `scan`, `pair`, `list`, `pull`, `sync`, diagnostics; `--json` |
+| `pkg/osmo` | public core: `Client`, events, typed errors, `Transport` seam |
+| `pkg/osmo/osmotest` | fake camera for tests |
 | `internal/duml` | DUML frame codec, CRCs, addresses |
 | `internal/ble` | BLE scan, session, pairing, Wi-Fi credentials |
 | `internal/wifi` | joining the camera access point and restoring Wi-Fi, per OS |

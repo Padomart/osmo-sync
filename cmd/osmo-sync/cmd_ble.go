@@ -2,14 +2,11 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
-	"strings"
 	"time"
 
-	"osmo-sync/internal/ble"
-	"osmo-sync/internal/debuglog"
+	"osmo-sync/pkg/osmo"
 )
 
 func init() {
@@ -18,25 +15,29 @@ func init() {
 		name:    "scan",
 		summary: "list nearby DJI cameras (name, RSSI, model)",
 		setup:   func(fs *flag.FlagSet) { fs.DurationVar(&scanFor, "timeout", 8*time.Second, "how long to scan") },
-		run: func(ctx context.Context, g *globals, log *debuglog.Logger, _ []string) error {
-			fmt.Printf("scanning for %s...\n", scanFor)
-			cams, others, err := ble.Scan(ctx, scanFor, log, nil)
+		run: func(ctx context.Context, a *app, _ []string) error {
+			c, err := a.client(scanFor)
 			if err != nil {
 				return err
 			}
-			if len(cams) == 0 {
-				fmt.Printf("no DJI camera found (%d other BLE devices seen). Is the camera on and its Bluetooth enabled?\n", others)
+			res, err := c.Scan(ctx, scanFor)
+			if err != nil {
+				return err
+			}
+			a.result("scan", res)
+			if len(res.Cameras) == 0 {
+				a.say("no DJI camera found (%d other BLE devices seen). Is the camera on and its Bluetooth enabled?", res.Others)
 				return ctx.Err()
 			}
-			fmt.Printf("%-24s %5s  %-16s %s\n", "NAME", "RSSI", "MODEL", "ID")
-			for _, c := range cams {
-				name := c.Name
+			a.say("%-24s %5s  %-16s %s", "NAME", "RSSI", "MODEL", "ID")
+			for _, cam := range res.Cameras {
+				name := cam.Name
 				if name == "" {
 					name = "(no name)"
 				}
-				fmt.Printf("%-24s %5d  %-16s %s\n", name, c.RSSI, c.Advert.ModelName(), c.ID())
+				a.say("%-24s %5d  %-16s %s", name, cam.RSSI, cam.Model, cam.ID)
 			}
-			fmt.Printf("(%d other BLE devices seen, not listed)\n", others)
+			a.say("(%d other BLE devices seen, not listed)", res.Others)
 			return ctx.Err()
 		},
 	})
@@ -53,67 +54,22 @@ func init() {
 			fs.DurationVar(&listen, "listen", 15*time.Second, "how long to listen after connecting")
 			fs.BoolVar(&noPing, "no-ping", false, "do not send 0x00/0x2b [04 00]; only listen")
 		},
-		run: func(ctx context.Context, g *globals, log *debuglog.Logger, _ []string) error {
-			cam, err := findCamera(ctx, g.camera, probeScan, log)
+		run: func(ctx context.Context, a *app, _ []string) error {
+			c, err := a.client(probeScan)
 			if err != nil {
 				return err
 			}
-			t0 := time.Now()
-			say := func(format string, a ...any) { fmt.Printf("  "+format+"\n", a...) }
-			link, err := ble.Connect(ctx, cam, ble.Options{Policy: g.policy(), Log: log, AutoReply: true, Status: say})
-			if err != nil {
+			st, err := c.Probe(ctx, osmo.ProbeOptions{Listen: listen, NoPing: noPing})
+			if st.Received == 0 && err != nil && ctx.Err() == nil {
 				return err
 			}
-			defer link.Close()
-
-			if !noPing {
-				f := ble.SessionOpen()
-				say("send 0x00/0x2b [04 00] -> 0xF0 (session open, seq %04x)", f.Seq)
-				if err := link.Send(f); err != nil {
-					return err
-				}
-			}
-			fmt.Printf("listening for %s (Ctrl-C to stop)...\n", listen)
-			gotPingReply := false
-			deadline := time.After(listen)
-		loop:
-			for {
-				select {
-				case in := <-link.Frames:
-					fr := in.Frame
-					desc := fr.String()
-					if debuglog.Secret(fr) {
-						desc = fmt.Sprintf("%02x->%02x seq=%04x flags=%02x cmd=%s len=%d payload=<redacted>", fr.Sender, fr.Receiver, fr.Seq, fr.Flags, fr.Cmd(), len(fr.Payload))
-					}
-					note := ""
-					switch {
-					case fr.CmdSet == 0x0D && fr.CmdID == 0x02:
-						if b, ok := ble.DecodeBattery(fr.Payload); ok {
-							note = "  <- " + b.String()
-						}
-					case fr.Flags == 0x40:
-						note = "  <- camera request, auto-replied"
-					case fr.CmdSet == 0x00 && fr.CmdID == 0x2B && fr.Seq == ble.SeqSessionPing && fr.Flags&0x80 != 0:
-						note = "  <- reply to our session open"
-						gotPingReply = true
-					}
-					fmt.Printf("  %+7.3fs %s  %s%s\n", in.At.Sub(t0).Seconds(), in.Char, desc, note)
-				case <-link.Gone():
-					fmt.Printf("  camera disconnected (%v)\n", link.GoneErr())
-					break loop
-				case <-deadline:
-					break loop
-				case <-ctx.Done():
-					break loop
-				}
-			}
-			rx, replies, bad := link.Stats()
-			fmt.Printf("summary: %d frame(s) received, %d auto-repl(ies) sent, %d notification(s) without a valid frame", rx, replies, bad)
-			if !noPing {
+			a.result("probe", st)
+			msg := fmt.Sprintf("summary: %d frame(s) received, %d auto-repl(ies) sent, %d notification(s) without a valid frame", st.Received, st.Replies, st.Invalid)
+			if st.Pinged {
 				// The A5P never answers session-open (2026-12-08); nothing waits for it. Informational.
-				fmt.Printf(", session-open reply: %v (none expected)", yesNo(gotPingReply))
+				msg += fmt.Sprintf(", session-open reply: %v (none expected)", yesNo(st.SessionOpenReply))
 			}
-			fmt.Println()
+			a.say("%s", msg)
 			return ctx.Err()
 		},
 	})
@@ -124,44 +80,4 @@ func yesNo(b bool) string {
 		return "yes"
 	}
 	return "no"
-}
-
-// findCamera scans until it finds the requested camera: --camera (name substring
-// or ID prefix) if given, else the first Osmo Action 5 Pro; failing that, the only
-// camera seen.
-func findCamera(ctx context.Context, want string, d time.Duration, log *debuglog.Logger) (ble.Found, error) {
-	match := func(f ble.Found) bool {
-		if want != "" {
-			w := strings.ToLower(want)
-			return strings.Contains(strings.ToLower(f.Name), w) || strings.HasPrefix(strings.ToLower(f.ID()), w)
-		}
-		return f.Advert.ModelID == ble.ModelAction5Pro
-	}
-	fmt.Printf("looking for the camera (up to %s)...\n", d)
-	cams, others, err := ble.Scan(ctx, d, log, match)
-	if err != nil {
-		return ble.Found{}, err
-	}
-	if err := ctx.Err(); err != nil {
-		return ble.Found{}, err
-	}
-	for _, c := range cams {
-		if match(c) {
-			fmt.Printf("found %s  rssi %d  model %s  id %s\n", c.Name, c.RSSI, c.Advert.ModelName(), c.ID())
-			return c, nil
-		}
-	}
-	if want == "" && len(cams) == 1 {
-		c := cams[0]
-		fmt.Printf("found %s  rssi %d  model %s  id %s (not identified as an Action 5 Pro)\n", c.Name, c.RSSI, c.Advert.ModelName(), c.ID())
-		return c, nil
-	}
-	if len(cams) == 0 {
-		return ble.Found{}, fmt.Errorf("no DJI camera found in %s (%d other BLE devices seen); is the camera on and its Bluetooth enabled?", d, others)
-	}
-	var names []string
-	for _, c := range cams {
-		names = append(names, fmt.Sprintf("%s (%s)", c.Name, c.ID()))
-	}
-	return ble.Found{}, errors.New("several cameras found, pick one with --camera: " + strings.Join(names, ", "))
 }

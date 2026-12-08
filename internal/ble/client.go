@@ -44,12 +44,28 @@ var (
 	enableErr  error
 )
 
+// Errors from Enable. The returned error keeps the OS's message and matches one of
+// these with errors.Is.
+var (
+	ErrNotAuthorized = errors.New("bluetooth: access not authorized")
+	ErrUnavailable   = errors.New("bluetooth: adapter unavailable")
+)
+
+// kindError carries a sentinel without changing the message.
+type kindError struct{ kind, err error }
+
+func (e kindError) Error() string   { return e.err.Error() }
+func (e kindError) Unwrap() []error { return []error{e.kind, e.err} }
+
 // Enable powers up the Bluetooth adapter once per process.
 func Enable() error {
 	enableOnce.Do(func() {
-		enableErr = adapter.Enable()
-		if enableErr != nil && strings.Contains(enableErr.Error(), "not authorized") {
-			enableErr = fmt.Errorf("%w\n  On macOS, grant Bluetooth access to your terminal app: System Settings → Privacy & Security → Bluetooth", enableErr)
+		err := adapter.Enable()
+		switch {
+		case err != nil && strings.Contains(err.Error(), "not authorized"):
+			enableErr = kindError{ErrNotAuthorized, err}
+		case err != nil:
+			enableErr = kindError{ErrUnavailable, err}
 		}
 	})
 	return enableErr

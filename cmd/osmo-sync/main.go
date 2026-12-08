@@ -1,5 +1,5 @@
-// Command osmo-sync downloads photos and videos from a DJI Osmo Action 5 Pro over
-// Wi-Fi, without DJI Mimo.
+// Command osmo-sync pulls photos and videos from DJI Osmo cameras over Wi-Fi, without
+// DJI Mimo. It is a thin front end over package osmo-sync/pkg/osmo.
 //
 // The wire protocol is described in docs/PROTOCOL.md.
 package main
@@ -9,20 +9,21 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strings"
 	"syscall"
 	"time"
 
-	"osmo-sync/internal/debuglog"
-	"osmo-sync/internal/safety"
+	"osmo-sync/pkg/osmo"
 )
 
 // globals holds flags accepted by every command, before or after its name.
 type globals struct {
 	debug            bool
 	logPath          string
+	jsonOut          bool
 	keepalive        bool
 	sharedIdentifier bool
 	syncTime         bool
@@ -34,6 +35,7 @@ type globals struct {
 func (g *globals) register(fs *flag.FlagSet) {
 	fs.BoolVar(&g.debug, "debug", g.debug, "write a hex dump of every BLE/UDP frame to a log file")
 	fs.StringVar(&g.logPath, "log", g.logPath, "debug log path (implies --debug; default ./osmo-sync-debug-<time>.log)")
+	fs.BoolVar(&g.jsonOut, "json", g.jsonOut, "print events as newline-delimited JSON (docs/EVENTS.md) instead of text")
 	fs.BoolVar(&g.keepalive, "keepalive", g.keepalive, "send the BLE keepalive 0x00/0x2b [01 01] once a second")
 	fs.BoolVar(&g.sharedIdentifier, "shared-identifier", g.sharedIdentifier, "pair with the well-known shared identifier instead of this install's own")
 	fs.BoolVar(&g.syncTime, "sync-time", g.syncTime, "set the camera clock and time zone to this computer's (0x00/0x6A); off by default")
@@ -49,29 +51,61 @@ func def(v, d time.Duration) time.Duration {
 	return v
 }
 
-func (g *globals) policy() safety.Policy {
-	return safety.Policy{Keepalive: g.keepalive, SyncTime: g.syncTime}
+// app is what a command runs with.
+type app struct {
+	g      *globals
+	log    *osmo.DebugLog
+	events chan osmo.Event
+	out    *printer
+	// transport replaces the real camera (tests).
+	transport osmo.Transport
 }
 
-func (g *globals) openLog() (*debuglog.Logger, error) {
-	if g.logPath == "" && !g.debug {
-		return nil, nil
-	}
-	path := g.logPath
-	if path == "" {
-		path = "osmo-sync-debug-" + time.Now().Format("20060102-150405") + ".log"
-	}
-	l, err := debuglog.Open(path)
-	if err != nil {
-		return nil, fmt.Errorf("open debug log: %w", err)
-	}
-	l.Eventf("args: %s", strings.Join(os.Args[1:], " "))
-	return l, nil
+// client creates a core client wired to the printer; scan sets its scan timeout.
+func (a *app) client(scan time.Duration) (*osmo.Client, error) {
+	return osmo.New(osmo.Options{
+		Camera:           a.g.camera,
+		ScanTimeout:      scan,
+		WiFiTimeout:      a.g.wifiTimeout,
+		HomeWiFi:         a.g.homeWiFi,
+		SharedIdentifier: a.g.sharedIdentifier,
+		Keepalive:        a.g.keepalive,
+		SyncTime:         a.g.syncTime,
+		Events:           a.events,
+		DebugLog:         a.log,
+		Transport:        a.transport,
+	})
+}
+
+// cliLine and cliJSON carry the command's own output through the event channel, so
+// that one goroutine writes stdout, in order with the core's events.
+type cliLine struct{ text string }
+type cliJSON struct {
+	typ string
+	v   any
+}
+
+func (cliLine) Type() string   { return "cli_line" }
+func (e cliJSON) Type() string { return e.typ }
+
+// say prints a text line (not in --json mode).
+func (a *app) say(format string, args ...any) {
+	a.events <- cliLine{fmt.Sprintf(format, args...)}
+}
+
+// emitJSON writes an object of type typ (only in --json mode).
+func (a *app) emitJSON(typ string, v any) {
+	a.events <- cliJSON{typ, v}
+}
+
+// result reports a command's result: a "result" object with --json, else nothing.
+func (a *app) result(command string, v any) {
+	a.emitJSON("result", map[string]any{"command": command, "result": v})
 }
 
 type command struct {
 	name, summary string
-	run           func(ctx context.Context, g *globals, log *debuglog.Logger, args []string) error
+	run           func(ctx context.Context, a *app, args []string) error
 	setup         func(fs *flag.FlagSet) // command-specific flags
 }
 
@@ -91,15 +125,28 @@ func usage() {
 }
 
 func main() {
-	os.Exit(run())
+	st, _ := os.Stdout.Stat()
+	tty := st != nil && st.Mode()&os.ModeCharDevice != 0
+	os.Exit(run(os.Args[1:], env{stdout: os.Stdout, stderr: os.Stderr, tty: tty}))
 }
 
-func run() int {
+// env is where a command line runs: its output streams, and in tests a fake camera.
+type env struct {
+	stdout, stderr io.Writer
+	tty            bool
+	transport      osmo.Transport
+}
+
+// run executes one command line.
+func run(argv []string, e env) int {
 	g := &globals{}
 	top := flag.NewFlagSet("osmo-sync", flag.ContinueOnError)
 	top.Usage = usage
 	g.register(top)
-	if err := top.Parse(os.Args[1:]); err != nil {
+	if err := top.Parse(argv); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
 	if top.NArg() == 0 {
@@ -114,7 +161,7 @@ func run() int {
 		}
 	}
 	if cmd == nil {
-		fmt.Fprintf(os.Stderr, "unknown command %q\n\n", name)
+		fmt.Fprintf(e.stderr, "unknown command %q\n\n", name)
 		usage()
 		return 2
 	}
@@ -124,35 +171,80 @@ func run() int {
 		cmd.setup(fs)
 	}
 	if err := fs.Parse(top.Args()[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
 
-	log, err := g.openLog()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
+	var log *osmo.DebugLog
+	if g.logPath != "" || g.debug {
+		path := g.logPath
+		if path == "" {
+			path = "osmo-sync-debug-" + time.Now().Format("20060102-150405") + ".log"
+		}
+		l, err := osmo.OpenDebugLog(path)
+		if err != nil {
+			fmt.Fprintf(e.stderr, "open debug log: %v\n", err)
+			return 1
+		}
+		log = l
+		log.Logf("args: %s", strings.Join(argv, " "))
+		fmt.Fprintf(e.stderr, "debug log: %s\n", log.Path())
 	}
-	if log != nil {
-		fmt.Fprintf(os.Stderr, "debug log: %s\n", log.Path())
+	a := &app{
+		g: g, log: log, events: make(chan osmo.Event, 64), transport: e.transport,
+		out: &printer{out: e.stdout, errOut: e.stderr, json: g.jsonOut, tty: e.tty},
 	}
+	printed := make(chan struct{})
+	go func() {
+		defer close(printed)
+		for e := range a.events {
+			a.out.handle(e)
+		}
+	}()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	err = cmd.run(ctx, g, log, fs.Args())
+	err := cmd.run(ctx, a, fs.Args())
+	close(a.events)
+	<-printed
+	a.out.end()
 	if err != nil {
-		log.Eventf("error: %v", err)
+		log.Logf("error: %v", err)
 	}
 	if log != nil {
 		log.Close()
-		fmt.Fprintf(os.Stderr, "debug log: %s\n", log.Path())
+		fmt.Fprintf(e.stderr, "debug log: %s\n", log.Path())
 	}
-	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			fmt.Fprintln(os.Stderr, "interrupted")
-			return 130
-		}
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
-		return 1
+	if err == nil {
+		return 0
 	}
-	return 0
+	if g.jsonOut && !a.out.failed {
+		a.out.writeJSON("error", osmo.Failure{Op: name, Err: err.Error(), Kind: osmo.ErrorKind(err), Hint: hint(g, err)})
+	}
+	if errors.Is(err, context.Canceled) {
+		fmt.Fprintln(e.stderr, "interrupted")
+		return 130
+	}
+	fmt.Fprintf(e.stderr, "error: %v\n", err)
+	if h := hint(g, err); h != "" {
+		fmt.Fprintf(e.stderr, "hint: %s\n", h)
+	}
+	return 1
+}
+
+// hint is osmo.Hint, with the flag to use where there is one.
+func hint(g *globals, err error) string {
+	switch {
+	case errors.Is(err, osmo.ErrSeveralCameras):
+		return "pick one with --camera NAME|ID (see osmo-sync scan)"
+	case errors.Is(err, osmo.ErrNoPairReply) && !g.sharedIdentifier:
+		return "try again, or with --shared-identifier"
+	case errors.Is(err, osmo.ErrWiFiJoin):
+		return "the camera may still be bringing up its access point: try again with a longer --wifi-timeout (e.g. 90s)"
+	case errors.Is(err, osmo.ErrWiFiRestore):
+		return "pick your network by hand; next time pass --home-wifi"
+	}
+	return osmo.Hint(err)
 }

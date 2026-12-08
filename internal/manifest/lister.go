@@ -170,7 +170,8 @@ type page struct {
 // release, then step the per-store cursors until no store has older files.
 type Lister struct {
 	Log  func(format string, a ...any)
-	Dump io.Writer // if set: every 0x00/0x26 and 0x00/0x27 frame, raw, in order
+	Page func(n int, label string) // called as each page starts, n from 1
+	Dump io.Writer                 // if set: every 0x00/0x26 and 0x00/0x27 frame, raw, in order
 	Now  func() time.Time
 
 	files      []File
@@ -227,6 +228,9 @@ func (l *Lister) Sent(raw []byte) {
 
 func (l *Lister) startPage(tick int, qs []query, label string, first bool) {
 	l.pages++
+	if l.Page != nil {
+		l.Page(l.pages, label)
+	}
 	l.cur = &page{queries: qs, sendAt: tick, start: l.now(), label: label, first: first}
 }
 

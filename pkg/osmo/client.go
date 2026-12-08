@@ -1,0 +1,621 @@
+package osmo
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"osmo-sync/internal/config"
+	"osmo-sync/internal/download"
+	"osmo-sync/internal/pull"
+	"osmo-sync/internal/safety"
+)
+
+// Options configure a Client. The zero value works: it finds the first Osmo Action 5
+// Pro nearby, pairs with this install's own identifier and reports no events.
+type Options struct {
+	// Camera picks the camera by a case-insensitive part of its name or a prefix of
+	// its ID. Empty: the first Osmo Action 5 Pro, or else the only camera seen.
+	Camera string
+	// ScanTimeout bounds the search for the camera (default 10 s).
+	ScanTimeout time.Duration
+	// WiFiTimeout bounds joining the camera's access point (default 45 s).
+	WiFiTimeout time.Duration
+	// HomeWiFi is the network to rejoin afterwards. Empty: the previous one, or the
+	// one the OS picks.
+	HomeWiFi string
+	// SharedIdentifier pairs with the well-known shared identifier instead of this
+	// install's own (a fallback for when pairing fails).
+	SharedIdentifier bool
+	// Keepalive sends the Bluetooth keepalive once a second; the link holds without it.
+	Keepalive bool
+	// SyncTime sets the camera clock and time zone to this computer's when
+	// connecting. It is the only command that changes camera state.
+	SyncTime bool
+
+	// Events receives progress reports (see Event). Sends block: read until the
+	// operation returns. Nil discards them.
+	Events chan<- Event
+	// DebugLog receives a hex dump of every frame. Nil: no log.
+	DebugLog *DebugLog
+	// Transport reaches the camera. Nil: the real camera.
+	Transport Transport
+	// ConfigDir holds config.json (the pairing identity and the cameras' Wi-Fi
+	// credentials, mode 0600). Empty: <user config dir>/osmo-sync, the directory the
+	// osmo-sync command uses.
+	ConfigDir string
+}
+
+// PairResult is what Pair saved.
+type PairResult struct {
+	Camera         Camera    `json:"camera"`
+	State          PairState `json:"state"`
+	SSID           string    `json:"ssid"`
+	PasswordLength int       `json:"password_length"`
+	ConfigPath     string    `json:"config_path"`
+}
+
+// ScanResult lists the cameras found by Scan.
+type ScanResult struct {
+	Cameras []Camera `json:"cameras"`
+	Others  int      `json:"others"` // other Bluetooth devices seen, never named
+}
+
+// ListOptions configure List.
+type ListOptions struct {
+	// Dump receives the raw list frames, for debugging; see DecodeDump.
+	Dump io.Writer
+}
+
+// PullOptions configure Pull.
+type PullOptions struct {
+	// Dest is the folder files go to, in YYYY-MM-DD subfolders. A leading ~ is the
+	// home directory.
+	Dest string
+	// Files to download. Nil: list the camera and take every file not already in Dest.
+	Files []File
+	// Since drops files taken before it. Zero: no date filter.
+	Since time.Time
+	// WithProxies also fetches each video's .LRF low-resolution proxy.
+	WithProxies bool
+	// DryRun reports what would be downloaded and downloads nothing.
+	DryRun bool
+	// Dump: as in ListOptions, when Files is nil.
+	Dump io.Writer
+}
+
+// PullSummary counts the outcome of a pull.
+type PullSummary struct {
+	Saved      int      `json:"saved"`
+	SavedBytes int64    `json:"saved_bytes"`
+	Skipped    int      `json:"skipped"`  // already downloaded
+	NoProxy    int      `json:"no_proxy"` // videos without a proxy on the camera
+	Failed     []string `json:"failed,omitempty"`
+}
+
+// Client talks to one camera. Operations must not run concurrently (they return
+// ErrBusy); Status, Connected and Disconnect may be called at any time.
+//
+// List and Pull connect on their own and disconnect afterwards, unless the client is
+// already connected: then they use the open connection, which stays open until
+// Disconnect.
+type Client struct {
+	opts Options
+	t    Transport
+	cfg  *config.Config
+	log  *DebugLog
+
+	busy sync.Mutex // held by the running operation
+
+	mu   sync.Mutex // guards conn
+	conn *connection
+}
+
+// connection is everything Connect set up, in the order Disconnect undoes it.
+type connection struct {
+	cam      Camera
+	sess     Session
+	wifi     WiFi
+	ssid     string
+	closeBLE func() error
+}
+
+// New creates a client. It loads (or creates) the config file holding the pairing
+// identity and the cameras' Wi-Fi credentials.
+func New(opts Options) (*Client, error) {
+	load := config.Load
+	if opts.ConfigDir != "" {
+		load = func() (*config.Config, error) { return config.LoadDir(opts.ConfigDir) }
+	}
+	cfg, err := load()
+	if err != nil {
+		return nil, err
+	}
+	if opts.ScanTimeout == 0 {
+		opts.ScanTimeout = 10 * time.Second
+	}
+	if opts.WiFiTimeout == 0 {
+		opts.WiFiTimeout = 45 * time.Second
+	}
+	t := opts.Transport
+	if t == nil {
+		t = newRealTransport(opts.DebugLog.logger(), safety.Policy{Keepalive: opts.Keepalive, SyncTime: opts.SyncTime})
+	}
+	return &Client{opts: opts, t: t, cfg: cfg, log: opts.DebugLog}, nil
+}
+
+// ConfigPath is the config file's location.
+func (c *Client) ConfigPath() string { return c.cfg.Path() }
+
+func (c *Client) emit(e Event) {
+	if c.opts.Events != nil {
+		c.opts.Events <- e
+	}
+}
+
+func (c *Client) note(msg string) { c.emit(Note{Message: msg}) }
+func (c *Client) warn(msg string) { c.emit(Warning{Message: msg}) }
+
+// begin claims the client for op; the returned func releases it and reports err.
+func (c *Client) begin(op string, err *error) (func(), error) {
+	if !c.busy.TryLock() {
+		return nil, ErrBusy
+	}
+	return func() {
+		if *err != nil {
+			*err = classify(*err)
+			c.log.Logf("%s: error: %v", op, *err)
+			c.emit(Failure{Op: op, Err: (*err).Error(), Kind: ErrorKind(*err), Hint: Hint(*err)})
+		}
+		c.busy.Unlock()
+	}, nil
+}
+
+// Scan lists the DJI cameras seen within timeout (default Options.ScanTimeout).
+func (c *Client) Scan(ctx context.Context, timeout time.Duration) (res ScanResult, err error) {
+	end, err := c.begin("scan", &err)
+	if err != nil {
+		return res, err
+	}
+	defer end()
+	if timeout <= 0 {
+		timeout = c.opts.ScanTimeout
+	}
+	c.emit(ScanStarted{Timeout: timeout})
+	res.Cameras, res.Others, err = c.t.Scan(ctx, timeout, nil)
+	if err != nil {
+		return res, err
+	}
+	for _, cam := range res.Cameras {
+		c.emit(CameraFound{Camera: cam})
+	}
+	return res, ctx.Err()
+}
+
+// find scans until it sees the camera to use.
+func (c *Client) find(ctx context.Context) (Camera, error) {
+	want := c.opts.Camera
+	match := func(cam Camera) bool {
+		if want != "" {
+			return cam.Matches(want)
+		}
+		return cam.IsAction5Pro()
+	}
+	d := c.opts.ScanTimeout
+	c.emit(ScanStarted{Timeout: d, Find: true})
+	cams, others, err := c.t.Scan(ctx, d, match)
+	if err != nil {
+		return Camera{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return Camera{}, err
+	}
+	for _, cam := range cams {
+		if match(cam) {
+			c.emit(CameraFound{Camera: cam, Selected: true, Identified: true})
+			return cam, nil
+		}
+	}
+	if want == "" && len(cams) == 1 {
+		c.emit(CameraFound{Camera: cams[0], Selected: true})
+		return cams[0], nil
+	}
+	if len(cams) == 0 {
+		return Camera{}, withKind(ErrCameraNotFound, fmt.Errorf("no DJI camera found in %s (%d other BLE devices seen); is the camera on and its Bluetooth enabled?", d, others))
+	}
+	var names []string
+	for _, cam := range cams {
+		names = append(names, fmt.Sprintf("%s (%s)", cam.Name, cam.ID))
+	}
+	if want != "" {
+		return Camera{}, withKind(ErrCameraNotFound, fmt.Errorf("no camera matching %q found; seen: %s", want, strings.Join(names, ", ")))
+	}
+	return Camera{}, withKind(ErrSeveralCameras, errors.New("several cameras found: "+strings.Join(names, ", ")))
+}
+
+func (c *Client) identity() (id, label string) {
+	if c.opts.SharedIdentifier {
+		return config.SharedIdentifier, "shared identifier"
+	}
+	return c.cfg.Identifier, "own identifier"
+}
+
+func (c *Client) wakeRequest(id string, keepOpen bool) WakeRequest {
+	return WakeRequest{
+		Identifier: id, Keepalive: c.opts.Keepalive, KeepOpen: keepOpen, Note: c.note,
+		ApprovalNeeded: func(d time.Duration) { c.emit(ApprovalNeeded{Timeout: d}) },
+	}
+}
+
+func (c *Client) save(cam Camera, id string, res WakeResult) error {
+	cc := c.cfg.Camera(cam.ID)
+	cc.Name = cam.Name
+	cc.Identifier = id
+	if res.Pair != NotPaired {
+		cc.PairedAt = time.Now()
+	}
+	if res.SSID != "" {
+		cc.SSID = res.SSID
+	}
+	if res.Password != "" {
+		cc.Password = res.Password
+	}
+	return c.cfg.Save()
+}
+
+// Pair pairs with the camera (the user confirms on the camera screen the first time)
+// and saves its Wi-Fi credentials. The Bluetooth link is closed afterwards.
+func (c *Client) Pair(ctx context.Context) (res PairResult, err error) {
+	end, err := c.begin("pair", &err)
+	if err != nil {
+		return res, err
+	}
+	defer end()
+	cam, err := c.find(ctx)
+	if err != nil {
+		return res, err
+	}
+	id, label := c.identity()
+	c.log.Logf("pairing identifier: %s (%s…)", label, id[:8])
+	c.emit(PairingStarted{Identity: label, Explicit: true})
+	w, err := c.t.Wake(ctx, cam, c.wakeRequest(id, false))
+	res = PairResult{Camera: cam, State: w.Pair, SSID: w.SSID, PasswordLength: len(w.Password), ConfigPath: c.cfg.Path()}
+	if w.Pair != NotPaired {
+		c.emit(Paired{Camera: cam, State: w.Pair, SSID: w.SSID})
+	}
+	switch {
+	case err == nil:
+		return res, c.save(cam, id, w)
+	case errors.Is(classify(err), ErrNoCredentials):
+		if w.Pair != NotPaired { // paired but no credentials: remember the pairing anyway
+			_ = c.save(cam, id, w)
+		}
+	}
+	return res, err
+}
+
+// Connected reports whether Connect has set up a connection.
+func (c *Client) Connected() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.conn != nil
+}
+
+// Status is the latest state the connected camera reported; ok is false when not
+// connected.
+func (c *Client) Status() (st Status, ok bool) {
+	c.mu.Lock()
+	conn := c.conn
+	c.mu.Unlock()
+	if conn == nil {
+		return Status{}, false
+	}
+	return conn.sess.Status(), true
+}
+
+// Connect finds the camera, pairs if needed, wakes it, joins its Wi-Fi and puts it in
+// playback mode. From here until Disconnect this computer has no internet access.
+// If Connect fails, everything it set up is undone, Wi-Fi included.
+func (c *Client) Connect(ctx context.Context) (err error) {
+	end, err := c.begin("connect", &err)
+	if err != nil {
+		return err
+	}
+	defer end()
+	return c.connect(ctx)
+}
+
+func (c *Client) connect(ctx context.Context) (err error) {
+	if c.Connected() {
+		return nil
+	}
+	cam, err := c.find(ctx)
+	if err != nil {
+		return err
+	}
+	conn := &connection{cam: cam}
+	defer func() {
+		if err != nil {
+			c.teardown(conn) // a restore error is reported by WiFiRestored
+		}
+	}()
+
+	// 1. Bluetooth: pair (silently, if already approved), wake, credentials. The
+	// link stays up for the whole session and answers the camera's requests on it;
+	// a drop after the Wi-Fi handoff is normal and not an error.
+	id, label := c.identity()
+	c.emit(PairingStarted{Identity: label})
+	w, err := c.t.Wake(ctx, cam, c.wakeRequest(id, true))
+	conn.closeBLE = w.Close
+	if w.Pair != NotPaired {
+		c.emit(Paired{Camera: cam, State: w.Pair, SSID: w.SSID})
+	}
+	saved := c.cfg.Camera(cam.ID)
+	switch {
+	case err == nil:
+		if err := c.save(cam, id, w); err != nil {
+			return err
+		}
+	case errors.Is(classify(err), ErrNoCredentials) && saved.SSID != "" && saved.Password != "":
+		c.note("no credentials over BLE; using the saved ones")
+		w.SSID, w.Password = saved.SSID, saved.Password
+	default:
+		return err
+	}
+
+	// 2. Wi-Fi.
+	wf, err := c.t.WiFi()
+	if err != nil {
+		return err
+	}
+	if err := wf.Prepare(ctx); err != nil {
+		return err
+	}
+	c.emit(WiFiConnecting{SSID: w.SSID, Interface: wf.Interface()})
+	conn.wifi, conn.ssid = wf, w.SSID // restore even if joining fails halfway
+	addr, err := wf.Connect(ctx, w.SSID, w.Password, c.opts.WiFiTimeout, c.note)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return withKind(ErrWiFiJoin, err)
+	}
+	c.emit(WiFiConnected{SSID: w.SSID, Address: addr})
+
+	// 3. Datalink, playback mode.
+	c.emit(DatalinkOpening{})
+	conn.sess, err = c.t.Open(ctx, OpenRequest{
+		LocalAddr: addr, SyncTime: c.opts.SyncTime, Now: time.Now(), TimeZone: localZoneName(),
+		Note: c.note, Warn: c.warn,
+	})
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.conn = conn
+	c.mu.Unlock()
+	c.emit(Connected{Camera: cam, Playback: conn.sess.Playback()})
+	return nil
+}
+
+// Disconnect leaves playback mode, closes the datalink, puts Wi-Fi back and drops the
+// Bluetooth link. It does nothing if the client is not connected. It works after the
+// context of a running operation was cancelled; call it after cancelling to be sure
+// this computer is back on its own network.
+func (c *Client) Disconnect() error {
+	c.mu.Lock()
+	conn := c.conn
+	c.conn = nil
+	c.mu.Unlock()
+	if conn == nil {
+		return nil
+	}
+	err := c.teardown(conn)
+	c.emit(Disconnected{})
+	return err
+}
+
+// teardown undoes conn in reverse order of setup. Wi-Fi restore errors are returned.
+func (c *Client) teardown(conn *connection) error {
+	if conn.sess != nil {
+		conn.sess.Close()
+	}
+	var err error
+	if conn.wifi != nil {
+		c.emit(WiFiRestoring{})
+		if rerr := conn.wifi.Restore(conn.ssid, c.opts.HomeWiFi, c.note); rerr != nil {
+			err = withKind(ErrWiFiRestore, rerr)
+			c.emit(WiFiRestored{Err: rerr.Error()})
+		} else {
+			c.emit(WiFiRestored{})
+		}
+	}
+	if conn.closeBLE != nil {
+		conn.closeBLE()
+	}
+	return err
+}
+
+// session connects if needed. The returned func disconnects again if this call
+// connected, and folds a Wi-Fi restore error into *err.
+func (c *Client) session(ctx context.Context, err *error) (Session, func(), error) {
+	c.mu.Lock()
+	conn := c.conn
+	c.mu.Unlock()
+	if conn != nil {
+		return conn.sess, func() {}, nil
+	}
+	if e := c.connect(ctx); e != nil {
+		return nil, nil, e
+	}
+	c.mu.Lock()
+	sess := c.conn.sess
+	c.mu.Unlock()
+	return sess, func() {
+		if rerr := c.Disconnect(); rerr != nil && *err == nil {
+			*err = rerr
+		}
+	}, nil
+}
+
+// Battery reads the camera's battery: from the open connection if there is one,
+// otherwise over Bluetooth LE.
+func (c *Client) Battery(ctx context.Context) (b Battery, err error) {
+	end, err := c.begin("battery", &err)
+	if err != nil {
+		return b, err
+	}
+	defer end()
+	if st, ok := c.Status(); ok && st.Battery != nil {
+		b = *st.Battery
+	} else {
+		cam, err := c.find(ctx)
+		if err != nil {
+			return b, err
+		}
+		if b, err = c.t.Battery(ctx, cam); err != nil {
+			return b, err
+		}
+	}
+	c.emit(BatteryRead{Battery: b})
+	return b, nil
+}
+
+// List reads the media list of both storages, with series expanded into their files.
+// On error it may still return what was listed.
+func (c *Client) List(ctx context.Context, opts ListOptions) (files []File, err error) {
+	end, err := c.begin("list", &err)
+	if err != nil {
+		return nil, err
+	}
+	defer end()
+	sess, done, err := c.session(ctx, &err)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	return c.list(ctx, sess, opts.Dump)
+}
+
+func (c *Client) list(ctx context.Context, sess Session, dump io.Writer) ([]File, error) {
+	c.emit(ListStarted{})
+	files, err := sess.List(ctx, ListRequest{
+		Dump: dump, Note: c.note, Warn: c.warn,
+		Page:      func(n int, label string) { c.emit(ListPage{Page: n, Label: label}) },
+		Expanding: func(n int) { c.emit(SeriesExpanding{Count: n}) },
+	})
+	if err != nil {
+		return files, err
+	}
+	st := sess.Status()
+	c.emit(Listed{Files: files, StorageTotal: st.StorageTotal, StorageFree: st.StorageFree})
+	return files, nil
+}
+
+// Pull downloads files into opts.Dest/YYYY-MM-DD/, skipping those already there with
+// the same name and size. Interrupted downloads stay as <name>.part and resume on the
+// next pull. Stalled files are skipped and reported with ErrIncomplete.
+func (c *Client) Pull(ctx context.Context, opts PullOptions) (sum PullSummary, err error) {
+	end, err := c.begin("pull", &err)
+	if err != nil {
+		return sum, err
+	}
+	defer end()
+	if opts.Dest == "" {
+		return sum, errors.New("no destination folder")
+	}
+	dest, err := ExpandHome(opts.Dest)
+	if err != nil {
+		return sum, err
+	}
+	sess, done, err := c.session(ctx, &err)
+	if err != nil {
+		return sum, err
+	}
+	defer done()
+	files := opts.Files
+	if files == nil {
+		if files, err = c.list(ctx, sess, opts.Dump); err != nil {
+			return sum, err
+		}
+	}
+	items := pull.Plan(toManifest(files), dest, opts.WithProxies, opts.Since)
+	c.emit(PullPlanned{OnCamera: len(files), Considered: len(items), Dest: dest})
+
+	base, hc := sess.HTTP()
+	log := c.log.logger()
+	r := &pull.Runner{
+		F:      &download.Fetcher{C: &download.Client{Base: base, HTTP: hc, Log: log}},
+		Log:    log,
+		DryRun: opts.DryRun,
+		Note:   func(format string, a ...any) { c.note(fmt.Sprintf(format, a...)) },
+		OnSkip: func(it pull.Item, why pull.Skip) {
+			reason := map[pull.Skip]string{pull.SkipSameSize: SkipSameSize, pull.SkipUnknownSize: SkipUnknownSize, pull.SkipNoProxy: SkipNoProxy}[why]
+			c.emit(FileSkipped{Name: it.Name, Dest: it.Dest, Reason: reason})
+		},
+		OnStart: func(p pull.Progress) {
+			c.emit(FileStarted{Index: p.Index, Count: p.Count, Name: p.Item.Name, Dest: p.Item.Dest, Size: p.Size})
+		},
+		OnProgress: func(p pull.Progress) {
+			c.emit(FileProgress{Index: p.Index, Count: p.Count, Name: p.Item.Name, Done: p.Done, Size: p.Size,
+				BytesPerSec: p.Rate, AllDone: p.AllDone, AllTotal: p.AllTotal})
+		},
+		OnDone: func(p pull.Progress, d time.Duration) {
+			c.emit(FileDone{Index: p.Index, Count: p.Count, Name: p.Item.Name, Dest: p.Item.Dest, Bytes: p.Done, Elapsed: d})
+		},
+		OnFail: func(p pull.Progress, err error) {
+			c.emit(FileFailed{Index: p.Index, Count: p.Count, Name: p.Item.Name, Err: err.Error()})
+		},
+	}
+	s, err := r.Run(ctx, items)
+	sum = PullSummary{Saved: s.Saved, SavedBytes: s.SavedBytes, Skipped: s.Skipped, NoProxy: s.NoProxy, Failed: s.Failed}
+	c.emit(PullDone{Summary: sum})
+	if err == nil && len(sum.Failed) > 0 {
+		err = withKind(ErrIncomplete, fmt.Errorf("%d file(s) did not finish; pull again to resume them", len(sum.Failed)))
+	}
+	return sum, err
+}
+
+// ProbeOptions configure Probe.
+type ProbeOptions struct {
+	Listen time.Duration // how long to listen (default 15 s)
+	NoPing bool          // do not open a session; only listen
+}
+
+// Probe is a Bluetooth diagnostic: it connects to the camera and reports every frame
+// it sends (ProbeFrame events) for opts.Listen. Nothing is paired or changed.
+func (c *Client) Probe(ctx context.Context, opts ProbeOptions) (st ProbeStats, err error) {
+	end, err := c.begin("probe", &err)
+	if err != nil {
+		return st, err
+	}
+	defer end()
+	if opts.Listen <= 0 {
+		opts.Listen = 15 * time.Second
+	}
+	cam, err := c.find(ctx)
+	if err != nil {
+		return st, err
+	}
+	return c.t.Probe(ctx, cam, ProbeRequest{
+		Listen: opts.Listen, NoPing: opts.NoPing, Note: c.note,
+		Listening: func(d time.Duration) { c.emit(ProbeListening{Duration: d}) },
+		Frame:     func(f ProbeFrame) { c.emit(f) },
+	})
+}
+
+// localZoneName is the IANA name of the local time zone, from the /etc/localtime link
+// (macOS, Linux); elsewhere Go's name for the local zone.
+func localZoneName() string {
+	if p, err := os.Readlink("/etc/localtime"); err == nil {
+		if i := strings.Index(p, "zoneinfo/"); i >= 0 {
+			return p[i+len("zoneinfo/"):]
+		}
+	}
+	return time.Local.String()
+}

@@ -3,6 +3,7 @@ package pull
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -84,8 +85,14 @@ func TestRunSkipsProbesAndFetches(t *testing.T) {
 	os.WriteFile(filepath.Join(dest, "2026-12-01", "DJI_20261201023127_0074_D.MP4"), data["DCIM/DJI_001/DJI_20261201023127_0074_D.MP4"], 0o644)
 
 	var out bytes.Buffer
+	var done, skipped []string
 	nosleep := func(context.Context, time.Duration) error { return nil }
-	r := &Runner{F: &download.Fetcher{C: c, Sleep: nosleep}, Out: &out, Sleep: nosleep}
+	r := &Runner{F: &download.Fetcher{C: c, Sleep: nosleep}, Note: noteTo(&out), Sleep: nosleep,
+		OnDone: func(p Progress, _ time.Duration) {
+			done = append(done, fmt.Sprintf("%d/%d %s %d", p.Index, p.Count, p.Item.Name, p.Done))
+		},
+		OnSkip: func(it Item, why Skip) { skipped = append(skipped, fmt.Sprintf("%s %d", it.Name, why)) },
+	}
 	s, err := r.Run(context.Background(), Plan(files(), dest, true, time.Time{}))
 	if err != nil {
 		t.Fatal(err)
@@ -101,6 +108,12 @@ func TestRunSkipsProbesAndFetches(t *testing.T) {
 		if got, _ := os.ReadFile(filepath.Join(dest, p)); !bytes.Equal(got, b) {
 			t.Errorf("%s: %d bytes", p, len(got))
 		}
+	}
+	if want := "1/4 DJI_20261204144000_0118_D.MP4 3000"; len(done) != 4 || done[0] != want {
+		t.Errorf("OnDone %q", done)
+	}
+	if want := []string{"DJI_20261201023127_0074_D.LRF 2", "DJI_20261204144000_0118_D.LRF 2", "DJI_20261201023127_0074_D.MP4 0"}; strings.Join(skipped, ",") != strings.Join(want, ",") {
+		t.Errorf("OnSkip %q", skipped)
 	}
 	if !strings.Contains(out.String(), "size check (>4 GiB field) DJI_20261208164403_0133_D.MP4: manifest u64 candidate 5000, HTTP 5000: MATCH") {
 		t.Errorf("no size check line:\n%s", out.String())
@@ -127,7 +140,7 @@ func TestDryRunWritesNothing(t *testing.T) {
 	c, reqs := server(t, map[string][]byte{"DCIM/DJI_001/DJI_20261208164403_0133_D.MP4": make([]byte, 5000)})
 	dest := t.TempDir()
 	var out bytes.Buffer
-	r := &Runner{F: &download.Fetcher{C: c}, Out: &out, DryRun: true}
+	r := &Runner{F: &download.Fetcher{C: c}, Note: noteTo(&out), DryRun: true}
 	if _, err := r.Run(context.Background(), Plan(files()[2:3], dest, false, time.Time{})); err != nil {
 		t.Fatal(err)
 	}
@@ -139,13 +152,6 @@ func TestDryRunWritesNothing(t *testing.T) {
 	}
 }
 
-func TestEndLine(t *testing.T) {
-	var out bytes.Buffer
-	r := &Runner{Out: &out}
-	r.progress("[1/2] x 21%")
-	r.EndLine()
-	r.EndLine()
-	if out.String() != "\r\x1b[K[1/2] x 21%\n" {
-		t.Fatalf("%q", out.String())
-	}
+func noteTo(w *bytes.Buffer) func(string, ...any) {
+	return func(format string, a ...any) { fmt.Fprintf(w, "  "+format+"\n", a...) }
 }

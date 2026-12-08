@@ -1,0 +1,181 @@
+# osmo-sync JSON events
+
+With `--json`, osmo-sync prints one JSON object per line on stdout instead of text. Each object is one
+event from package `pkg/osmo` (the Go type is named in brackets). Diagnostics such as the debug log path
+still go to stderr.
+
+Every object has:
+
+| field | type | |
+|---|---|---|
+| `type` | string | the event type, below |
+| `time` | string | when it was printed, RFC 3339 with nanoseconds |
+
+All other fields belong to the event. Conventions:
+
+- Durations are integers in nanoseconds; their names end in `_ns`.
+- Sizes are integers in bytes.
+- Times are RFC 3339 strings in the computer's zone. The camera writes times in its own clock.
+- Fields marked "omitted" are left out when empty or zero.
+- The camera's Wi-Fi password never appears in any event.
+
+Consumers should ignore unknown types and fields: new ones may be added.
+
+## Objects used inside events
+
+**Camera**
+
+| field | type | |
+|---|---|---|
+| `name` | string | advertised Bluetooth name, e.g. `OsmoAction` |
+| `id` | string | OS address: a per-host UUID on macOS, the MAC elsewhere |
+| `rssi` | int | signal strength, dBm |
+| `model_id` | int | model id from the advertisement (`21` = Osmo Action 5 Pro), 0 if unknown |
+| `model` | string | model name, e.g. `OsmoAction5Pro` |
+
+**File**
+
+| field | type | |
+|---|---|---|
+| `name` | string | file name |
+| `path` | string | path on the camera, e.g. `DCIM/DJI_001/DJI_20261204144000_0118_D.MP4` |
+| `ext` | string | upper-case extension |
+| `kind` | string | `photo`, `video`, `panorama` or `unknown` |
+| `storage` | string | `sd`, `internal` or `unknown` |
+| `size` | int | bytes; 0 when the list does not give it (files over 4 GiB) |
+| `size_hint` | int | omitted; a candidate size for files over 4 GiB |
+| `duration_ns` | int | omitted; video length |
+| `taken` | string | omitted; capture time (from the name, else the file time) |
+| `modified` | string | omitted; file time from the camera's list |
+| `proxy_ext` | string | omitted; extension of a proxy the list names |
+| `series` | string | omitted; base name shared by a burst, interval series or looping recording |
+| `series_index` | int | omitted; position in the series, from 1 |
+
+**Battery**: `percent` (int), `millivolts` (int), `milliamps` (int, negative while discharging).
+
+**PullSummary**: `saved` (int), `saved_bytes` (int), `skipped` (int, already downloaded), `no_proxy`
+(int, videos without a proxy), `failed` (array of file names, omitted).
+
+## Events
+
+### Finding and pairing
+
+| type | fields | when |
+|---|---|---|
+| `scan_started` [ScanStarted] | `timeout_ns`, `find` (bool: looking for the one camera to use) | a Bluetooth scan begins |
+| `camera_found` [CameraFound] | `camera`, `selected` (bool: the camera that will be used), `identified` (bool: matched by model or name, not just the only one) | a camera is seen |
+| `pairing_started` [PairingStarted] | `identity` (`own identifier` or `shared identifier`), `explicit` (bool: `pair` command) | Bluetooth pairing and wake-up begin |
+| `pairing_approval_needed` [ApprovalNeeded] | `timeout_ns` | the user must confirm on the camera screen |
+| `paired` [Paired] | `camera`, `state` (`already_paired`, `approved`), `ssid` (omitted) | pairing concluded |
+| `battery` [BatteryRead] | `battery` | the battery was read |
+
+### Connection
+
+| type | fields | when |
+|---|---|---|
+| `wifi_connecting` [WiFiConnecting] | `ssid`, `interface` | joining the camera's access point |
+| `wifi_connected` [WiFiConnected] | `ssid`, `address` | on the camera's network: **no internet from here until `wifi_restored`** |
+| `datalink_opening` [DatalinkOpening] | | opening the camera's UDP datalink |
+| `connected` [Connected] | `camera`, `playback` (bool: the camera confirmed playback mode) | ready to list and download |
+| `wifi_restoring` [WiFiRestoring] | | leaving the camera's network |
+| `wifi_restored` [WiFiRestored] | `error` (omitted on success) | Wi-Fi is back, or why not |
+| `disconnected` [Disconnected] | | the session is closed |
+
+### Listing
+
+| type | fields | when |
+|---|---|---|
+| `list_started` [ListStarted] | | reading the media list begins |
+| `list_page` [ListPage] | `page` (from 1), `label` | a page of the list is requested |
+| `series_expanding` [SeriesExpanding] | `count` | series are being expanded into their files |
+| `listed` [Listed] | `files` (array of File), `storage_total`, `storage_free` (bytes of the active storage, 0 if unknown) | the list is complete; this is the result of `list` |
+
+### Downloading
+
+| type | fields | when |
+|---|---|---|
+| `pull_planned` [PullPlanned] | `on_camera`, `considered`, `dest` | the files to consider are known |
+| `file_started` [FileStarted] | `index`, `count`, `name`, `dest`, `size` | a download begins (`index` counts from 1) |
+| `file_progress` [FileProgress] | `index`, `count`, `name`, `done`, `size`, `bytes_per_sec`, `all_done`, `all_total` | at most every 200 ms per file |
+| `file_done` [FileDone] | `index`, `count`, `name`, `dest`, `bytes`, `elapsed_ns` | a file is saved |
+| `file_skipped` [FileSkipped] | `name`, `dest`, `reason`: `same_size` (already downloaded), `unknown_size` (a local copy exists, the camera gives no size), `no_proxy` (no `.LRF` on the camera) | a file is not downloaded |
+| `file_failed` [FileFailed] | `index`, `count`, `name`, `error` | a download stalled; `<dest>.part` is kept and resumes on the next pull |
+| `pull_done` [PullDone] | `summary` (PullSummary) | the pull is over; this is the result of `pull` and `sync` |
+
+### Diagnostics and messages
+
+| type | fields | when |
+|---|---|---|
+| `probe_listening` [ProbeListening] | `duration_ns` | `probe` starts listening |
+| `probe_frame` [ProbeFrame] | `at_ns` (since the link came up), `char` (`fff4`/`fff5`), `desc`, `note` (omitted) | `probe` received a frame |
+| `note` [Note] | `message` | a detail line, as printed in text mode |
+| `warning` [Warning] | `message` | something went wrong but the operation goes on |
+| `error` [Failure] | `op`, `error`, `kind`, `hint` (omitted) | an operation failed; see below |
+
+### Command results
+
+`list` ends with `listed` and `pull`/`sync` with `pull_done`. The other commands end with a `result` object
+that is not a core event:
+
+```json
+{"type":"result","time":"…","command":"scan","result":{"cameras":[…],"others":3}}
+```
+
+| `command` | `result` |
+|---|---|
+| `scan` | `cameras` (array of Camera), `others` (int: other Bluetooth devices, never named) |
+| `pair` | `camera`, `state`, `ssid`, `password_length`, `config_path` |
+| `probe` | `received`, `replies`, `invalid`, `session_reply`, `session_opened` |
+| `status` (from `session`, every 5 s) | `playback_known`, `playback`, `storage_total`, `storage_free`, `battery` (omitted) |
+
+## Errors
+
+A failed command prints an `error` object and exits with status 1, or 130 if it was interrupted.
+`kind` is stable and meant for programs; `error` and `hint` are for people.
+
+| `kind` | meaning |
+|---|---|
+| `bluetooth_unauthorized` | the OS denied Bluetooth access |
+| `bluetooth_unavailable` | Bluetooth is off or missing |
+| `camera_not_found` | no camera, or none matching `--camera` |
+| `several_cameras` | more than one camera and none named |
+| `camera_disconnected` | the Bluetooth link dropped |
+| `no_pair_reply` | the camera did not answer pairing |
+| `pairing_timeout` | pairing was not confirmed on the camera in time |
+| `pairing_rejected` | pairing was declined on the camera |
+| `no_credentials` | the camera did not hand out its Wi-Fi credentials |
+| `wifi_unsupported` | no Wi-Fi backend on this OS |
+| `wifi_join_failed` | could not join the camera's access point |
+| `wifi_restore_failed` | Wi-Fi could not be put back; pick a network by hand |
+| `datalink_unavailable` | the camera's datalink did not come up |
+| `session_expired` | the camera stopped answering |
+| `not_enough_space` | the destination is too small |
+| `incomplete` | some files stalled; pull again to resume |
+| `busy` | another operation was running |
+| `canceled` | interrupted (Ctrl-C) |
+| `timeout` | a deadline passed |
+| `error` | anything else |
+
+## Example
+
+`osmo-sync --json sync`, abridged:
+
+```json
+{"type":"scan_started","time":"2026-12-08T22:30:01.1+07:00","timeout_ns":10000000000,"find":true}
+{"type":"camera_found","time":"…","camera":{"name":"OsmoAction","id":"…","rssi":-52,"model_id":21,"model":"OsmoAction5Pro"},"selected":true,"identified":true}
+{"type":"pairing_started","time":"…","identity":"own identifier","explicit":false}
+{"type":"paired","time":"…","camera":{…},"state":"already_paired","ssid":"OsmoAction"}
+{"type":"wifi_connecting","time":"…","ssid":"OsmoAction","interface":"en0"}
+{"type":"wifi_connected","time":"…","ssid":"OsmoAction","address":"192.168.2.132"}
+{"type":"connected","time":"…","camera":{…},"playback":true}
+{"type":"listed","time":"…","files":[…],"storage_total":…,"storage_free":…}
+{"type":"pull_planned","time":"…","on_camera":49,"considered":49,"dest":"/Users/me/Movies/Osmo"}
+{"type":"file_skipped","time":"…","name":"DJI_20261201023127_0074_D.MP4","dest":"…","reason":"same_size"}
+{"type":"file_started","time":"…","index":1,"count":1,"name":"DJI_20261208211611_0137_D.MP4","dest":"…","size":30011523}
+{"type":"file_progress","time":"…","index":1,"count":1,"name":"DJI_20261208211611_0137_D.MP4","done":15728640,"size":30011523,"bytes_per_sec":83886080,"all_done":15728640,"all_total":30011523}
+{"type":"file_done","time":"…","index":1,"count":1,"name":"DJI_20261208211611_0137_D.MP4","dest":"…","bytes":30011523,"elapsed_ns":360000000}
+{"type":"pull_done","time":"…","summary":{"saved":1,"saved_bytes":30011523,"skipped":48,"no_proxy":0}}
+{"type":"wifi_restoring","time":"…"}
+{"type":"wifi_restored","time":"…"}
+{"type":"disconnected","time":"…"}
+```

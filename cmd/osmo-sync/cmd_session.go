@@ -5,10 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"time"
-
-	"osmo-sync/internal/datalink"
-	"osmo-sync/internal/debuglog"
-	"osmo-sync/internal/duml"
 )
 
 func init() {
@@ -19,26 +15,44 @@ func init() {
 		setup: func(fs *flag.FlagSet) {
 			fs.DurationVar(&hold, "hold", 15*time.Second, "how long to hold playback mode")
 		},
-		run: func(ctx context.Context, g *globals, log *debuglog.Logger, _ []string) error {
-			return withCamera(ctx, g, log, func(ctx context.Context, s *datalink.Session) error {
-				fmt.Printf("holding playback mode for %s...\n", hold)
-				end := time.Now().Add(hold)
-				return s.Hold(ctx, func(tick int, _ []datalink.Datagram) ([]duml.Frame, bool) {
-					if tick%10 == 0 {
-						st := s.Status
-						pb := "unknown"
-						if st.Playback != nil {
-							pb = fmt.Sprint(*st.Playback)
-						}
-						bat := ""
-						if st.HaveBattery {
-							bat = ", " + st.Battery.String()
-						}
-						fmt.Printf("  status: playback=%s, storage %d / %d MiB free%s\n", pb, st.StorageFree, st.StorageTotal, bat)
+		run: func(ctx context.Context, a *app, _ []string) (err error) {
+			c, err := a.client(0)
+			if err != nil {
+				return err
+			}
+			if err := c.Connect(ctx); err != nil {
+				return err
+			}
+			defer func() {
+				if rerr := c.Disconnect(); rerr != nil && err == nil {
+					err = rerr
+				}
+			}()
+			a.say("holding playback mode for %s...", hold)
+			end := time.After(hold)
+			tick := time.NewTicker(5 * time.Second) // about every 10 hold-loop ticks
+			defer tick.Stop()
+			for {
+				if st, ok := c.Status(); ok {
+					a.result("status", st)
+					pb := "unknown"
+					if st.PlaybackKnown {
+						pb = fmt.Sprint(st.Playback)
 					}
-					return nil, time.Now().After(end)
-				})
-			})
+					bat := ""
+					if st.Battery != nil {
+						bat = ", " + st.Battery.String()
+					}
+					a.say("  status: playback=%s, storage %d / %d MiB free%s", pb, st.StorageFree>>20, st.StorageTotal>>20, bat)
+				}
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-end:
+					return nil
+				case <-tick.C:
+				}
+			}
 		},
 	})
 }

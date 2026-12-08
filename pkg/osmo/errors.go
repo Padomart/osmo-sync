@@ -1,0 +1,141 @@
+package osmo
+
+import (
+	"context"
+	"errors"
+
+	"osmo-sync/internal/ble"
+	"osmo-sync/internal/datalink"
+	"osmo-sync/internal/pull"
+	"osmo-sync/internal/wifi"
+)
+
+// Errors returned by a Client match one of these with errors.Is. The message of the
+// returned error says what happened in detail; Hint suggests what to do.
+var (
+	// ErrBluetoothUnauthorized: the OS denied Bluetooth access to this process.
+	ErrBluetoothUnauthorized = errors.New("bluetooth access not authorized")
+	// ErrBluetoothUnavailable: Bluetooth is off or there is no adapter.
+	ErrBluetoothUnavailable = errors.New("bluetooth unavailable")
+	// ErrCameraNotFound: no camera, or none matching Options.Camera, was seen.
+	ErrCameraNotFound = errors.New("camera not found")
+	// ErrSeveralCameras: more than one camera was seen and none was named.
+	ErrSeveralCameras = errors.New("several cameras found")
+	// ErrCameraDisconnected: the Bluetooth link dropped.
+	ErrCameraDisconnected = errors.New("camera disconnected")
+	// ErrNoPairReply: the camera did not answer the pairing request.
+	ErrNoPairReply = errors.New("camera did not answer pairing")
+	// ErrPairingTimeout: the user did not confirm pairing on the camera in time.
+	ErrPairingTimeout = errors.New("pairing not confirmed in time")
+	// ErrPairingRejected: the request was declined on the camera.
+	ErrPairingRejected = errors.New("pairing rejected")
+	// ErrNoCredentials: the camera did not hand out its Wi-Fi SSID and password.
+	ErrNoCredentials = errors.New("camera did not return its Wi-Fi credentials")
+	// ErrWiFiUnsupported: this OS has no Wi-Fi backend.
+	ErrWiFiUnsupported = errors.New("Wi-Fi switching not supported on this OS")
+	// ErrWiFiJoin: this computer could not join the camera's access point.
+	ErrWiFiJoin = errors.New("could not join the camera's Wi-Fi")
+	// ErrWiFiRestore: Wi-Fi could not be put back as it was.
+	ErrWiFiRestore = errors.New("could not restore Wi-Fi")
+	// ErrDatalink: the camera's UDP datalink did not come up.
+	ErrDatalink = errors.New("camera datalink unavailable")
+	// ErrSessionExpired: the camera stopped answering an open session.
+	ErrSessionExpired = errors.New("camera session no longer answering")
+	// ErrNotEnoughSpace: the destination cannot hold the files to download.
+	ErrNotEnoughSpace = errors.New("not enough disk space")
+	// ErrIncomplete: some downloads stalled; they resume on the next pull.
+	ErrIncomplete = errors.New("some files did not finish")
+	// ErrBusy: another operation of the same Client is running.
+	ErrBusy = errors.New("another operation is running")
+)
+
+// kindError attaches a sentinel to an error without changing its message.
+type kindError struct{ kind, err error }
+
+func (e *kindError) Error() string   { return e.err.Error() }
+func (e *kindError) Unwrap() []error { return []error{e.kind, e.err} }
+
+func withKind(kind, err error) error {
+	if err == nil || errors.Is(err, kind) {
+		return err
+	}
+	return &kindError{kind, err}
+}
+
+// classify maps errors of the internal packages to this package's sentinels.
+func classify(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, ble.ErrNotAuthorized):
+		return withKind(ErrBluetoothUnauthorized, err)
+	case errors.Is(err, ble.ErrUnavailable):
+		return withKind(ErrBluetoothUnavailable, err)
+	case errors.Is(err, ble.ErrNoPairReply):
+		return withKind(ErrNoPairReply, err)
+	case errors.Is(err, ble.ErrApprovalWait):
+		return withKind(ErrPairingTimeout, err)
+	case errors.Is(err, ble.ErrPairRejected):
+		return withKind(ErrPairingRejected, err)
+	case errors.Is(err, ble.ErrNoCreds):
+		return withKind(ErrNoCredentials, err)
+	case errors.Is(err, ble.ErrLinkLost):
+		return withKind(ErrCameraDisconnected, err)
+	case errors.Is(err, wifi.ErrUnsupported):
+		return withKind(ErrWiFiUnsupported, err)
+	case errors.Is(err, datalink.ErrNoHandshake):
+		return withKind(ErrDatalink, err)
+	}
+	var space *pull.SpaceError
+	if errors.As(err, &space) {
+		return withKind(ErrNotEnoughSpace, err)
+	}
+	return err
+}
+
+var kinds = []struct {
+	err  error
+	name string
+	hint string
+}{
+	{ErrBluetoothUnauthorized, "bluetooth_unauthorized", "Allow Bluetooth for the app osmo-sync runs in. On macOS: System Settings → Privacy & Security → Bluetooth, enable your terminal, then restart it."},
+	{ErrBluetoothUnavailable, "bluetooth_unavailable", "Turn Bluetooth on. On Linux, check that bluetoothd is running and the adapter is powered."},
+	{ErrCameraNotFound, "camera_not_found", "Switch the camera on and enable its wireless connection, and make sure no phone running DJI Mimo is connected to it."},
+	{ErrSeveralCameras, "several_cameras", "Choose the camera by part of its name or by its ID."},
+	{ErrCameraDisconnected, "camera_disconnected", "Keep the camera close and switched on, then try again."},
+	{ErrNoPairReply, "no_pair_reply", "Try again. If it keeps failing, pair with the shared identifier."},
+	{ErrPairingTimeout, "pairing_timeout", "Confirm the pairing request on the camera screen when it appears."},
+	{ErrPairingRejected, "pairing_rejected", "The request was declined on the camera. Pair again and confirm it."},
+	{ErrNoCredentials, "no_credentials", "Pair again; the camera hands out its Wi-Fi password after pairing."},
+	{ErrWiFiUnsupported, "wifi_unsupported", "Wi-Fi switching works on macOS, Linux (NetworkManager) and Windows."},
+	{ErrWiFiJoin, "wifi_join_failed", "The camera may still be starting its access point: try again, or allow more time for joining its Wi-Fi."},
+	{ErrWiFiRestore, "wifi_restore_failed", "Pick your usual Wi-Fi network by hand, or name it as the home network next time."},
+	{ErrDatalink, "datalink_unavailable", "Switch the camera off and on, then try again."},
+	{ErrSessionExpired, "session_expired", "Try again. If it repeats, switch the camera off and on."},
+	{ErrNotEnoughSpace, "not_enough_space", "Free some space or choose another destination folder."},
+	{ErrIncomplete, "incomplete", "Run the pull again: unfinished files resume from their .part files."},
+	{ErrBusy, "busy", "Wait for the running operation to finish or cancel it."},
+	{context.Canceled, "canceled", ""},
+	{context.DeadlineExceeded, "timeout", ""},
+}
+
+// ErrorKind names the kind of err for machines, e.g. "camera_not_found", "canceled",
+// or "error" if it matches none of this package's errors.
+func ErrorKind(err error) string {
+	for _, k := range kinds {
+		if errors.Is(err, k.err) {
+			return k.name
+		}
+	}
+	return "error"
+}
+
+// Hint is advice for the user on how to get past err, "" if there is none.
+func Hint(err error) string {
+	for _, k := range kinds {
+		if errors.Is(err, k.err) {
+			return k.hint
+		}
+	}
+	return ""
+}

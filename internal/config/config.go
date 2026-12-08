@@ -96,8 +96,15 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	return load(dir, true)
+}
+
+// LoadDir is Load from config.json in dir. It never moves a legacy config there.
+func LoadDir(dir string) (*Config, error) { return load(dir, false) }
+
+func load(dir string, migrate bool) (*Config, error) {
 	c := &Config{path: filepath.Join(dir, "config.json")}
-	if _, err := os.Stat(c.path); errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Stat(c.path); migrate && errors.Is(err, fs.ErrNotExist) {
 		if _, err := migrateLegacy(c.path); err != nil {
 			return nil, fmt.Errorf("moving the config to %s: %w", c.path, err)
 		}

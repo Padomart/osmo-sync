@@ -1,6 +1,7 @@
 # Captured DUML frames, one per line: <name> <hex>. Test data for the duml and
 # safety tests. Names say what the frame does; the safety test classifies each one.
 # ble-connect-wifi has its password replaced by 'x' bytes.
+# Third-party test data: see THIRD_PARTY_LICENSES at the repository root.
 
 list-query-sd 553704f9020100a04000264a002a10010000000000010000002d000d0100ffffffffffffffff0001000000000000000000000000008185
 list-release-sd 551b0475020100a04000264a040e10010000000000010000008d86

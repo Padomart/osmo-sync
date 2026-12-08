@@ -1,15 +1,46 @@
 osmo-sync — third-party notices
 ================================
 
-osmo-sync is an independent Go implementation. It contains no source code copied
-from the projects below, but its knowledge of the DJI Osmo wire protocol (DUML
-framing, CRC parameters, BLE pairing flow, UDP datalink, media-list format) comes
-from them. Their licenses are reproduced here as attribution.
+osmo-sync is an independent implementation written in Go. Its knowledge of the DJI
+Osmo wire protocol (DUML framing, CRC parameters, BLE pairing flow, UDP datalink,
+media-list format) comes from Osmosis, which in turn builds on dji-remote. No program
+source code from either project is included, but osmo-sync does contain material
+copied from them, listed below. Their licenses are reproduced in full.
+
+Material copied byte for byte
+-----------------------------
+
+- internal/manifest/testdata/models/*.bin and *.bin.golden.txt
+  Captured media-list dumps from other Osmo models and their expected decodes, copied
+  unchanged from Osmosis, app/src/test/resources/manifests/ and
+  app/src/test/resources/manifests/golden/ (34 files). The README.md in that
+  directory is osmo-sync's own.
+
+- internal/duml/testdata/frames.txt
+  The 39 DUML frames (the hex strings) are copied from the Osmosis documentation,
+  MEDIA_PROTOCOL.md. The frame names and comments in the file are osmo-sync's own.
+
+Material derived from the projects
+----------------------------------
+
+- internal/duml/crc.go: the CRC8 and CRC16 parameters (reflected init 0x77 / poly
+  0x8C and init 0x3692 / poly 0x8408, with their unreflected equivalents) are taken
+  from DjiCrc, which Osmosis vendors from dji-remote under the MIT License. The CRC
+  code and its lookup tables are osmo-sync's own: the tables are generated at start-up
+  from these parameters, not copied.
+
+- internal/config (SharedIdentifier): the well-known 32-character pairing identifier
+  used by --shared-identifier is the default identifier of Osmosis and dji-remote.
+
+- The protocol description in docs/PROTOCOL.md and the constants throughout the code
+  are based on the Osmosis documentation and sources, checked against an Osmo Action
+  5 Pro where marked as verified.
 
 --------------------------------------------------------------------------------
 Osmosis — https://github.com/KonradIT/osmosis
-Used as the protocol reference (MEDIA_PROTOCOL.md, docs/, app/ sources),
-commit 0de3bfc763360c8d03ad202e32fc66f85f108ec5.
+Used as the protocol reference (MEDIA_PROTOCOL.md, docs/, app/ sources) and as the
+source of the test data listed above, commit
+0de3bfc763360c8d03ad202e32fc66f85f108ec5.
 --------------------------------------------------------------------------------
 
 MIT License
@@ -36,7 +67,29 @@ SOFTWARE.
 
 --------------------------------------------------------------------------------
 dji-remote — https://github.com/dimadesu/dji-remote
-Osmosis vendors its DUML CRC and frame classes (DjiCrc, DjiMessage) from this
-project under the MIT License, as stated in the headers of those files. The CRC
-parameters used in osmo-sync (internal/duml/crc.go) originate there. See the
-upstream repository for its copyright notice; the MIT terms are the same as above.
+Origin of the DjiCrc and DjiMessage code that Osmosis vendors, and with it of the
+CRC parameters and the shared pairing identifier described above. License text from
+the repository's LICENSE file, commit fc16e9c0e7f25fc4756500b847a3e5da7e36af45.
+--------------------------------------------------------------------------------
+
+MIT License
+
+Copyright (c) 2026 Dmytro Antonov
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

@@ -1,0 +1,29 @@
+# Upstream reference (Osmosis, MIT) — cloned locally into ./reference, never committed
+/reference/
+
+# Build output
+/bin/
+/dist/
+/osmo-sync
+
+# Go test / coverage artifacts
+*.test
+*.out
+coverage.*
+
+# Debug logs (contain BLE/UDP hex dumps; Wi-Fi password is redacted, but keep them out of git anyway)
+*.log
+/logs/
+
+# Partial downloads, if a run ever targets the repo dir
+*.part
+
+# Local config / secrets (the real config lives in ~/.config/osmo-sync, mode 0600)
+.env
+*.local
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp

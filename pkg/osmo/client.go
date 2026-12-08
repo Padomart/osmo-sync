@@ -112,7 +112,7 @@ type Client struct {
 
 	busy sync.Mutex // held by the running operation
 
-	mu   sync.Mutex // guards conn
+	mu   sync.Mutex // guards conn and writes to cfg
 	conn *connection
 }
 
@@ -253,6 +253,8 @@ func (c *Client) wakeRequest(id string, keepOpen bool) WakeRequest {
 }
 
 func (c *Client) save(cam Camera, id string, res WakeResult) error {
+	c.mu.Lock() // History reads the config at any time
+	defer c.mu.Unlock()
 	cc := c.cfg.Camera(cam.ID)
 	cc.Name = cam.Name
 	cc.Identifier = id
@@ -330,7 +332,7 @@ func (c *Client) Connect(ctx context.Context) (err error) {
 	return c.connect(ctx)
 }
 
-func (c *Client) connect(ctx context.Context) (err error) {
+func (c *Client) connect(ctx context.Context) error {
 	if c.Connected() {
 		return nil
 	}
@@ -338,6 +340,10 @@ func (c *Client) connect(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	return c.connectTo(ctx, cam)
+}
+
+func (c *Client) connectTo(ctx context.Context, cam Camera) (err error) {
 	conn := &connection{cam: cam}
 	defer func() {
 		if err != nil {
@@ -355,7 +361,9 @@ func (c *Client) connect(ctx context.Context) (err error) {
 	if w.Pair != NotPaired {
 		c.emit(Paired{Camera: cam, State: w.Pair, SSID: w.SSID})
 	}
-	saved := c.cfg.Camera(cam.ID)
+	c.mu.Lock()
+	saved := *c.cfg.Camera(cam.ID)
+	c.mu.Unlock()
 	switch {
 	case err == nil:
 		if err := c.save(cam, id, w); err != nil {
@@ -444,13 +452,22 @@ func (c *Client) teardown(conn *connection) error {
 // session connects if needed. The returned func disconnects again if this call
 // connected, and folds a Wi-Fi restore error into *err.
 func (c *Client) session(ctx context.Context, err *error) (Session, func(), error) {
+	return c.sessionTo(ctx, nil, err)
+}
+
+// sessionTo is session; cam, if set, is the camera to connect to (already found).
+func (c *Client) sessionTo(ctx context.Context, cam *Camera, err *error) (Session, func(), error) {
 	c.mu.Lock()
 	conn := c.conn
 	c.mu.Unlock()
 	if conn != nil {
 		return conn.sess, func() {}, nil
 	}
-	if e := c.connect(ctx); e != nil {
+	connect := c.connect
+	if cam != nil {
+		connect = func(ctx context.Context) error { return c.connectTo(ctx, *cam) }
+	}
+	if e := connect(ctx); e != nil {
 		return nil, nil, e
 	}
 	c.mu.Lock()
@@ -538,10 +555,17 @@ func (c *Client) Pull(ctx context.Context, opts PullOptions) (sum PullSummary, e
 		return sum, err
 	}
 	defer done()
-	files := opts.Files
+	sum, _, err = c.pull(ctx, sess, dest, opts)
+	return sum, err
+}
+
+// pull is Pull on an open session, into the expanded dest. It also returns the files
+// that were considered: the camera's list when opts.Files is nil.
+func (c *Client) pull(ctx context.Context, sess Session, dest string, opts PullOptions) (sum PullSummary, files []File, err error) {
+	files = opts.Files
 	if files == nil {
 		if files, err = c.list(ctx, sess, opts.Dump); err != nil {
-			return sum, err
+			return sum, files, err
 		}
 	}
 	items := pull.Plan(toManifest(files), dest, opts.WithProxies, opts.Since)
@@ -578,7 +602,117 @@ func (c *Client) Pull(ctx context.Context, opts PullOptions) (sum PullSummary, e
 	if err == nil && len(sum.Failed) > 0 {
 		err = withKind(ErrIncomplete, fmt.Errorf("%d file(s) did not finish; pull again to resume them", len(sum.Failed)))
 	}
-	return sum, err
+	return sum, files, err
+}
+
+// SyncOptions configure Sync.
+type SyncOptions struct {
+	// Dest: as in PullOptions.
+	Dest string
+	// Since takes files taken from this time on, instead of those new since the last
+	// sync.
+	Since time.Time
+	// All takes every file on the camera, instead of those new since the last sync.
+	All bool
+	// WithProxies, DryRun, Dump: as in PullOptions.
+	WithProxies bool
+	DryRun      bool
+	Dump        io.Writer
+}
+
+// SyncHistory is what the config remembers about the last successful sync with a
+// camera. Zero if there was none.
+type SyncHistory struct {
+	// LastSync is when it ended, in this computer's clock.
+	LastSync time.Time `json:"last_sync,omitzero"`
+	// Through is the capture time of the newest file on the camera then, in the
+	// camera's clock.
+	Through time.Time `json:"through,omitzero"`
+}
+
+// History returns the sync history of the camera with this ID (Camera.ID).
+func (c *Client) History(id string) SyncHistory {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if cc := c.cfg.Cameras[id]; cc != nil {
+		return SyncHistory{LastSync: cc.LastSync, Through: cc.SyncedThrough}
+	}
+	return SyncHistory{}
+}
+
+// Sync downloads what is new on the camera since the last successful sync with it
+// and, when everything arrived, records this sync in the config. It finds, pairs,
+// connects and disconnects as Pull does.
+//
+// New means taken at or after the capture time of the newest file the camera had at
+// the last sync. That time comes from the camera's own clock, so a camera clock that
+// is off does not make files go missing. With no history for the camera, Sync fails
+// with ErrNoSyncHistory before joining its Wi-Fi, unless opts.Since or opts.All says
+// where to start. Files already in Dest are skipped as in Pull, so overlap is harmless.
+func (c *Client) Sync(ctx context.Context, opts SyncOptions) (sum PullSummary, err error) {
+	end, err := c.begin("sync", &err)
+	if err != nil {
+		return sum, err
+	}
+	defer end()
+	if opts.Dest == "" {
+		return sum, errors.New("no destination folder")
+	}
+	dest, err := ExpandHome(opts.Dest)
+	if err != nil {
+		return sum, err
+	}
+	var cam Camera
+	c.mu.Lock()
+	if c.conn != nil {
+		cam = c.conn.cam
+	}
+	c.mu.Unlock()
+	if cam.ID == "" {
+		if cam, err = c.find(ctx); err != nil {
+			return sum, err
+		}
+	}
+	hist := c.History(cam.ID)
+	since := opts.Since
+	switch {
+	case opts.All:
+		since = time.Time{}
+	case since.IsZero() && hist.Through.IsZero():
+		return sum, withKind(ErrNoSyncHistory, fmt.Errorf("no earlier sync with %s is recorded", cam.Name))
+	case since.IsZero():
+		since = hist.Through
+	}
+	c.emit(SyncSince{Camera: cam, Since: since, LastSync: hist.LastSync, Through: hist.Through})
+
+	sess, done, err := c.sessionTo(ctx, &cam, &err)
+	if err != nil {
+		return sum, err
+	}
+	defer done()
+	sum, files, err := c.pull(ctx, sess, dest, PullOptions{Since: since, WithProxies: opts.WithProxies,
+		DryRun: opts.DryRun, Dump: opts.Dump})
+	if err != nil || opts.DryRun {
+		return sum, err
+	}
+	through := hist.Through
+	for _, f := range files {
+		if f.Taken.After(through) {
+			through = f.Taken
+		}
+	}
+	c.mu.Lock()
+	cc := c.cfg.Camera(cam.ID)
+	if cc.Name == "" {
+		cc.Name = cam.Name
+	}
+	cc.LastSync, cc.SyncedThrough = time.Now(), through
+	serr := c.cfg.Save()
+	c.mu.Unlock()
+	if serr != nil {
+		c.warn(fmt.Sprintf("could not record this sync (%v); the next sync starts from the previous one", serr))
+	}
+	return sum, nil
 }
 
 // ProbeOptions configure Probe.

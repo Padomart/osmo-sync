@@ -108,7 +108,7 @@ While `list` or `pull` runs, your computer is off your network and on the camera
 | `pair` | pairs (one on-screen confirmation the first time) and saves the camera's Wi-Fi SSID and password |
 | `list` | lists files on the SD card and internal storage: date, size, duration, path |
 | `pull` | downloads what is not on disk yet into `<dest>/YYYY-MM-DD/` |
-| `sync [--dest DIR] [--with-lrf]` | the whole routine in one go: find the camera, pair if needed, download everything new, restore Wi-Fi |
+| `sync [--dest DIR] [--since DATE \| --all] [--with-lrf] [--dry-run]` | the whole routine in one go: find the camera, pair if needed, download what is new since the last sync, restore Wi-Fi |
 | `probe`, `session` | diagnostics: BLE only / the whole path up to playback mode, without downloading |
 
 ### `pull`
@@ -141,6 +141,23 @@ osmo-sync pull --dry-run                         # what would be downloaded
 osmo-sync pull --since 2026-12-01                # December only
 osmo-sync pull --dest /Volumes/SSD/Osmo --with-lrf
 osmo-sync --camera OsmoAction pull               # when several cameras are nearby
+```
+
+### `sync`
+
+`sync` remembers, per camera, when it last finished successfully and the capture time of the newest
+file the camera had then. The next `sync` takes only the files taken from that time on. The time comes
+from the camera's own clock, so a camera clock that is off does not make files go missing. Files that
+are already in `--dest` are skipped as with `pull`, so overlap costs nothing. A sync where a file did not
+finish records nothing; the next one starts from the same place.
+
+The first `sync` with a camera has nothing to start from and stops (before touching Wi-Fi) with a hint:
+say where to start once, and from then on plain `sync` is enough.
+
+```bash
+osmo-sync sync --since 2026-12-01   # first time: from December on
+osmo-sync sync --all                # or: everything on the camera
+osmo-sync sync                      # every time after that
 ```
 
 ### `list`
@@ -200,7 +217,8 @@ camera for tests. See the runnable examples in [`pkg/osmo/example_test.go`](pkg/
   - Linux: `$XDG_CONFIG_HOME/osmo-sync/` (usually `~/.config/osmo-sync/`)
   - Windows: `%AppData%\osmo-sync\`
 
-  It holds the pairing identifier and the camera's Wi-Fi SSID and password. `OSMO_SYNC_CONFIG_DIR`
+  It holds the pairing identifier, the camera's Wi-Fi SSID and password, and the time of the last
+  sync. `OSMO_SYNC_CONFIG_DIR`
   overrides the directory. A config from an older version in `~/.config/osmo-sync/` is moved to the new
   location on first run, so the camera keeps recognising this computer.
 - **Wi-Fi password.** Never written to the output or the debug log: frames that carry it are masked in

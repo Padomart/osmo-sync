@@ -94,6 +94,7 @@ Consumers should ignore unknown types and fields: new ones may be added.
 
 | type | fields | when |
 |---|---|---|
+| `sync_since` [SyncSince] | `camera`, `since` (omitted: every file), `last_sync`, `through` (omitted when there is no history) | `sync` knows where to start: files taken from `since` on, in the camera's clock. `last_sync` is when the previous successful sync ended (this computer's clock); `through` is the capture time of the newest file at that sync |
 | `pull_planned` [PullPlanned] | `on_camera`, `considered`, `dest` | the files to consider are known |
 | `file_started` [FileStarted] | `index`, `count`, `name`, `dest`, `size` | a download begins (`index` counts from 1) |
 | `file_progress` [FileProgress] | `index`, `count`, `name`, `done`, `size`, `bytes_per_sec`, `all_done`, `all_total` | at most every 200 ms per file |
@@ -151,6 +152,7 @@ A failed command prints an `error` object and exits with status 1, or 130 if it 
 | `session_expired` | the camera stopped answering |
 | `not_enough_space` | the destination is too small |
 | `incomplete` | some files stalled; pull again to resume |
+| `no_sync_history` | `sync` without `--since` or `--all`, and no earlier sync with this camera |
 | `busy` | another operation was running |
 | `canceled` | interrupted (Ctrl-C) |
 | `timeout` | a deadline passed |
@@ -158,23 +160,24 @@ A failed command prints an `error` object and exits with status 1, or 130 if it 
 
 ## Example
 
-`osmo-sync --json sync`, abridged:
+`osmo-sync --json sync` (not the first one), abridged:
 
 ```json
 {"type":"scan_started","time":"2026-12-08T22:30:01.1+07:00","timeout_ns":10000000000,"find":true}
 {"type":"camera_found","time":"…","camera":{"name":"OsmoAction","id":"…","rssi":-52,"model_id":21,"model":"OsmoAction5Pro"},"selected":true,"identified":true}
 {"type":"pairing_started","time":"…","identity":"own identifier","explicit":false}
 {"type":"paired","time":"…","camera":{…},"state":"already_paired","ssid":"OsmoAction"}
+{"type":"sync_since","time":"…","camera":{…},"since":"2026-12-07T19:40:02+07:00","last_sync":"2026-12-07T21:03:15.2+07:00","through":"2026-12-07T19:40:02+07:00"}
 {"type":"wifi_connecting","time":"…","ssid":"OsmoAction","interface":"en0"}
 {"type":"wifi_connected","time":"…","ssid":"OsmoAction","address":"192.168.2.132"}
 {"type":"connected","time":"…","camera":{…},"playback":true}
 {"type":"listed","time":"…","files":[…],"storage_total":…,"storage_free":…}
-{"type":"pull_planned","time":"…","on_camera":49,"considered":49,"dest":"/Users/me/Movies/Osmo"}
+{"type":"pull_planned","time":"…","on_camera":49,"considered":2,"dest":"/Users/me/Movies/Osmo"}
 {"type":"file_skipped","time":"…","name":"DJI_20261201023127_0074_D.MP4","dest":"…","reason":"same_size"}
 {"type":"file_started","time":"…","index":1,"count":1,"name":"DJI_20261208211611_0137_D.MP4","dest":"…","size":30011523}
 {"type":"file_progress","time":"…","index":1,"count":1,"name":"DJI_20261208211611_0137_D.MP4","done":15728640,"size":30011523,"bytes_per_sec":83886080,"all_done":15728640,"all_total":30011523}
 {"type":"file_done","time":"…","index":1,"count":1,"name":"DJI_20261208211611_0137_D.MP4","dest":"…","bytes":30011523,"elapsed_ns":360000000}
-{"type":"pull_done","time":"…","summary":{"saved":1,"saved_bytes":30011523,"skipped":48,"no_proxy":0}}
+{"type":"pull_done","time":"…","summary":{"saved":1,"saved_bytes":30011523,"skipped":1,"no_proxy":0}}
 {"type":"wifi_restoring","time":"…"}
 {"type":"wifi_restored","time":"…"}
 {"type":"disconnected","time":"…"}

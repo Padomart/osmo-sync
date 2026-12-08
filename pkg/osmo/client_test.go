@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -278,5 +279,97 @@ func TestPairWithApproval(t *testing.T) {
 	b, _ := os.ReadFile(c.ConfigPath())
 	if !strings.Contains(string(b), `"ssid": "OsmoAction"`) {
 		t.Errorf("config: %s", b)
+	}
+}
+
+// Sync starts where the last successful one ended, by the camera's clock; without a
+// history it refuses before touching Wi-Fi.
+func TestSyncHistory(t *testing.T) {
+	day := time.Date(2026, 12, 8, 0, 0, 0, 0, time.Local)
+	photo := func(n int, taken time.Time) osmo.File { // the capture time is in the name
+		name := fmt.Sprintf("DJI_%s_%04d_D.JPG", taken.Format("20060102150405"), n)
+		return osmo.File{Name: name, Path: "DCIM/DJI_001/" + name, Ext: "JPG", Kind: osmo.KindPhoto,
+			Storage: osmo.StorageInternal, Size: 1000, Taken: taken}
+	}
+	a := photo(1, day.Add(10*time.Hour))
+	b := photo(2, day.Add(11*time.Hour))
+	var since []osmo.SyncSince
+	c, ft, rec := newClient(t, osmotest.Camera{Files: []osmo.File{a, b}}, func(e osmo.Event) {
+		if s, ok := e.(osmo.SyncSince); ok {
+			since = append(since, s)
+		}
+	})
+	defer rec.stop()
+	ctx := context.Background()
+	dest := t.TempDir()
+	id := "00000000-0000-0000-0000-0000000000a5"
+
+	// 1. No history: refused before joining the camera's Wi-Fi.
+	_, err := c.Sync(ctx, osmo.SyncOptions{Dest: dest})
+	if !errors.Is(err, osmo.ErrNoSyncHistory) || osmo.ErrorKind(err) != "no_sync_history" || ft.Joins() != 0 {
+		t.Fatalf("first sync: %v (kind %s), joins %d", err, osmo.ErrorKind(err), ft.Joins())
+	}
+	// 2. A dry run records nothing.
+	if _, err := c.Sync(ctx, osmo.SyncOptions{Dest: dest, All: true, DryRun: true}); err != nil {
+		t.Fatal(err)
+	}
+	if h := c.History(id); !h.Through.IsZero() {
+		t.Fatalf("dry run recorded %+v", h)
+	}
+	// 3. --all: everything; the newest capture time is recorded.
+	before := time.Now()
+	sum, err := c.Sync(ctx, osmo.SyncOptions{Dest: dest, All: true})
+	if err != nil || sum.Saved != 2 {
+		t.Fatalf("all: %+v %v", sum, err)
+	}
+	h := c.History(id)
+	if !h.Through.Equal(b.Taken) || h.LastSync.Before(before) {
+		t.Fatalf("history %+v", h)
+	}
+	// 4. New files: one shot later, one stamped earlier than the last sync (another
+	// camera clock); only the later one is new. The newest old one is reconsidered
+	// and skipped as already there.
+	cNew := photo(3, day.Add(12*time.Hour))
+	dOld := photo(4, day.Add(9*time.Hour))
+	ft.SetFiles([]osmo.File{a, b, cNew, dOld})
+	sum, err = c.Sync(ctx, osmo.SyncOptions{Dest: dest})
+	if err != nil || sum.Saved != 1 || sum.Skipped != 1 {
+		t.Fatalf("incremental: %+v %v", sum, err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "2026-12-08", cNew.Name)); err != nil {
+		t.Fatal(err)
+	}
+	if h := c.History(id); !h.Through.Equal(cNew.Taken) {
+		t.Fatalf("history %+v", h)
+	}
+	// 5. An explicit --since overrides the history.
+	sum, err = c.Sync(ctx, osmo.SyncOptions{Dest: dest, Since: day})
+	if err != nil || sum.Saved != 1 || sum.Skipped != 3 {
+		t.Fatalf("since: %+v %v", sum, err)
+	}
+	if len(since) != 4 || !since[0].Since.IsZero() || !since[2].Since.Equal(b.Taken) || !since[3].Since.Equal(day) {
+		t.Fatalf("sync_since events %+v", since)
+	}
+	if ft.OnCameraNetwork() {
+		t.Error("left on the camera network")
+	}
+}
+
+// A sync that does not finish keeps the previous history.
+func TestSyncIncompleteKeepsHistory(t *testing.T) {
+	files, _ := a5pFiles(t)
+	c, ft, rec := newClient(t, osmotest.Camera{Files: files[:1], ChunkDelay: 50 * time.Millisecond}, nil)
+	defer rec.stop()
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	_, err := c.Sync(ctx, osmo.SyncOptions{Dest: t.TempDir(), All: true})
+	if err == nil {
+		t.Fatal("no error")
+	}
+	if h := c.History("00000000-0000-0000-0000-0000000000a5"); !h.Through.IsZero() {
+		t.Fatalf("recorded %+v after %v", h, err)
+	}
+	if ft.OnCameraNetwork() {
+		t.Error("left on the camera network")
 	}
 }

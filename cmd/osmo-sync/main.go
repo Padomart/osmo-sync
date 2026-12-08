@@ -243,6 +243,8 @@ func hint(g *globals, err error) string {
 		return "try again, or with --shared-identifier"
 	case errors.Is(err, osmo.ErrWiFiJoin):
 		return "the camera may still be bringing up its access point: try again with a longer --wifi-timeout (e.g. 90s)"
+	case errors.Is(err, osmo.ErrNoSyncHistory):
+		return "this is the first sync with this camera: pass --since YYYY-MM-DD to start from a date, or --all to take everything on it"
 	case errors.Is(err, osmo.ErrWiFiRestore):
 		return "pick your network by hand; next time pass --home-wifi"
 	}

@@ -89,7 +89,17 @@ func TestSyncAndJSON(t *testing.T) {
 			fh.Close()
 		}
 	}
-	out, errOut, code := runCLI(t, ft, "--json", "sync", "--dest", dest)
+	// The first sync has no history to start from: an error with a hint, before Wi-Fi.
+	out, errOut, code := runCLI(t, ft, "sync", "--dest", dest)
+	if code != 1 || !strings.Contains(errOut, "error: no earlier sync with OsmoAction is recorded") ||
+		!strings.Contains(errOut, "hint: this is the first sync with this camera: pass --since YYYY-MM-DD") || ft.Joins() != 0 {
+		t.Fatalf("first sync: exit %d, joins %d\n%s\n%s", code, ft.Joins(), out, errOut)
+	}
+	if _, errOut, code := runCLI(t, ft, "sync", "--all", "--since", "2026-12-01", "--dest", dest); code != 1 || !strings.Contains(errOut, "exclude each other") {
+		t.Fatalf("--all --since: exit %d\n%s", code, errOut)
+	}
+
+	out, errOut, code = runCLI(t, ft, "--json", "sync", "--all", "--dest", dest)
 	if code != 0 {
 		t.Fatalf("exit %d\n%s\n%s", code, out, errOut)
 	}
@@ -121,6 +131,13 @@ func TestSyncAndJSON(t *testing.T) {
 	}
 	if sum != 1 {
 		t.Errorf("pull_done with 13 saved: %d", sum)
+	}
+
+	// The next sync takes what was shot from the newest file of the last one on.
+	out, errOut, code = runCLI(t, ft, "sync", "--dest", dest)
+	if code != 0 || !strings.Contains(out, "sync: files taken from 2026-12-08 21:16:11 on (camera clock), new since the last sync at ") ||
+		!strings.Contains(out, "49 files on the camera, 1 to consider") || !strings.Contains(out, "saved 0 (0 B), already there 1") {
+		t.Fatalf("second sync: exit %d\n%s\n%s", code, out, errOut)
 	}
 	if ft.OnCameraNetwork() {
 		t.Error("left on the camera network")

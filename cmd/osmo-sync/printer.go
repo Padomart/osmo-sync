@@ -125,6 +125,16 @@ func (p *printer) text(e osmo.Event) {
 		if e.StorageTotal > 0 {
 			p.line(false, "  camera storage (active store): %s free of %s", osmo.HumanBytes(e.StorageFree), osmo.HumanBytes(e.StorageTotal))
 		}
+	case osmo.SyncSince:
+		switch {
+		case e.Since.IsZero():
+			p.line(false, "sync: every file on the camera")
+		case e.Since.Equal(e.Through):
+			p.line(false, "sync: files taken from %s on (camera clock), new since the last sync at %s",
+				e.Since.Format("2006-01-02 15:04:05"), e.LastSync.Local().Format("2006-01-02 15:04"))
+		default:
+			p.line(false, "sync: files taken from %s on (camera clock)", e.Since.Format("2006-01-02 15:04:05"))
+		}
 	case osmo.PullPlanned:
 		p.line(false, "%d files on the camera, %d to consider -> %s", e.OnCamera, e.Considered, e.Dest)
 	case osmo.FileProgress:

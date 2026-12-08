@@ -27,6 +27,12 @@ type Camera struct {
 	PairedAt time.Time `json:"paired_at,omitempty"`
 	// Identifier is the identity the camera approved; pairing again with it is silent.
 	Identifier string `json:"identifier,omitempty"`
+	// LastSync is when the last successful sync with this camera ended (this
+	// computer's clock).
+	LastSync time.Time `json:"last_sync,omitzero"`
+	// SyncedThrough is the capture time of the newest file on the camera at that sync,
+	// in the camera's clock: the next sync takes files from this time on.
+	SyncedThrough time.Time `json:"synced_through,omitzero"`
 }
 
 // Config is the whole file.

@@ -208,6 +208,15 @@ type ProbeFrame struct {
 	Note string        `json:"note,omitempty"`
 }
 
+// SyncSince: Sync takes the files taken from Since on (in the camera's clock); zero
+// means every file. LastSync and Through are the recorded history (zero if none).
+type SyncSince struct {
+	Camera   Camera    `json:"camera"`
+	Since    time.Time `json:"since,omitzero"`
+	LastSync time.Time `json:"last_sync,omitzero"`
+	Through  time.Time `json:"through,omitzero"`
+}
+
 // Type is "scan_started".
 func (ScanStarted) Type() string { return "scan_started" }
 
@@ -255,6 +264,9 @@ func (SeriesExpanding) Type() string { return "series_expanding" }
 
 // Type is "listed".
 func (Listed) Type() string { return "listed" }
+
+// Type is "sync_since".
+func (SyncSince) Type() string { return "sync_since" }
 
 // Type is "pull_planned".
 func (PullPlanned) Type() string { return "pull_planned" }

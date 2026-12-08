@@ -45,6 +45,8 @@ var (
 	ErrNotEnoughSpace = errors.New("not enough disk space")
 	// ErrIncomplete: some downloads stalled; they resume on the next pull.
 	ErrIncomplete = errors.New("some files did not finish")
+	// ErrNoSyncHistory: Sync has no earlier sync with this camera to start from.
+	ErrNoSyncHistory = errors.New("no earlier sync with this camera")
 	// ErrBusy: another operation of the same Client is running.
 	ErrBusy = errors.New("another operation is running")
 )
@@ -114,6 +116,7 @@ var kinds = []struct {
 	{ErrSessionExpired, "session_expired", "Try again. If it repeats, switch the camera off and on."},
 	{ErrNotEnoughSpace, "not_enough_space", "Free some space or choose another destination folder."},
 	{ErrIncomplete, "incomplete", "Run the pull again: unfinished files resume from their .part files."},
+	{ErrNoSyncHistory, "no_sync_history", "This is the first sync with this camera: choose the date to start from, or take everything on the camera."},
 	{ErrBusy, "busy", "Wait for the running operation to finish or cancel it."},
 	{context.Canceled, "canceled", ""},
 	{context.DeadlineExceeded, "timeout", ""},

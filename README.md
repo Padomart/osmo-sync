@@ -179,6 +179,7 @@ Global flags can go before or after the command name.
 | [`list`](#list)                 | lists the files on the SD card and internal storage                       | camera's |
 | [`pull`](#pull)                 | downloads what is not on disk yet                                         | camera's |
 | [`sync`](#sync)                 | downloads what is new since the last sync, and remembers where it stopped | camera's |
+| [`status`](#status)             | the camera's mode, recording, battery and space, over Bluetooth           | no       |
 | [`probe`](#probe-and-session)   | diagnostics: Bluetooth only                                               | no       |
 | [`session`](#probe-and-session) | diagnostics: the whole path up to playback mode, without downloading      | camera's |
 | [`licenses`](#licenses)         | prints the license of osmo-sync and those of the code compiled into it    | no       |
@@ -278,6 +279,29 @@ osmo-sync sync --since 2026-12-01   # first time: from December on
 osmo-sync sync --all                # or: everything on the camera
 osmo-sync sync                      # every time after that
 ```
+
+### `status`
+
+| flag          | default |                                                    |
+| ------------- | ------- | -------------------------------------------------- |
+| `--timeout D` | `15s`   | how long to look for the camera                    |
+| `--watch`     | off     | keep printing the status as it changes, until Ctrl-C |
+
+```text
+$ osmo-sync status
+mode:      video (4K 60fps)
+state:     idle
+battery:   87%
+storage:   98000 MB free, 3:00:00 of video or 9000 photos left
+```
+
+Bluetooth only, no Wi-Fi: osmo-sync connects to the camera as a remote, the way DJI's Bluetooth
+remotes do (a protocol of its own, separate from the one `sync` uses). **The first time, the camera asks
+you to confirm the remote on its screen.** `status` changes nothing on the camera. It does not run while
+another command is connected to the camera over Wi-Fi.
+
+How many remotes the camera remembers, and whether pairing it with DJI Mimo or a DJI Mic makes it forget
+this one, is not known. If that happens, the next `status` asks for confirmation again.
 
 ### `probe` and `session`
 
@@ -422,6 +446,9 @@ To use it in your module: `go get github.com/Padomart/osmo-sync/pkg/osmo`.
 
 - **Read-only.** Every frame goes through an allowlist (`internal/safety`) right before it is sent.
   Delete, format, shoot and settings commands are blocked in code, even if one were built by mistake.
+  `status` uses the camera's remote protocol under a profile of its own that allows only the
+  connection and the status subscription; `scan`, `pair`, `list`, `pull` and `sync` cannot send
+  remote-protocol frames at all (`docs/PROTOCOL.md` §8.1).
   The HTTP client can only send `GET`/`HEAD` to `/v2`. Files on the camera are **never deleted** after
   downloading.
 - **Config.** `osmo-sync/config.json` in the user config directory, mode `0600`, directory `0700`:
@@ -429,8 +456,9 @@ To use it in your module: `go get github.com/Padomart/osmo-sync/pkg/osmo`.
   - Linux: `$XDG_CONFIG_HOME/osmo-sync/` (usually `~/.config/osmo-sync/`)
   - Windows: `%AppData%\osmo-sync\`
 
-  It holds the pairing identifier, the camera's Wi-Fi SSID and password, and where the last sync
-  ended. `OSMO_SYNC_CONFIG_DIR`
+  It holds the pairing identifier, the camera's Wi-Fi SSID and password, where the last sync
+  ended, and the random identity `status` uses as a remote (a device id and a made-up MAC; masked in
+  debug logs). `OSMO_SYNC_CONFIG_DIR`
   overrides the directory. A config from an older version in `~/.config/osmo-sync/` is moved to the new
   location on first run, so the camera keeps recognising this computer.
 
@@ -537,7 +565,9 @@ Not planned for now, but the natural next steps for the Wi-Fi layer:
 
 ## Acknowledgements
 
-The protocol is based on reverse engineering by Konrad Iturbe ([Osmosis](https://github.com/KonradIT/osmosis), MIT) and Dmytro Antonov ([dji-remote](https://github.com/dimadesu/dji-remote), MIT); the license texts are in [`THIRD_PARTY_LICENSES`](THIRD_PARTY_LICENSES).
+The protocol is based on reverse engineering by Konrad Iturbe ([Osmosis](https://github.com/KonradIT/osmosis), MIT) and Dmytro Antonov ([dji-remote](https://github.com/dimadesu/dji-remote), MIT); the remote protocol used
+by `status` on Rhönschrat's [DJI-Remote](https://github.com/rhoenschrat/DJI-Remote) (MIT) and DJI's
+[Osmo-GPS-Controller-Demo](https://github.com/dji-sdk/Osmo-GPS-Controller-Demo) (MIT); the license texts are in [`THIRD_PARTY_LICENSES`](THIRD_PARTY_LICENSES).
 
 ## License
 

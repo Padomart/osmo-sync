@@ -31,6 +31,34 @@ type Transport interface {
 	// Probe connects to cam over Bluetooth LE and reports every frame it receives for
 	// req.Listen. It is a diagnostic: nothing is paired or changed.
 	Probe(ctx context.Context, cam Camera, req ProbeRequest) (ProbeStats, error)
+	// Remote connects to cam over Bluetooth LE as a remote (R-SDK), on a link of its
+	// own: the camera must have accepted it (on its screen, the first time) before
+	// Remote returns. No Wi-Fi is involved. The link must not be open while a Session
+	// is (docs/PROTOCOL.md §10).
+	Remote(ctx context.Context, cam Camera, req RemoteRequest) (Remote, error)
+}
+
+// RemoteRequest configures Transport.Remote.
+type RemoteRequest struct {
+	// DeviceID and MAC are this install's remote identity (random, kept in the
+	// config file, never logged).
+	DeviceID uint32
+	MAC      [6]byte
+	// Pair asks the camera to pair a new remote; otherwise to reconnect a known one.
+	Pair bool
+	Note func(string)
+	// ApprovalNeeded is called once if the camera waits for the user to confirm on
+	// its screen, for up to timeout.
+	ApprovalNeeded func(timeout time.Duration)
+}
+
+// Remote is an open remote link with the camera.
+type Remote interface {
+	// Watch calls fn with every status the camera pushes, until ctx ends (it then
+	// returns ctx.Err()) or the link drops.
+	Watch(ctx context.Context, fn func(CameraStatus)) error
+	// Close disconnects.
+	Close() error
 }
 
 // WakeRequest configures Transport.Wake.
@@ -88,7 +116,7 @@ type Session interface {
 	// HTTP returns the base URL of the camera's file server and a client to reach it.
 	HTTP() (base string, client *http.Client)
 	// Status is the latest state the camera reported.
-	Status() Status
+	Status() SessionStatus
 	// Close leaves playback mode and closes the datalink.
 	Close() error
 }

@@ -224,7 +224,7 @@ func TestConnectedSessionIsReused(t *testing.T) {
 	if err := c.Connect(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if st, ok := c.Status(); !ok || st.Battery == nil || st.Battery.Percent != 87 {
+	if st, ok := c.SessionStatus(); !ok || st.Battery == nil || st.Battery.Percent != 87 {
 		t.Fatalf("status %+v %v", st, ok)
 	}
 	got, err := c.List(ctx, osmo.ListOptions{})

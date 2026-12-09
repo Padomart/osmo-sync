@@ -7,6 +7,7 @@ import (
 	"github.com/Padomart/osmo-sync/internal/ble"
 	"github.com/Padomart/osmo-sync/internal/datalink"
 	"github.com/Padomart/osmo-sync/internal/pull"
+	"github.com/Padomart/osmo-sync/internal/rsdk"
 	"github.com/Padomart/osmo-sync/internal/wifi"
 )
 
@@ -49,6 +50,15 @@ var (
 	ErrNoSyncHistory = errors.New("no earlier sync with this camera")
 	// ErrBusy: another operation of the same Client is running.
 	ErrBusy = errors.New("another operation is running")
+	// ErrNoRemoteReply: the camera did not answer the remote (status) connection.
+	ErrNoRemoteReply = errors.New("camera did not answer the remote connection")
+	// ErrRemoteRejected: the camera refused this install as a remote.
+	ErrRemoteRejected = errors.New("camera refused the remote connection")
+	// ErrNoStatus: the camera sent no status after accepting the remote.
+	ErrNoStatus = errors.New("camera sent no status")
+	// ErrMediaConnected: the operation needs the remote link, which must not be open
+	// alongside the Wi-Fi connection (Connect); Disconnect first.
+	ErrMediaConnected = errors.New("camera is connected over Wi-Fi")
 )
 
 // kindError attaches a sentinel to an error without changing its message.
@@ -87,6 +97,16 @@ func classify(err error) error {
 		return withKind(ErrWiFiUnsupported, err)
 	case errors.Is(err, datalink.ErrNoHandshake):
 		return withKind(ErrDatalink, err)
+	case errors.Is(err, rsdk.ErrNoReply):
+		return withKind(ErrNoRemoteReply, err)
+	case errors.Is(err, rsdk.ErrRejected):
+		return withKind(ErrRemoteRejected, err)
+	case errors.Is(err, rsdk.ErrApproval):
+		return withKind(ErrPairingTimeout, err)
+	case errors.Is(err, rsdk.ErrLinkLost):
+		return withKind(ErrCameraDisconnected, err)
+	case errors.Is(err, rsdk.ErrNoStatus):
+		return withKind(ErrNoStatus, err)
 	}
 	var space *pull.SpaceError
 	if errors.As(err, &space) {
@@ -118,6 +138,10 @@ var kinds = []struct {
 	{ErrIncomplete, "incomplete", "Run the pull again: unfinished files resume from their .part files."},
 	{ErrNoSyncHistory, "no_sync_history", "This is the first sync with this camera: choose the date to start from, or take everything on the camera."},
 	{ErrBusy, "busy", "Wait for the running operation to finish or cancel it."},
+	{ErrNoRemoteReply, "no_remote_reply", "Make sure no phone or remote is connected to the camera, then try again."},
+	{ErrRemoteRejected, "remote_rejected", "The connection was declined on the camera. Try again and confirm it on the camera screen."},
+	{ErrNoStatus, "no_status", "Wake the camera (press a button) and try again."},
+	{ErrMediaConnected, "media_connected", "Disconnect from the camera first: the status link and the Wi-Fi connection must not run at the same time."},
 	{context.Canceled, "canceled", ""},
 	{context.DeadlineExceeded, "timeout", ""},
 }

@@ -1,0 +1,149 @@
+package osmo
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// statusWait bounds how long Status waits for the camera's first status push, and
+// textWait how much longer for the mode text that comes with it.
+const (
+	statusWait = 5 * time.Second
+	textWait   = time.Second
+)
+
+// remote opens the remote link to the camera: find it, then connect as a remote with
+// this install's identity, pairing (confirmed on the camera screen) if the camera
+// has not accepted it before.
+func (c *Client) remote(ctx context.Context) (Camera, Remote, error) {
+	if c.Connected() {
+		return Camera{}, nil, withKind(ErrMediaConnected, errors.New("the camera is connected over Wi-Fi; disconnect before reading its status"))
+	}
+	cam, err := c.find(ctx)
+	if err != nil {
+		return Camera{}, nil, err
+	}
+	c.mu.Lock()
+	devID, mac, err := c.cfg.RemoteIdentity()
+	approved := c.cfg.Camera(cam.ID).RemoteApprovedAt
+	c.mu.Unlock()
+	if err != nil {
+		return Camera{}, nil, fmt.Errorf("remote identity: %w", err)
+	}
+	pair := approved.IsZero()
+	c.emit(RemoteConnecting{Camera: cam, Pair: pair})
+	req := RemoteRequest{
+		DeviceID: devID, MAC: mac, Pair: pair, Note: c.note,
+		ApprovalNeeded: func(d time.Duration) { c.emit(ApprovalNeeded{Timeout: d}) },
+	}
+	r, err := c.t.Remote(ctx, cam, req)
+	if !pair && errors.Is(classify(err), ErrRemoteRejected) {
+		// The camera may have forgotten this remote: ask to pair it again.
+		c.note("the camera did not reconnect this remote; asking it to pair again")
+		req.Pair = true
+		r, err = c.t.Remote(ctx, cam, req)
+	}
+	if err != nil {
+		return Camera{}, nil, err
+	}
+	c.mu.Lock()
+	cc := c.cfg.Camera(cam.ID)
+	cc.Name = cam.Name
+	cc.RemoteApprovedAt = time.Now()
+	err = c.cfg.Save()
+	c.mu.Unlock()
+	if err != nil {
+		r.Close()
+		return Camera{}, nil, err
+	}
+	c.emit(RemoteConnected{Camera: cam})
+	return cam, r, nil
+}
+
+func (c *Client) closeRemote(r Remote) {
+	r.Close()
+	c.emit(RemoteDisconnected{})
+}
+
+// Status reads the camera's status over Bluetooth LE: mode, recording, battery,
+// space left. It connects as a remote on a Bluetooth link of its own (no Wi-Fi); the
+// first time, the camera asks the user to confirm on its screen. It changes nothing
+// on the camera and must not be called while connected (ErrMediaConnected).
+func (c *Client) Status(ctx context.Context) (st CameraStatus, err error) {
+	end, err := c.begin("status", &err)
+	if err != nil {
+		return st, err
+	}
+	defer end()
+	_, r, err := c.remote(ctx)
+	if err != nil {
+		return st, err
+	}
+	defer c.closeRemote(r)
+
+	wctx, cancel := context.WithTimeout(ctx, statusWait)
+	defer cancel()
+	var (
+		got   bool
+		first time.Time
+	)
+	// The watch ends through the cancelled context, once the status (and its mode
+	// text, or textWait without it) is in.
+	werr := r.Watch(wctx, func(s CameraStatus) {
+		if !got {
+			got, first = true, time.Now()
+		}
+		st = s
+		if s.ModeName != "" || time.Since(first) >= textWait {
+			cancel()
+		}
+	})
+	if !got {
+		if err := ctx.Err(); err != nil {
+			return st, err
+		}
+		if werr != nil && !errors.Is(werr, context.DeadlineExceeded) && !errors.Is(werr, context.Canceled) {
+			return st, werr // the link dropped
+		}
+		return st, withKind(ErrNoStatus, fmt.Errorf("no status from the camera within %s", statusWait))
+	}
+	c.emit(StatusReport{Status: st})
+	return st, nil
+}
+
+// WatchStatus reports the camera's status as StatusReport events, at the start and
+// whenever it changes, until ctx is cancelled (it then returns nil) or the link
+// drops. Like Status, it changes nothing on the camera.
+func (c *Client) WatchStatus(ctx context.Context) (err error) {
+	end, err := c.begin("status", &err)
+	if err != nil {
+		return err
+	}
+	defer end()
+	_, r, err := c.remote(ctx)
+	if err != nil {
+		return err
+	}
+	defer c.closeRemote(r)
+
+	var (
+		last CameraStatus
+		seen bool
+	)
+	noStatus := time.AfterFunc(statusWait, func() { c.warn(fmt.Sprintf("no status from the camera within %s; still waiting", statusWait)) })
+	defer noStatus.Stop()
+	err = r.Watch(ctx, func(s CameraStatus) {
+		noStatus.Stop()
+		if seen && s == last {
+			return
+		}
+		seen, last = true, s
+		c.emit(StatusReport{Status: s})
+	})
+	if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+		return nil
+	}
+	return err
+}

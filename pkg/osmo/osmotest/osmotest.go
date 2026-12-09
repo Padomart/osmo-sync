@@ -50,6 +50,19 @@ type Camera struct {
 
 	// Errors to inject, returned by the corresponding step.
 	ScanErr, WakeErr, JoinErr, OpenErr, ListErr error
+
+	// Status is what the camera pushes to a remote (Client.Status, WatchStatus).
+	// Zero: video mode, idle, the battery's percent, plenty of space.
+	Status osmo.CameraStatus
+	// StatusEvery is how often it is pushed (default 50 ms; the camera: 500 ms).
+	StatusEvery time.Duration
+	// RemoteDelay is how long the remote connection takes; a remote that is asked
+	// to pair first raises ApprovalNeeded, then waits ApprovalDelay as well.
+	RemoteDelay time.Duration
+	// RemoteErr fails the remote connection; RemoteRejectReconnect refuses a remote
+	// that asks to reconnect (as a camera that forgot it), so that it must pair.
+	RemoteErr             error
+	RemoteRejectReconnect bool
 }
 
 // Transport is a fake osmo.Transport. Close it when done.
@@ -64,6 +77,9 @@ type Transport struct {
 	sessions int
 	open     int
 	requests []string
+	remotes  []bool // Pair of every remote connection the camera accepted
+	remote   int    // remote links open
+	status   osmo.CameraStatus
 }
 
 // New starts a fake camera.
@@ -92,7 +108,14 @@ func New(cam Camera) *Transport {
 	if cam.Battery == (osmo.Battery{}) {
 		cam.Battery = osmo.Battery{Percent: 87, MilliVolts: 4120, MilliAmps: -350}
 	}
-	t := &Transport{cam: cam}
+	if cam.Status == (osmo.CameraStatus{}) {
+		cam.Status = osmo.CameraStatus{Mode: osmo.ModeVideo, ModeCode: uint8(osmo.ModeVideo), ModeName: "VIDEO", ModeParams: "4K 60fps",
+			State: osmo.StateIdle, Battery: cam.Battery.Percent, StorageFreeMB: 98000, PhotosLeft: 9000, TimeLeft: 3 * time.Hour}
+	}
+	if cam.StatusEvery == 0 {
+		cam.StatusEvery = 50 * time.Millisecond
+	}
+	t := &Transport{cam: cam, status: cam.Status}
 	t.srv = httptest.NewServer(http.HandlerFunc(t.serve))
 	return t
 }
@@ -259,6 +282,9 @@ func (t *Transport) Open(ctx context.Context, req osmo.OpenRequest) (osmo.Sessio
 	if !t.OnCameraNetwork() {
 		return nil, fmt.Errorf("not on the camera network")
 	}
+	if t.RemotesOpen() > 0 {
+		return nil, fmt.Errorf("fake camera: datalink opened while a remote link is open")
+	}
 	if err := sleep(ctx, t.cam.OpenDelay); err != nil {
 		return nil, err
 	}
@@ -315,9 +341,9 @@ func (s *session) List(ctx context.Context, req osmo.ListRequest) ([]osmo.File, 
 
 func (s *session) HTTP() (string, *http.Client) { return s.t.Server() }
 
-func (s *session) Status() osmo.Status {
+func (s *session) Status() osmo.SessionStatus {
 	b := s.t.cam.Battery
-	return osmo.Status{PlaybackKnown: true, Playback: true, StorageTotal: 128 << 30, StorageFree: 100 << 30, Battery: &b}
+	return osmo.SessionStatus{PlaybackKnown: true, Playback: true, StorageTotal: 128 << 30, StorageFree: 100 << 30, Battery: &b}
 }
 
 func (s *session) Close() error {
@@ -417,4 +443,98 @@ func (s *slow) Read(p []byte) (int, error) {
 	n, err := s.ReadSeeker.Read(p)
 	s.n += int64(n)
 	return n, err
+}
+
+// Remote connects as a remote: the camera pushes Camera.Status (see SetStatus).
+func (t *Transport) Remote(ctx context.Context, cam osmo.Camera, req osmo.RemoteRequest) (osmo.Remote, error) {
+	if t.cam.RemoteErr != nil {
+		return nil, t.cam.RemoteErr
+	}
+	if t.OpenSessions() > 0 {
+		return nil, fmt.Errorf("fake camera: remote link opened while a datalink session is open")
+	}
+	if req.DeviceID == 0 {
+		return nil, fmt.Errorf("fake camera: no remote identity")
+	}
+	if err := sleep(ctx, t.cam.RemoteDelay); err != nil {
+		return nil, err
+	}
+	if !req.Pair && t.cam.RemoteRejectReconnect {
+		return nil, errRemoteRejected
+	}
+	if req.Pair {
+		if req.ApprovalNeeded != nil {
+			req.ApprovalNeeded(40 * time.Second)
+		}
+		if err := sleep(ctx, t.cam.ApprovalDelay); err != nil {
+			return nil, err
+		}
+	}
+	if req.Note != nil {
+		req.Note("remote accepted (fake)")
+	}
+	t.mu.Lock()
+	t.remotes = append(t.remotes, req.Pair)
+	t.remote++
+	t.mu.Unlock()
+	return &remote{t: t}, nil
+}
+
+// errRemoteRejected matches osmo.ErrRemoteRejected.
+var errRemoteRejected = fmt.Errorf("fake camera: %w", osmo.ErrRemoteRejected)
+
+// RemoteConnections lists the remote connections the camera accepted: true for one
+// that paired, false for a reconnection.
+func (t *Transport) RemoteConnections() []bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return append([]bool(nil), t.remotes...)
+}
+
+// RemotesOpen is the number of remote links open.
+func (t *Transport) RemotesOpen() int { t.mu.Lock(); defer t.mu.Unlock(); return t.remote }
+
+// SetStatus changes what the camera pushes.
+func (t *Transport) SetStatus(st osmo.CameraStatus) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.status = st
+}
+
+// CameraStatus is what the camera pushes now.
+func (t *Transport) CameraStatus() osmo.CameraStatus {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.status
+}
+
+type remote struct {
+	t      *Transport
+	mu     sync.Mutex
+	closed bool
+}
+
+func (r *remote) Watch(ctx context.Context, fn func(osmo.CameraStatus)) error {
+	tick := time.NewTicker(r.t.cam.StatusEvery)
+	defer tick.Stop()
+	for {
+		fn(r.t.CameraStatus())
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func (r *remote) Close() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.closed {
+		r.closed = true
+		r.t.mu.Lock()
+		r.t.remote--
+		r.t.mu.Unlock()
+	}
+	return nil
 }

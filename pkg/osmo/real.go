@@ -372,11 +372,11 @@ func (r *realSession) run(ctx context.Context, fn datalink.TickFunc, onSend func
 
 func (r *realSession) Playback() bool { return r.held }
 
-func (r *realSession) Status() Status {
+func (r *realSession) Status() SessionStatus {
 	r.mu.Lock()
 	st := r.status
 	r.mu.Unlock()
-	out := Status{StorageTotal: int64(st.StorageTotal) << 20, StorageFree: int64(st.StorageFree) << 20}
+	out := SessionStatus{StorageTotal: int64(st.StorageTotal) << 20, StorageFree: int64(st.StorageFree) << 20}
 	if st.Playback != nil {
 		out.PlaybackKnown, out.Playback = true, *st.Playback
 	}

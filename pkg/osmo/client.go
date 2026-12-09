@@ -388,14 +388,15 @@ func (c *Client) Connected() bool {
 	return c.conn != nil
 }
 
-// Status is the latest state the connected camera reported; ok is false when not
-// connected.
-func (c *Client) Status() (st Status, ok bool) {
+// SessionStatus is the latest state the connected camera reported over its datalink;
+// ok is false when not connected. For the camera's own status over Bluetooth, see
+// Status.
+func (c *Client) SessionStatus() (st SessionStatus, ok bool) {
 	c.mu.Lock()
 	conn := c.conn
 	c.mu.Unlock()
 	if conn == nil {
-		return Status{}, false
+		return SessionStatus{}, false
 	}
 	return conn.sess.Status(), true
 }
@@ -568,7 +569,7 @@ func (c *Client) Battery(ctx context.Context) (b Battery, err error) {
 		return b, err
 	}
 	defer end()
-	if st, ok := c.Status(); ok && st.Battery != nil {
+	if st, ok := c.SessionStatus(); ok && st.Battery != nil {
 		b = *st.Battery
 	} else {
 		cam, err := c.find(ctx)

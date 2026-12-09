@@ -219,6 +219,40 @@ type SyncSince struct {
 	Through  time.Time `json:"through,omitzero"`
 }
 
+// RemoteConnecting: connecting to the camera as a Bluetooth remote began. Pair is
+// true when the camera has not accepted this install before: it then asks the user
+// to confirm on its screen (see ApprovalNeeded).
+type RemoteConnecting struct {
+	Camera Camera `json:"camera"`
+	Pair   bool   `json:"pair"`
+}
+
+// RemoteConnected: the camera accepted the remote and pushes its status.
+type RemoteConnected struct {
+	Camera Camera `json:"camera"`
+}
+
+// RemoteDisconnected: the remote link is closed.
+type RemoteDisconnected struct{}
+
+// StatusReport: the camera's status, from Client.Status, or from
+// Client.WatchStatus whenever it changes.
+type StatusReport struct {
+	Status CameraStatus `json:"status"`
+}
+
+// Type is "remote_connecting".
+func (RemoteConnecting) Type() string { return "remote_connecting" }
+
+// Type is "remote_connected".
+func (RemoteConnected) Type() string { return "remote_connected" }
+
+// Type is "remote_disconnected".
+func (RemoteDisconnected) Type() string { return "remote_disconnected" }
+
+// Type is "camera_status".
+func (StatusReport) Type() string { return "camera_status" }
+
 // Type is "scan_started".
 func (ScanStarted) Type() string { return "scan_started" }
 

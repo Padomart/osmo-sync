@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/Padomart/osmo-sync/internal/duml"
+	"github.com/Padomart/osmo-sync/internal/rsdk"
 )
 
 func TestPasswordNeverLogged(t *testing.T) {
@@ -59,3 +60,28 @@ func TestNilLoggerIsNoop(t *testing.T) {
 
 // sessionOpenCapture is 0x00/0x2b [04 00] → 0xF0 as captured from DJI Mimo.
 var sessionOpenCapture = []byte{0x55, 0x0f, 0x04, 0xa2, 0x02, 0xf0, 0x1b, 0xcb, 0x40, 0x00, 0x2b, 0x04, 0x00, 0x9a, 0xb9}
+
+// The remote's device id and MAC never reach the log, in the dump or the decode.
+func TestRSDKIdentityMasked(t *testing.T) {
+	id := rsdk.Identity{DeviceID: 0xA1B2C3D4, MAC: [6]byte{0x02, 0xE5, 0xF6, 0x17, 0x28, 0x39}}
+	req, _ := rsdk.Frame{CmdType: rsdk.CmdWaitResult, Seq: 1, CmdSet: 0x00, CmdID: 0x19, Payload: rsdk.ConnectionRequest(id, 1, 77)}.Encode()
+	ack, _ := rsdk.Frame{CmdType: rsdk.AckNoResponse, Seq: 2, CmdSet: 0x00, CmdID: 0x19, Payload: rsdk.ConnectionAck(id)}.Encode()
+	sub, _ := rsdk.Frame{CmdType: rsdk.CmdNoResponse, Seq: 3, CmdSet: 0x1D, CmdID: 0x05, Payload: rsdk.Subscribe()}.Encode()
+	var buf bytes.Buffer
+	l := New(&buf)
+	l.RSDK("BLE>", "fff5", req)
+	l.RSDK("BLE>", "fff5", ack)
+	l.RSDK("BLE>", "fff5", sub)
+	out := buf.String()
+	flat := strings.ReplaceAll(strings.ReplaceAll(out, " ", ""), "\n", "")
+	for _, secret := range []string{"d4c3b2a1", "02e5f6172839", "a1b2c3d4"} {
+		if strings.Contains(flat, secret) {
+			t.Errorf("%s in the log:\n%s", secret, out)
+		}
+	}
+	for _, want := range []string{"R-SDK 00/19 type=02", "payload=xxxxxxxx06xxxx", "R-SDK 1d/05 type=00 seq=0003 len=6 payload=031400000000"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in:\n%s", want, out)
+		}
+	}
+}

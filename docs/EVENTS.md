@@ -55,6 +55,24 @@ Consumers should ignore unknown types and fields: new ones may be added.
 
 **Battery**: `percent` (int), `millivolts` (int), `milliamps` (int, negative while discharging).
 
+**CameraStatus** (read over Bluetooth, `status`)
+
+| field | type | |
+|---|---|---|
+| `mode` | string | `slow_motion`, `video`, `timelapse`, `photo`, `hyperlapse`, `live`, `uvc`, `supernight`, `tracking`, or `mode_0x..` for an unknown code |
+| `mode_code` | int | the camera's mode code |
+| `mode_name` | string | omitted; the mode as the camera shows it, e.g. `VIDEO` |
+| `mode_params` | string | omitted; e.g. `4K 60fps` |
+| `state` | string | `screen_off`, `idle`, `playback`, `capturing`, `pre_recording`, or `state_0x..` |
+| `recording` | bool | capturing or pre-recording outside photo mode |
+| `record_time_ns` | int | length of the current recording |
+| `battery_percent` | int | |
+| `storage_free_mb` | int | free space, MB |
+| `photos_left` | int | |
+| `time_left_ns` | int | recording time left |
+| `asleep` | bool | |
+| `overheat` | int | `0` normal, `1` warm, `2` too hot to record, `3` shutting down |
+
 **PullSummary**: `saved` (int), `saved_bytes` (int), `skipped` (int, already downloaded), `no_proxy`
 (int, videos without a proxy), `failed` (array of file names, omitted).
 
@@ -70,6 +88,15 @@ Consumers should ignore unknown types and fields: new ones may be added.
 | `pairing_approval_needed` [ApprovalNeeded] | `timeout_ns` | the user must confirm on the camera screen |
 | `paired` [Paired] | `camera`, `state` (`already_paired`, `approved`), `ssid` (omitted) | pairing concluded |
 | `battery` [BatteryRead] | `battery` | the battery was read |
+
+### Camera status (Bluetooth remote)
+
+| type | fields | when |
+|---|---|---|
+| `remote_connecting` [RemoteConnecting] | `camera`, `pair` (bool: first time; the camera asks for confirmation, `pairing_approval_needed` follows) | connecting to the camera as a Bluetooth remote |
+| `remote_connected` [RemoteConnected] | `camera` | the camera accepted the remote |
+| `camera_status` [StatusReport] | `status` (CameraStatus) | the status was read; with `status --watch`, at the start and on every change |
+| `remote_disconnected` [RemoteDisconnected] | | the remote link is closed |
 
 ### Connection
 
@@ -129,7 +156,8 @@ that is not a core event:
 | `scan` | `cameras` (array of Camera), `others` (int: other Bluetooth devices, never named) |
 | `pair` | `camera`, `state`, `ssid`, `password_length`, `config_path` |
 | `probe` | `received`, `replies`, `invalid`, `session_reply`, `session_opened` |
-| `status` (from `session`, every 5 s) | `playback_known`, `playback`, `storage_total`, `storage_free`, `battery` (omitted) |
+| `status` | CameraStatus (`status --watch` ends with no result: its output is the `camera_status` events) |
+| `session` (every 5 s) | `playback_known`, `playback`, `storage_total`, `storage_free`, `battery` (omitted) |
 
 ## Errors
 
@@ -156,6 +184,10 @@ A failed command prints an `error` object and exits with status 1, or 130 if it 
 | `incomplete` | some files stalled; pull again to resume |
 | `no_sync_history` | `sync` without `--since` or `--all`, and no earlier sync with this camera |
 | `busy` | another operation was running |
+| `no_remote_reply` | the camera did not answer the remote connection (`status`) |
+| `remote_rejected` | the remote connection was declined on the camera |
+| `no_status` | the camera accepted the remote but sent no status |
+| `media_connected` | `status` while connected over Wi-Fi; disconnect first |
 | `canceled` | interrupted (Ctrl-C) |
 | `timeout` | a deadline passed |
 | `error` | anything else |

@@ -157,8 +157,8 @@ func (b Battery) String() string {
 	return fmt.Sprintf("battery %d%%, %.3f V, %d mA", b.Percent, float64(b.MilliVolts)/1000, b.MilliAmps)
 }
 
-// Status is what the camera reports while connected.
-type Status struct {
+// SessionStatus is what the camera reports while connected.
+type SessionStatus struct {
 	PlaybackKnown bool     `json:"playback_known"`
 	Playback      bool     `json:"playback"`      // the camera is in playback mode
 	StorageTotal  int64    `json:"storage_total"` // bytes on the active storage, 0 if unknown

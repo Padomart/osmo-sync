@@ -600,6 +600,24 @@ Only what is listed below passes, with receiver, flags, transport and payload al
 `TestCapturedFramesClassification` runs all 39 captured frames through the allowlist: delete, shoot,
 modes and parameters are refused under every flag combination.
 
+### 8.1 Profiles: R-SDK frames
+
+R-SDK frames (§10) go through a second allowlist, `safety.CheckRSDK`, under a **profile** that the
+operation chooses. `Policy.CheckRaw` above refuses every R-SDK frame, so `scan`, `pair`, `list`, `pull`
+and `sync` cannot send one; `CheckRSDK` refuses every DUML frame.
+
+Each rule is a narrow template: the command set and id, exactly one cmd_type, the exact payload length
+and every payload byte, with this install's device id and MAC where the payload carries them. The frame
+header must have version 0, no encryption and zero reserved bytes, and hold exactly one frame.
+
+| profile | used by | frames |
+|---|---|---|
+| `status` | `status`, `status --watch` | `00/19` connection request (cmd_type `02`, verify mode 0 or 1, verify data ≤ 9999); `00/19` ack of the camera's request (cmd_type `20`, our device id, rest zero); `1D/05` status subscription, exactly `03 14 00 00 00 00` (cmd_type `00`) |
+
+**Refused under every profile:** `00/17` GPS, `00/1A` sleep and wake, `00/11` key reports, and every
+command not listed. The tests in `internal/safety/rsdk_test.go` change every payload byte, every length
+and every cmd_type of the allowed frames and check that only the listed variations pass.
+
 ---
 
 ## 9. Verified on the Osmo Action 5 Pro (December 2026, macOS 26.7.2, Apple Silicon)
@@ -620,3 +638,101 @@ modes and parameters are refused under every flag combination.
 
 Not verified on the A5P: an SD card, a list longer than one page (45 files per storage), looping
 recordings, the Linux and Windows Wi-Fi backends.
+
+---
+
+## 10. R-SDK: the camera as a Bluetooth remote sees it
+
+Besides DUML, the camera speaks DJI's remote-control protocol, R-SDK, on the same GATT service: frames
+are written to `fff5` (write without response) and arrive as notifications on `fff4` (§2.2). It needs
+no Wi-Fi. osmo-sync uses it for the camera's status (`status`).
+
+### 10.1 Frame
+
+| offset | size | field |
+|---|---|---|
+| 0 | 1 | SOF `0xAA` |
+| 1 | 2 | u16 LE: bits 0–9 the frame length (header, payload and CRC32), bits 10–15 the version (0) |
+| 3 | 1 | cmd_type: `00` no response wanted, `01` response optional, `02` response required; `20`, `21` responses |
+| 4 | 1 | encryption (0) |
+| 5 | 3 | reserved (0) |
+| 8 | 2 | u16 LE sequence number; a response carries the request's |
+| 10 | 2 | CRC16 over bytes 0–9 |
+| 12 | 1 | command set |
+| 13 | 1 | command id |
+| 14 | n | payload |
+| 14+n | 4 | CRC32 over bytes 0 to 13+n |
+
+Overhead 18 bytes, at most 1023 in all. Both CRCs are reflected, start from `0x3AA3` and have no final
+XOR: CRC16 with polynomial `0xA001` (reflected `0x8005`), CRC32 with `0xEDB88320`. A frame may arrive in
+several notifications; a stray `0xAA` is told from a frame start by the header CRC16.
+
+### 10.2 Connection
+
+A remote identifies itself with a 4-byte device id and a 6-byte MAC. osmo-sync mints both at random
+(a non-zero id, a locally administered unicast MAC) the first time it needs them and keeps them in the
+config file (mode `0600`). They are masked as `xx` in `--debug` logs.
+
+1. We send `00/19`, cmd_type `02`, 33 bytes: device id (u32 LE) · `06` · MAC padded to 16 bytes ·
+   firmware u32 `0` · connection index `0` · verify mode (`0` reconnect a known remote, `1` pair a new
+   one) · verify data u16 LE (random, ≤ 9999) · 4 reserved bytes.
+2. The camera answers (cmd_type `20`) with its device id and a result byte at offset 4.
+3. The camera then sends its own `00/19` request with verify mode `2` at offset 26 and the outcome at
+   offset 27: `0` accepted. When pairing, the camera first asks the user to confirm on its screen; the
+   request comes once they do (osmo-sync waits up to 40 s).
+4. We answer it with cmd_type `20` and the camera's sequence number: our device id, `00`, 4 zero bytes.
+5. We subscribe to the status pushes: `1D/05`, cmd_type `00`, `03 14 00 00 00 00` (push periodically
+   and on change, at 2 Hz).
+
+If the camera stays silent for more than 2 s, osmo-sync subscribes again. If a reconnection (mode 0)
+is refused, osmo-sync asks to pair (mode 1) once; the camera may have forgotten the remote.
+
+How many remotes the camera remembers, and whether pairing it with DJI Mimo or a DJI Mic makes it
+forget them, is not documented in any reference and has not been checked.
+
+### 10.3 Status push `1D/02` (38 bytes)
+
+| offset | size | field |
+|---|---|---|
+| 0 | 1 | mode (§10.5) |
+| 1 | 1 | state: `00` screen off, `01` live view, `02` playback, `03` capturing (recording or taking a photo), `05` pre-recording |
+| 2 | 1 | resolution code |
+| 3 | 1 | frame-rate code |
+| 4 | 1 | stabilisation code |
+| 5 | 2 | u16 LE recording time, seconds |
+| 13 | 2 | u16 LE timelapse duration |
+| 15 | 4 | u32 LE free space, MB |
+| 19 | 4 | u32 LE photos left |
+| 23 | 4 | u32 LE recording time left, seconds |
+| 28 | 1 | power: `00` on, `03` asleep |
+| 29 | 1 | the mode the camera is switching to |
+| 30 | 1 | overheat: `0` normal, `1` warm, `2` too hot to record, `3` shutting down |
+| 37 | 1 | battery, percent |
+
+### 10.4 Text push `1D/06` (46 bytes)
+
+`01` · length · mode name in 21 bytes (as the camera shows it, e.g. `VIDEO`) · `02` · length · mode
+parameters in 21 bytes (e.g. `4K 60fps`). Strings are padded with zeros.
+
+### 10.5 Mode codes
+
+| code | mode |
+|---|---|
+| `00` | slow motion |
+| `01` | video |
+| `02` | timelapse |
+| `05` | photo |
+| `0A` | hyperlapse |
+| `1A` | live |
+| `23` | UVC (webcam) |
+| `28` | SuperNight (low-light video) |
+| `34` | subject tracking |
+
+### 10.6 Alongside DUML
+
+The R-SDK link and the DUML/Wi-Fi path are never open at the same time. Running both at once on one
+Bluetooth connection has been reported to drop the connection and to leave the camera showing a remote
+that the app cannot find. osmo-sync opens R-SDK on a Bluetooth connection of its own, without the
+`01 00` arm write and without answering DUML requests, closes it when the operation ends, and refuses
+to read the status while a Wi-Fi connection is open (`media_connected`). Whether `sync` works as before
+right after `status` is to be verified on the A5P.

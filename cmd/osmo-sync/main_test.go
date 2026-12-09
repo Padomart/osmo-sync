@@ -294,3 +294,47 @@ func TestDemo(t *testing.T) {
 		t.Errorf("help:\n%s", help.String())
 	}
 }
+
+// status reads the camera's status over the remote link, in text and JSON.
+func TestStatus(t *testing.T) {
+	ft := fakeCamera(t)
+	out, errOut, code := runCLI(t, ft, "status")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errOut)
+	}
+	for _, w := range []string{
+		"connecting to the camera as a remote (first time: it asks for confirmation)...",
+		">>> Confirm the pairing request on the camera screen",
+		"mode:      video (4K 60fps)",
+		"state:     idle",
+		"battery:   87%",
+		"storage:   98000 MB free, 3:00:00 of video or 9000 photos left",
+	} {
+		if !strings.Contains(out, w) {
+			t.Errorf("missing %q in:\n%s", w, out)
+		}
+	}
+	out, errOut, code = runCLI(t, ft, "--json", "status")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errOut)
+	}
+	var types []string
+	var result map[string]any
+	sc := bufio.NewScanner(strings.NewReader(out))
+	for sc.Scan() {
+		var ev map[string]any
+		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
+			t.Fatalf("not JSON: %s", sc.Text())
+		}
+		types = append(types, ev["type"].(string))
+		if ev["type"] == "result" {
+			result = ev["result"].(map[string]any)
+		}
+	}
+	if strings.Contains(strings.Join(types, " "), "pairing_approval_needed") {
+		t.Errorf("paired again: %v", types)
+	}
+	if result == nil || result["mode"] != "video" || result["state"] != "idle" || result["battery_percent"] != 87.0 {
+		t.Errorf("result %v (events %v)", result, types)
+	}
+}

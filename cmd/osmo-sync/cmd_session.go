@@ -33,8 +33,8 @@ func init() {
 			tick := time.NewTicker(5 * time.Second) // about every 10 hold-loop ticks
 			defer tick.Stop()
 			for {
-				if st, ok := c.Status(); ok {
-					a.result("status", st)
+				if st, ok := c.SessionStatus(); ok {
+					a.result("session", st)
 					pb := "unknown"
 					if st.PlaybackKnown {
 						pb = fmt.Sprint(st.Playback)

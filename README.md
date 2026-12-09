@@ -238,12 +238,12 @@ selectable:
 
 | mode          | on the Action 5 Pro          |
 | ------------- | ---------------------------- |
-| `video`       | pending hardware check       |
-| `photo`       | pending hardware check       |
-| `slow_motion` | pending hardware check       |
-| `timelapse`   | pending hardware check       |
-| `hyperlapse`  | pending hardware check       |
-| `supernight`  | pending hardware check (low-light video) |
+| `video`       | works                        |
+| `photo`       | works                        |
+| `slow_motion` | works                        |
+| `timelapse`   | works                        |
+| `hyperlapse`  | works                        |
+| `supernight`  | works (low-light video)      |
 
 ### Safety model
 
@@ -272,9 +272,10 @@ the camera are never deleted.
 | first connection: confirmation with a code on the camera screen       | works; later connections need none           |
 | status: mode, state, battery, free space, photos / time left           | match the camera                             |
 | `list` and `sync` right after `status`                               | work as before                               |
-| record start                                                         | works; the camera answers                    |
-| mode switch                                                          | switches; the camera does not answer         |
-| record stop, photo, `shutter`, and each of the six modes             | pending hardware check                       |
+| record start and stop                                                | work; the camera answers                     |
+| photo                                                                | works                                        |
+| `shutter` and the UI's `space`, in video and photo mode              | work                                         |
+| all six modes above                                                  | switch; the camera does not answer           |
 
 ### Known risks
 

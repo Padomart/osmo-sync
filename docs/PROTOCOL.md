@@ -644,7 +644,7 @@ pass, under the right profile only.
 | download | ~80 MiB/s, skip by name and size, `.part` resume |
 | deaf session | one occurrence; cause and defence in §4.8 |
 | R-SDK status | pairing with the code on the camera screen, then reconnection without a prompt; `1D/02` mode, state, battery, free space and photos / time left match the camera; no `1D/06`; `list` and `sync` right after `status` work as before (§10.6) |
-| R-SDK control | record start answered with ret `00`; a mode switch done without an answer to `1D/04` (§10.7, §10.8) |
+| R-SDK control | record start and stop answered with ret `00`; a photo; all six selectable modes, switched without an answer to `1D/04`; the shutter in video and photo mode (§10.7, §10.8) |
 
 Not verified on the A5P: an SD card, a list longer than one page (45 files per storage), looping
 recordings, the Linux and Windows Wi-Fi backends.
@@ -748,18 +748,18 @@ parameters in 21 bytes (e.g. `4K 60fps`). Strings are padded with zeros. **The A
 
 | code | mode | `mode` name | selectable (§10.7) | on the A5P |
 |---|---|---|---|---|
-| `00` | slow motion | `slow_motion` | yes | pending hardware check |
-| `01` | video | `video` | yes | pending hardware check |
-| `02` | timelapse | `timelapse` | yes | pending hardware check |
-| `05` | photo | `photo` | yes | pending hardware check |
-| `0A` | hyperlapse | `hyperlapse` | yes | pending hardware check |
+| `00` | slow motion | `slow_motion` | yes | works |
+| `01` | video | `video` | yes | works |
+| `02` | timelapse | `timelapse` | yes | works |
+| `05` | photo | `photo` | yes | works |
+| `0A` | hyperlapse | `hyperlapse` | yes | works |
 | `1A` | live | | no | |
 | `23` | UVC (webcam) | | no | |
-| `28` | SuperNight (low-light video) | `supernight` | yes | pending hardware check |
+| `28` | SuperNight (low-light video) | `supernight` | yes | works |
 | `34` | subject tracking | | no | |
 
-The status reports every code; only the selectable ones can be sent. Which of them the A5P accepts, and
-what it calls them on its screen, is still to be checked; the list will be cut to what works.
+The status reports every code; only the selectable ones can be sent. The A5P switches to each of the six
+(verified).
 
 ### 10.6 Alongside DUML
 
@@ -815,9 +815,8 @@ recording on its own: when osmo-sync exits, the camera keeps recording.
 | reconnection (verify mode 0) | accepted without a prompt |
 | `1D/02` | about every 0.5 s; mode, state, battery, free space, photos left (photo mode) and time left (other modes) match the camera |
 | `1D/06` | never sent |
-| `1D/03` start | answered with ret `00`; the status shows the recording |
-| `1D/04` | the camera switches, the status shows the new mode, **no answer** |
+| `1D/03` start, stop | answered with ret `00`; the status shows the recording start and end |
+| `1D/03` start in photo mode | takes a photo |
+| `1D/04` | the camera switches to each of the six selectable modes, the status shows the new mode, **no answer** |
+| shutter (§10.7) | a photo in photo mode, start and stop in video mode |
 | `list`, `sync` after an R-SDK session | work as before |
-
-Pending hardware check: `1D/03` stop, a photo (`1D/03` start in photo mode) and whether the status
-shows it, and each selectable mode of §10.5.

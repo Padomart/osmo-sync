@@ -322,3 +322,35 @@ func TestShutter(t *testing.T) {
 		t.Errorf("json %s", b)
 	}
 }
+
+// OpenControl failing after the remote link is up (no status, or cancelled) returns
+// the error once, releases the client and the camera lock, and does not crash.
+func TestOpenControlFailsCleanly(t *testing.T) {
+	defer osmo.ShortenStatusWait(100 * time.Millisecond)()
+	c, ft, rec := newClient(t, fast(osmotest.Camera{NoStatus: true}), nil)
+	if _, err := c.OpenControl(context.Background()); !errors.Is(err, osmo.ErrNoStatus) {
+		t.Fatalf("no status: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(30*time.Millisecond, cancel)
+	if _, err := c.OpenControl(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled: %v", err)
+	}
+	if n := ft.RemotesOpen(); n != 0 {
+		t.Errorf("%d remote links left open", n)
+	}
+	other, err := osmo.New(osmo.Options{Transport: osmotest.New(osmotest.Camera{})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.Status(context.Background()); err != nil { // the camera lock is free
+		t.Errorf("another client: %v", err)
+	}
+	if _, err := c.Status(context.Background()); !errors.Is(err, osmo.ErrNoStatus) { // and the client
+		t.Errorf("same client: %v", err)
+	}
+	types := rec.stop()
+	if got := strings.Count(" "+strings.Join(types, " ")+" ", " error "); got != 3 {
+		t.Errorf("%d error events, want 3: %v", got, types)
+	}
+}

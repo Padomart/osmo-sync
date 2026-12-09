@@ -76,9 +76,12 @@ func (l *RemoteLink) pump() {
 				asm[n.char] = a
 			}
 			frames := a.Add(n.b)
-			isDUML := len(duml.Scan(n.b)) > 0
-			if isDUML {
-				l.opt.Log.Bytes("BLE<", n.char, n.b) // the camera's DUML pushes, not used here
+			dumls := duml.Scan(n.b)
+			isDUML := len(dumls) > 0
+			for _, d := range dumls {
+				// Only the DUML frames themselves (the camera's pushes, not used here): a
+				// buffer may also hold R-SDK bytes, which are logged masked, below.
+				l.opt.Log.Bytes("BLE<", n.char, d.Raw)
 			}
 			if len(frames) == 0 && !isDUML {
 				l.opt.Log.Eventf("BLE< %s: %d bytes without a complete R-SDK frame", n.char, len(n.b))

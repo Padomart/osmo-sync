@@ -70,6 +70,7 @@ type Camera struct {
 	// PhotosLeft, a mode switch takes ModeSwitchTime (default 0).
 	ControlRefuse     uint8 // non-zero: the camera answers with this error code
 	ControlSilent     bool  // the camera neither answers nor acts
+	NoStatus          bool  // the remote link comes up, but no status is ever pushed
 	ControlUnanswered bool  // the camera acts but does not answer (the A5P's mode switch)
 	ControlIgnored    bool  // the camera accepts, but its status does not change
 	PhotoTime         time.Duration
@@ -608,6 +609,10 @@ func (r *remote) SetMode(ctx context.Context, mode osmo.CameraMode) error {
 }
 
 func (r *remote) Watch(ctx context.Context, fn func(osmo.CameraStatus)) error {
+	if r.t.cam.NoStatus {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	tick := time.NewTicker(r.t.cam.StatusEvery)
 	defer tick.Stop()
 	for {

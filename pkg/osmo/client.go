@@ -120,6 +120,7 @@ type Client struct {
 	plockMu  sync.Mutex
 	plock    *proclock.Lock
 	opActive bool // an operation runs (it releases plock when it ends, if not connected)
+	tearing  int  // Disconnects still undoing a connection (Wi-Fi restore): plock stays
 
 	mu   sync.Mutex // guards conn and writes to cfg
 	conn *connection
@@ -269,7 +270,7 @@ func (c *Client) begin(op string, err *error) (func(), error) {
 		}
 		c.plockMu.Lock()
 		c.opActive = false
-		if !c.Connected() {
+		if !c.Connected() && c.tearing == 0 {
 			c.releaseLocked()
 		}
 		c.plockMu.Unlock()
@@ -549,17 +550,23 @@ func (c *Client) connectTo(ctx context.Context, cam Camera) (err error) {
 // context of a running operation was cancelled; call it after cancelling to be sure
 // this computer is back on its own network.
 func (c *Client) Disconnect() error {
+	c.plockMu.Lock() // before conn goes nil: an operation ending now keeps the lock
 	c.mu.Lock()
 	conn := c.conn
 	c.conn = nil
 	c.mu.Unlock()
+	if conn != nil {
+		c.tearing++
+	}
+	c.plockMu.Unlock()
 	if conn == nil {
 		return nil
 	}
 	err := c.teardown(conn)
 	c.emit(Disconnected{})
 	c.plockMu.Lock()
-	if !c.opActive { // else the running operation releases it when it ends
+	c.tearing--
+	if !c.opActive && c.tearing == 0 { // else the running operation releases it when it ends
 		c.releaseLocked()
 	}
 	c.plockMu.Unlock()

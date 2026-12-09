@@ -511,3 +511,30 @@ func TestCameraLockedAcrossClients(t *testing.T) {
 	}
 	rec.stop()
 }
+
+// While Disconnect restores Wi-Fi, the camera stays locked: another osmo-sync starts
+// only once this computer is back on its own network.
+func TestCameraLockedDuringTeardown(t *testing.T) {
+	files, _ := a5pFiles(t)
+	c1, _, rec := newClient(t, osmotest.Camera{Files: files, RestoreDelay: 300 * time.Millisecond}, nil)
+	ft2 := osmotest.New(osmotest.Camera{})
+	t.Cleanup(ft2.Close)
+	c2, err := osmo.New(osmo.Options{Transport: ft2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c1.Connect(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { c1.Disconnect(); close(done) }()
+	time.Sleep(100 * time.Millisecond)
+	if _, err := c2.Status(context.Background()); !errors.Is(err, osmo.ErrInUse) {
+		t.Errorf("during teardown: %v", err)
+	}
+	<-done
+	if _, err := c2.Status(context.Background()); err != nil {
+		t.Errorf("after teardown: %v", err)
+	}
+	rec.stop()
+}

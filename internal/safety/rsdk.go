@@ -95,7 +95,7 @@ func recordCommand(id rsdk.Identity, p []byte) error {
 	return nil
 }
 
-// modeSwitch: device_id | a switchable mode | 01 47 39 36 (10 bytes).
+// modeSwitch: device_id | a switchable mode | 01 47 39 36 (9 bytes).
 func modeSwitch(id rsdk.Identity, p []byte) error {
 	if len(p) != rsdk.ModeSwitchLen {
 		return fmt.Errorf("mode switch of %d bytes, want %d", len(p), rsdk.ModeSwitchLen)

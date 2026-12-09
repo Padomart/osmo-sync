@@ -90,15 +90,12 @@ func (c *Client) OpenControl(ctx context.Context) (k *Control, err error) {
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		if err != nil {
-			end()
-		}
-	}()
 	_, r, err := c.remote(ctx, true)
 	if err != nil {
+		end()
 		return nil, err
 	}
+	// From here k owns end: shut calls it, exactly once.
 	wctx, cancel := context.WithCancel(context.Background())
 	k = &Control{c: c, r: r, end: end, cancel: cancel, done: make(chan struct{}), first: make(chan struct{})}
 	go k.watch(wctx)
@@ -112,7 +109,7 @@ func (c *Client) OpenControl(ctx context.Context) (k *Control, err error) {
 	case <-ctx.Done():
 		err = ctx.Err()
 	}
-	k.shut()
+	k.shut() // end reports err (a Failure event) and releases the Client
 	return nil, err
 }
 

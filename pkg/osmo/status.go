@@ -10,7 +10,7 @@ import (
 )
 
 // statusWait bounds how long Status waits for the camera's first status push.
-const statusWait = 5 * time.Second
+var statusWait = 5 * time.Second
 
 // remote opens the remote link to the camera: find it, then connect as a remote with
 // this install's identity, pairing (confirmed on the camera screen) if the camera

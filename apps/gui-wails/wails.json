@@ -1,0 +1,6 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "osmo-sync-wails",
+  "outputfilename": "osmo-sync-wails",
+  "frontend:dir": "frontend"
+}

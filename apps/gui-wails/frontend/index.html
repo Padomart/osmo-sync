@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>osmo-sync</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="cam">
+    <div class="name" id="name">-</div>
+    <div class="sub"><span id="battery">battery -</span> · last sync <span id="lastsync">never</span></div>
+    <div class="sub dim" id="dest"></div>
+  </div>
+  <div class="pill" id="conn">idle</div>
+</header>
+
+<nav>
+  <button class="tab on" data-tab="sync">Sync</button>
+  <button class="tab" data-tab="files">Files</button>
+  <button class="tab" data-tab="control">Camera control</button>
+</nav>
+
+<main>
+<section id="sync" class="pane on">
+  <div class="row">
+    <button id="btnSync" class="primary">Sync new files</button>
+    <button id="btnCancel" disabled>Cancel</button>
+    <span id="stage" class="dim">Ready.</span>
+  </div>
+  <div class="bars">
+    <label>Overall <span id="allTxt" class="dim"></span></label>
+    <progress id="allBar" max="100" value="0"></progress>
+    <label>Current file <span id="fileTxt" class="dim"></span></label>
+    <progress id="fileBar" max="100" value="0"></progress>
+  </div>
+  <div id="result" class="result"></div>
+  <pre id="log"></pre>
+</section>
+
+<section id="files" class="pane">
+  <div class="row">
+    <button id="btnList">Refresh list</button>
+    <button id="btnDl" class="primary" disabled>Download selected</button>
+    <span id="listTxt" class="dim"></span>
+  </div>
+  <div class="tablewrap">
+    <table>
+      <thead><tr><th><input type="checkbox" id="all"></th><th>Name</th><th>Type</th><th class="r">Size</th><th>Date</th><th>Saved</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+</section>
+
+<section id="control" class="pane">
+  <div class="row">
+    <button id="btnOpen">Open control link</button>
+    <button id="btnClose" disabled>Close link</button>
+    <span class="dim" id="ctlTxt">Control holds the camera: Sync and Files close it first.</span>
+  </div>
+  <div class="ctl">
+    <div class="big" id="rec">--:--:--</div>
+    <div class="dim" id="ctlState">link closed</div>
+    <div class="row center">
+      <button id="btnShutter" class="shutter" disabled>Shutter</button>
+    </div>
+    <div class="row center">
+      <label for="mode">Mode</label>
+      <select id="mode" disabled></select>
+    </div>
+    <div class="dim center" id="ctlExtra"></div>
+  </div>
+</section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

@@ -161,6 +161,29 @@ func TestHelpExitsZero(t *testing.T) {
 	}
 }
 
+// The binary carries its license and the third-party ones, as plain text.
+func TestLicenses(t *testing.T) {
+	out, errOut, code := runCLI(t, nil, "licenses")
+	if code != 0 || errOut != "" {
+		t.Fatalf("exit %d\n%s", code, errOut)
+	}
+	for _, want := range []string{
+		"\nLICENSE\n", "MIT License", "Artur Dzhankulanov",
+		"\nTHIRD_PARTY_LICENSES\n", "dji-remote",
+		"\nTHIRD_PARTY_LICENSES_GO\n", "Copyright 2009 The Go Authors", "charm.land/bubbletea/v2", "tinygo.org/x/bluetooth",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in the output", want)
+		}
+	}
+	if strings.Contains(out, "\x1b") || strings.Contains(out, "\r") {
+		t.Error("not plain text")
+	}
+	if _, _, code := runCLI(t, nil, "licenses", "x"); code != 2 {
+		t.Errorf("licenses x: exit %d", code)
+	}
+}
+
 func TestShowPullText(t *testing.T) {
 	if os.Getenv("SHOW") == "" {
 		t.Skip()

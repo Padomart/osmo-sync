@@ -37,7 +37,8 @@ go run ./internal/tools/golicenses -check   # after go.mod changes: make license
 
 | path | what |
 |---|---|
-| `cmd/osmo-sync` | CLI: `scan`, `pair`, `list`, `pull`, `sync`, diagnostics; `--json` |
+| `licenses.go` | package `osmosync`: the license files, embedded for `osmo-sync licenses` |
+| `cmd/osmo-sync` | CLI: `scan`, `pair`, `list`, `pull`, `sync`, diagnostics, `licenses`; `--json` |
 | `pkg/osmo` | public core: `Client`, events, typed errors, `Transport` seam |
 | `pkg/osmo/osmotest` | fake camera for tests |
 | `internal/tui` | the terminal UI (Bubble Tea); imports `pkg/osmo` only |

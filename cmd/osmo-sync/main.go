@@ -130,6 +130,8 @@ type command struct {
 	name, summary string
 	run           func(ctx context.Context, a *app, args []string) error
 	setup         func(fs *flag.FlagSet) // command-specific flags
+	// plain, instead of run, prints to stdout and needs no camera, log or events.
+	plain func(w io.Writer, args []string) error
 }
 
 var commands []*command
@@ -139,7 +141,7 @@ func usage() {
 	fmt.Fprintf(os.Stderr, "usage: osmo-sync [global flags] <command> [flags]\n")
 	fmt.Fprintf(os.Stderr, "       osmo-sync [global flags]    (in a terminal: the interactive UI)\n\ncommands:\n")
 	for _, c := range commands {
-		fmt.Fprintf(os.Stderr, "  %-8s %s\n", c.name, c.summary)
+		fmt.Fprintf(os.Stderr, "  %-9s %s\n", c.name, c.summary)
 	}
 	fmt.Fprintf(os.Stderr, "\nglobal flags:\n")
 	fs := flag.NewFlagSet("", flag.ContinueOnError)
@@ -216,6 +218,13 @@ func run(argv []string, e env) int {
 			return 0
 		}
 		return 2
+	}
+	if cmd.plain != nil {
+		if err := cmd.plain(e.stdout, fs.Args()); err != nil {
+			fmt.Fprintf(e.stderr, "error: %v\n", err)
+			return 2
+		}
+		return 0
 	}
 	if g.demo {
 		set := false

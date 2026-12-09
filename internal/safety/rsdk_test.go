@@ -3,6 +3,7 @@ package safety
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/Padomart/osmo-sync/internal/rsdk"
@@ -149,6 +150,13 @@ func TestRSDKRefused(t *testing.T) {
 		if err := CheckRSDK(ProfileStatus, rid, raw); !errors.Is(err, ErrBlocked) {
 			t.Errorf("%s: %v", name, err)
 		}
+		// The control profile allows these two; everything else stays refused.
+		if name == "record start" || name == "mode switch" {
+			continue
+		}
+		if err := CheckRSDK(ProfileControl, rid, raw); !errors.Is(err, ErrBlocked) {
+			t.Errorf("%s under control: %v", name, err)
+		}
 	}
 	// No profile, or no identity: nothing passes.
 	for name, raw := range statusFrames(t) {
@@ -159,6 +167,101 @@ func TestRSDKRefused(t *testing.T) {
 			if err := CheckRSDK(ProfileStatus, rsdk.Identity{}, raw); err == nil {
 				t.Errorf("%s without an identity allowed", name)
 			}
+		}
+	}
+}
+
+// The control frames, as the code builds them.
+func controlFrames(t *testing.T) map[string][]byte {
+	m := map[string][]byte{
+		"record start": rframe(t, rsdk.CmdWaitResult, 0x1D, 0x03, rsdk.Record(rid, rsdk.RecordCtrlStart)),
+		"record stop":  rframe(t, rsdk.CmdWaitResult, 0x1D, 0x03, rsdk.Record(rid, rsdk.RecordCtrlStop)),
+	}
+	for _, mode := range rsdk.SwitchableModes {
+		m[fmt.Sprintf("mode %02x", mode)] = rframe(t, rsdk.CmdWaitResult, 0x1D, 0x04, rsdk.ModeSwitch(rid, mode))
+	}
+	return m
+}
+
+func TestRSDKControlProfile(t *testing.T) {
+	// The control profile also connects and subscribes.
+	for name, raw := range statusFrames(t) {
+		if err := CheckRSDK(ProfileControl, rid, raw); err != nil {
+			t.Errorf("%s under control: %v", name, err)
+		}
+	}
+	for name, raw := range controlFrames(t) {
+		if err := CheckRSDK(ProfileControl, rid, raw); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		// Never under the status profile, never through the DUML policy.
+		if err := CheckRSDK(ProfileStatus, rid, raw); !errors.Is(err, ErrBlocked) {
+			t.Errorf("%s under status: %v", name, err)
+		}
+		for _, p := range []Policy{{}, {Keepalive: true, SyncTime: true}} {
+			if err := p.CheckRaw(BLE, raw); !errors.Is(err, ErrBlocked) {
+				t.Errorf("%s through Policy%+v: %v", name, p, err)
+			}
+		}
+		if err := CheckRSDK(ProfileControl, rsdk.Identity{}, raw); err == nil {
+			t.Errorf("%s without an identity allowed", name)
+		}
+	}
+}
+
+// The switchable modes, written out: video, photo, slow motion, timelapse,
+// hyperlapse, SuperNight. Live streaming (1A), UVC (23), tracking (34) and every
+// other value are refused.
+var wantSwitchable = map[byte]bool{0x01: true, 0x05: true, 0x00: true, 0x02: true, 0x0A: true, 0x28: true}
+
+// Record and mode switch: only the action byte and the mode byte vary, within their
+// allowed values; any other byte, length or cmd type is refused.
+func TestRSDKControlPayloadsExact(t *testing.T) {
+	type shape struct {
+		id      uint8
+		payload []byte
+		varies  func(p []byte) bool
+	}
+	base := func(p []byte) bool { return binary.LittleEndian.Uint32(p[0:4]) == rid.DeviceID }
+	shapes := map[string]shape{
+		"record": {0x03, rsdk.Record(rid, rsdk.RecordCtrlStart), func(p []byte) bool {
+			return base(p) && (p[4] == 0x00 || p[4] == 0x01) && allZero(p[5:])
+		}},
+		"mode": {0x04, rsdk.ModeSwitch(rid, rsdk.ModeVideo), func(p []byte) bool {
+			return base(p) && wantSwitchable[p[4]] && string(p[5:]) == "\x01\x47\x39\x36"
+		}},
+	}
+	for name, s := range shapes {
+		for i := range s.payload {
+			for v := range 256 {
+				p := append([]byte(nil), s.payload...)
+				if p[i] == byte(v) {
+					continue
+				}
+				p[i] = byte(v)
+				err := CheckRSDK(ProfileControl, rid, rframe(t, rsdk.CmdWaitResult, 0x1D, s.id, p))
+				if want := s.varies(p); (err == nil) != want {
+					t.Errorf("%s byte %d = %02x: allowed=%v, want %v (%v)", name, i, v, err == nil, want, err)
+				}
+			}
+		}
+		for _, p := range [][]byte{s.payload[:len(s.payload)-1], append(append([]byte(nil), s.payload...), 0)} {
+			if err := CheckRSDK(ProfileControl, rid, rframe(t, rsdk.CmdWaitResult, 0x1D, s.id, p)); err == nil {
+				t.Errorf("%s with %d bytes allowed", name, len(p))
+			}
+		}
+		for typ := range 256 {
+			if typ == rsdk.CmdWaitResult {
+				continue
+			}
+			if err := CheckRSDK(ProfileControl, rid, rframe(t, uint8(typ), 0x1D, s.id, s.payload)); err == nil {
+				t.Errorf("%s with cmd type %02x allowed", name, typ)
+			}
+		}
+	}
+	for m := range 256 {
+		if rsdk.Switchable(uint8(m)) != wantSwitchable[byte(m)] {
+			t.Errorf("rsdk.Switchable(%02x) = %v", m, !wantSwitchable[byte(m)])
 		}
 	}
 }

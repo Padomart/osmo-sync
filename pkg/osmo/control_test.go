@@ -1,0 +1,218 @@
+package osmo_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Padomart/osmo-sync/pkg/osmo"
+	"github.com/Padomart/osmo-sync/pkg/osmo/osmotest"
+)
+
+var ctx = context.Background()
+
+func fast(cam osmotest.Camera) osmotest.Camera {
+	cam.StatusEvery = 5 * time.Millisecond
+	return cam
+}
+
+func photoMode(ft *osmotest.Transport, state osmo.CameraState) {
+	st := ft.CameraStatus()
+	st.Mode, st.ModeCode, st.State = osmo.ModePhoto, uint8(osmo.ModePhoto), state
+	st.Recording = false
+	ft.SetStatus(st)
+}
+
+func TestRecordStartStop(t *testing.T) {
+	c, ft, rec := newClient(t, fast(osmotest.Camera{}), nil)
+	st, err := c.Record(ctx, osmo.RecordStart)
+	if err != nil || !st.Recording {
+		t.Fatalf("start: %+v %v", st, err)
+	}
+	// Already recording: nothing is sent.
+	if _, err := c.Record(ctx, osmo.RecordStart); !errors.Is(err, osmo.ErrAlreadyRecording) || osmo.ErrorKind(err) != "already_recording" {
+		t.Errorf("start again: %v", err)
+	}
+	if st, err := c.Record(ctx, osmo.RecordStop); err != nil || st.Recording {
+		t.Fatalf("stop: %+v %v", st, err)
+	}
+	if _, err := c.Record(ctx, osmo.RecordStop); !errors.Is(err, osmo.ErrNotRecording) {
+		t.Errorf("stop again: %v", err)
+	}
+	if got := ft.Commands(); !slices.Equal(got, []string{"record start", "record stop"}) {
+		t.Errorf("commands %v", got)
+	}
+	if ft.RemotesOpen() != 0 {
+		t.Error("remote link left open")
+	}
+	types := strings.Join(rec.stop(), " ")
+	for _, w := range []string{
+		"remote_connected camera_status control_acked control_done remote_disconnected",
+		"remote_connected camera_status remote_disconnected error",
+	} {
+		if !strings.Contains(types, w) {
+			t.Errorf("missing %q in %s", w, types)
+		}
+	}
+}
+
+// A photo is taken only in photo mode and while the camera is not capturing;
+// otherwise nothing at all is sent.
+func TestPhotoOnlyInPhotoMode(t *testing.T) {
+	c, ft, rec := newClient(t, fast(osmotest.Camera{}), nil)
+	_, err := c.Photo(ctx) // video mode
+	if !errors.Is(err, osmo.ErrWrongMode) || !strings.Contains(err.Error(), "camera is not in photo mode") {
+		t.Errorf("video mode: %v", err)
+	}
+	photoMode(ft, osmo.StateCapturing)
+	if _, err := c.Photo(ctx); !errors.Is(err, osmo.ErrCameraBusy) {
+		t.Errorf("capturing: %v", err)
+	}
+	if got := ft.Commands(); len(got) != 0 {
+		t.Fatalf("sent %v", got)
+	}
+	photoMode(ft, osmo.StateIdle)
+	before := ft.CameraStatus().PhotosLeft
+	st, err := c.Photo(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ft.Commands(); !slices.Equal(got, []string{"record start"}) {
+		t.Errorf("commands %v", got)
+	}
+	if st.PhotosLeft != before-1 && st.State != osmo.StateCapturing {
+		t.Errorf("status %+v", st)
+	}
+	// Recording in photo mode is refused too.
+	if _, err := c.Record(ctx, osmo.RecordStart); !errors.Is(err, osmo.ErrWrongMode) {
+		t.Errorf("record in photo mode: %v", err)
+	}
+	rec.stop()
+	if len(ft.Commands()) != 1 {
+		t.Errorf("commands %v", ft.Commands())
+	}
+}
+
+func TestSetMode(t *testing.T) {
+	c, ft, rec := newClient(t, fast(osmotest.Camera{ModeSwitchTime: 20 * time.Millisecond}), nil)
+	st, err := c.SetMode(ctx, osmo.ModePhoto)
+	if err != nil || st.Mode != osmo.ModePhoto {
+		t.Fatalf("%+v %v", st, err)
+	}
+	if _, err := c.SetMode(ctx, osmo.ModePhoto); err != nil { // already there: nothing sent
+		t.Error(err)
+	}
+	for _, m := range []osmo.CameraMode{osmo.ModeLive, osmo.ModeUVC, osmo.ModeTracking, 0x77} {
+		if _, err := c.SetMode(ctx, m); err == nil {
+			t.Errorf("mode %s selected", m)
+		}
+	}
+	if _, err := c.SetMode(ctx, osmo.ModeVideo); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Record(ctx, osmo.RecordStart); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.SetMode(ctx, osmo.ModePhoto); !errors.Is(err, osmo.ErrCameraBusy) {
+		t.Errorf("while recording: %v", err)
+	}
+	if got := ft.Commands(); !slices.Equal(got, []string{"mode photo", "mode video", "record start"}) {
+		t.Errorf("commands %v", got)
+	}
+	rec.stop()
+}
+
+func TestParseMode(t *testing.T) {
+	for _, m := range osmo.SwitchableModes() {
+		if got, err := osmo.ParseMode(strings.ToUpper(m.String())); err != nil || got != m {
+			t.Errorf("%s: %v %v", m, got, err)
+		}
+	}
+	if m, err := osmo.ParseMode("slow-motion"); err != nil || m != osmo.ModeSlowMotion {
+		t.Errorf("slow-motion: %v %v", m, err)
+	}
+	if _, err := osmo.ParseMode("cinema"); err == nil {
+		t.Error("unknown mode parsed")
+	}
+}
+
+func TestControlFailures(t *testing.T) {
+	defer osmo.ShortenControlWaits(100 * time.Millisecond)()
+	cases := []struct {
+		name string
+		cam  osmotest.Camera
+		prep func(*osmotest.Transport)
+		run  func(*osmo.Client) error
+		want error
+		sent int
+	}{
+		{"refused", osmotest.Camera{ControlRefuse: 1}, nil, startRec, osmo.ErrNotAcked, 1},
+		{"no answer", osmotest.Camera{ControlSilent: true}, nil, startRec, osmo.ErrNotAcked, 1},
+		{"record not confirmed", osmotest.Camera{ControlIgnored: true}, nil, startRec, osmo.ErrNotConfirmed, 1},
+		{"mode not confirmed", osmotest.Camera{ControlIgnored: true}, nil, func(c *osmo.Client) error { _, err := c.SetMode(ctx, osmo.ModePhoto); return err }, osmo.ErrNotConfirmed, 1},
+		{"asleep", osmotest.Camera{}, func(ft *osmotest.Transport) { st := ft.CameraStatus(); st.Asleep = true; ft.SetStatus(st) }, startRec, osmo.ErrCameraAsleep, 0},
+		{"no storage", osmotest.Camera{}, func(ft *osmotest.Transport) {
+			st := ft.CameraStatus()
+			st.StorageFreeMB, st.TimeLeft = 0, 0
+			ft.SetStatus(st)
+		}, startRec, osmo.ErrNoStorage, 0},
+		{"too hot", osmotest.Camera{}, func(ft *osmotest.Transport) { st := ft.CameraStatus(); st.Overheat = 2; ft.SetStatus(st) }, startRec, osmo.ErrCameraBusy, 0},
+		{"no photos left", osmotest.Camera{}, func(ft *osmotest.Transport) {
+			photoMode(ft, osmo.StateIdle)
+			st := ft.CameraStatus()
+			st.PhotosLeft = 0
+			ft.SetStatus(st)
+		}, func(c *osmo.Client) error { _, err := c.Photo(ctx); return err }, osmo.ErrNoStorage, 0},
+		{"remote refused", osmotest.Camera{RemoteErr: osmo.ErrRemoteRejected}, nil, startRec, osmo.ErrRemoteRejected, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, ft, rec := newClient(t, fast(tc.cam), nil)
+			if tc.prep != nil {
+				tc.prep(ft)
+			}
+			err := tc.run(c)
+			rec.stop()
+			if !errors.Is(err, tc.want) || osmo.Hint(err) == "" && tc.want != osmo.ErrNotRecording {
+				t.Errorf("got %v (hint %q), want %v", err, osmo.Hint(err), tc.want)
+			}
+			if n := len(ft.Commands()); n != tc.sent {
+				t.Errorf("%d commands sent: %v", n, ft.Commands())
+			}
+			if ft.RemotesOpen() != 0 {
+				t.Error("remote link left open")
+			}
+		})
+	}
+}
+
+func startRec(c *osmo.Client) error { _, err := c.Record(ctx, osmo.RecordStart); return err }
+
+// A photo the status does not show is a warning, not a failure.
+func TestPhotoUnconfirmedWarns(t *testing.T) {
+	defer osmo.ShortenControlWaits(100 * time.Millisecond)()
+	c, ft, rec := newClient(t, fast(osmotest.Camera{ControlIgnored: true}), nil)
+	photoMode(ft, osmo.StateIdle)
+	if _, err := c.Photo(ctx); err != nil {
+		t.Fatal(err)
+	}
+	types := strings.Join(rec.stop(), " ")
+	if !strings.Contains(types, "control_acked warning control_done") {
+		t.Errorf("events %s", types)
+	}
+}
+
+// The status link cannot send commands: only control commands open a control link.
+func TestStatusLinkIsNotControl(t *testing.T) {
+	c, ft, rec := newClient(t, fast(osmotest.Camera{}), nil)
+	if _, err := c.Status(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rec.stop()
+	if len(ft.Commands()) != 0 {
+		t.Errorf("commands %v", ft.Commands())
+	}
+}

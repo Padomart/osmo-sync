@@ -244,6 +244,30 @@ type StatusReport struct {
 	Status CameraStatus `json:"status"`
 }
 
+// ControlAcked: the camera accepted a control command (record, photo, mode).
+// Command is "record_start", "record_stop", "photo" or "mode"; Mode is the mode
+// selected, for "mode".
+type ControlAcked struct {
+	Command string `json:"command"`
+	Mode    string `json:"mode,omitempty"`
+}
+
+// ControlDone: a control command is over. Confirmed: the camera's status shows it
+// took effect (a photo may leave no trace in the status: then a warning precedes
+// this event and Confirmed is false). Status is the camera's status at that point.
+type ControlDone struct {
+	Command   string       `json:"command"`
+	Mode      string       `json:"mode,omitempty"`
+	Confirmed bool         `json:"confirmed"`
+	Status    CameraStatus `json:"status"`
+}
+
+// Type is "control_acked".
+func (ControlAcked) Type() string { return "control_acked" }
+
+// Type is "control_done".
+func (ControlDone) Type() string { return "control_done" }
+
 // Type is "remote_connecting".
 func (RemoteConnecting) Type() string { return "remote_connecting" }
 

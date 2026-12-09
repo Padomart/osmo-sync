@@ -613,10 +613,14 @@ header must have version 0, no encryption and zero reserved bytes, and hold exac
 | profile | used by | frames |
 |---|---|---|
 | `status` | `status`, `status --watch` | `00/19` connection request (cmd_type `02`, verify mode 0 or 1, verify data ≤ 9999); `00/19` ack of the camera's request (cmd_type `20`, our device id, rest zero); `1D/05` status subscription, exactly `03 14 00 00 00 00` (cmd_type `00`) |
+| `control` | `record`, `photo`, `mode` | everything `status` allows, and: `1D/03` record, cmd_type `02` only, our device id · `00` start or `01` stop · 4 zero bytes; `1D/04` mode switch, cmd_type `02` only, our device id · one of `01 05 00 02 0A 28` · `01 47 39 36` |
 
-**Refused under every profile:** `00/17` GPS, `00/1A` sleep and wake, `00/11` key reports, and every
-command not listed. The tests in `internal/safety/rsdk_test.go` change every payload byte, every length
-and every cmd_type of the allowed frames and check that only the listed variations pass.
+**Refused under every profile:** `00/17` GPS, `00/1A` sleep and wake, `00/11` key reports, a mode switch
+to live streaming (`1A`), UVC (`23`), subject tracking (`34`) or any other code, and every command not
+listed. Delete, format, factory reset, firmware and Wi-Fi or network settings have no R-SDK frame on the
+list at all. The tests in `internal/safety/rsdk_test.go` change every payload byte (to every value for the control
+frames), every length and every cmd_type of the allowed frames and check that only the listed variations
+pass, under the right profile only.
 
 ---
 
@@ -740,3 +744,30 @@ that the app cannot find. osmo-sync opens R-SDK on a Bluetooth connection of its
 `01 00` arm write and without answering DUML requests, closes it when the operation ends, and refuses
 to read the status while a Wi-Fi connection is open (`media_connected`). Whether `sync` works as before
 right after `status` works as before (verified on the A5P).
+
+### 10.7 Control: record, photo, mode
+
+Sent only under the `control` profile (§8.1), always with cmd_type `02`: the camera must answer.
+
+| command | payload | answer |
+|---|---|---|
+| `1D/03` record | device id u32 LE · action · 4 zero bytes (9 bytes) | ret code (1 byte), `0` accepted |
+| `1D/04` mode switch | device id u32 LE · mode (§10.5) · `01 47 39 36` (9 bytes) | ret code · 4 reserved bytes |
+
+The record action is **`00` start, `01` stop**: the other way round from DUML. In photo mode, start takes
+a photo. In the code these bytes exist only as `rsdk.RecordCtrlStart` and `rsdk.RecordCtrlStop`.
+
+osmo-sync checks the camera's status (§10.3) before sending, and sends nothing when the command does not
+fit:
+
+| command | refused when |
+|---|---|
+| record start | already recording (state `03` or `05` outside photo mode); photo mode; capturing; overheat ≥ 2; no free space (or no recording time left, in video mode); asleep |
+| record stop | not recording; asleep |
+| photo | not in photo mode (`05`); capturing; no free space or no photos left; asleep |
+| mode | capturing; asleep; a mode not on the list (nothing sent, no error, if the camera is already in it) |
+
+After the answer it waits for the status to show the result: recording or not (6 s), the new mode
+(8 s). A photo is confirmed by state `03` or a change in photos left within 5 s; a photo may leave no
+trace in a 2 Hz status, so an unconfirmed photo is a warning, not an error. Nothing ever stops a
+recording on its own: when osmo-sync exits, the camera keeps recording.

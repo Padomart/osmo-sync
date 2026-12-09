@@ -49,7 +49,10 @@ type RemoteRequest struct {
 	// Code is the verification number sent with the request (0–9999); the camera
 	// shows it when it asks the user to confirm.
 	Code uint16
-	Note func(string)
+	// Control opens the link under the control profile: Remote.Record and
+	// Remote.SetMode work only then. Otherwise only the status can be read.
+	Control bool
+	Note    func(string)
 	// ApprovalNeeded is called once if the camera waits for the user to confirm on
 	// its screen, for up to timeout.
 	ApprovalNeeded func(timeout time.Duration)
@@ -58,8 +61,14 @@ type RemoteRequest struct {
 // Remote is an open remote link with the camera.
 type Remote interface {
 	// Watch calls fn with every status the camera pushes, until ctx ends (it then
-	// returns ctx.Err()) or the link drops.
+	// returns ctx.Err()) or the link drops. It may run while a command is sent.
 	Watch(ctx context.Context, fn func(CameraStatus)) error
+	// Record sends the record command (in photo mode, RecordStart takes a photo) and
+	// waits for the camera's answer: nil if it accepted it, ErrNotAcked otherwise.
+	// It does not wait for the status to change. Control links only.
+	Record(ctx context.Context, action RecordAction) error
+	// SetMode sends a mode switch and waits for the camera's answer, like Record.
+	SetMode(ctx context.Context, mode CameraMode) error
 	// Close disconnects.
 	Close() error
 }

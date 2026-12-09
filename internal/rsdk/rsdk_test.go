@@ -203,7 +203,21 @@ func TestConnectApproved(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 	defer cancel()
 	var seen []Status
-	err = s.Watch(ctx, func(st Status) { seen = append(seen, st) }, nil)
+	var resp []Frame
+	var cmdSeq uint16
+	err = s.Watch(ctx, Handlers{
+		Status: func(st Status) {
+			seen = append(seen, st)
+			if len(seen) == 1 { // a command while watching; its answer comes back by seq
+				cmdSeq, _ = s.Command(SetCamera, IDRecord, Record(testID, RecordCtrlStart))
+				c.frames <- Frame{CmdType: AckNoResponse, Seq: cmdSeq, CmdSet: SetCamera, CmdID: IDRecord, Payload: []byte{0}}
+			}
+		},
+		Response: func(f Frame) { resp = append(resp, f) },
+	})
+	if len(resp) != 1 || resp[0].Seq != cmdSeq {
+		t.Errorf("responses %+v, command seq %d", resp, cmdSeq)
+	}
 	if !errors.Is(err, context.DeadlineExceeded) || len(seen) != 1 || seen[0].Battery != 50 {
 		t.Fatalf("watch: %v, %+v", err, seen)
 	}
@@ -214,6 +228,7 @@ func TestConnectApproved(t *testing.T) {
 		}
 	}
 	if subs < 2 {
+		t.Logf("sent %v", c.sentCmds())
 		t.Errorf("%d subscriptions after silence", subs)
 	}
 }
@@ -251,5 +266,26 @@ func TestConnectFailures(t *testing.T) {
 	}
 	if _, err := Connect(context.Background(), newFake(), testID, ConnectOptions{VerifyData: 10000, Timings: fast}); err == nil {
 		t.Error("verify data 10000 accepted")
+	}
+}
+
+// R-SDK starts a recording with 0x00 and stops it with 0x01, the other way round
+// from DUML: the names carry it.
+func TestControlEncoding(t *testing.T) {
+	id := Identity{DeviceID: 0x0A0B0C0D}
+	if got := hex.EncodeToString(Record(id, RecordCtrlStart)); got != "0d0c0b0a0000000000" {
+		t.Errorf("start %s", got)
+	}
+	if got := hex.EncodeToString(Record(id, RecordCtrlStop)); got != "0d0c0b0a0100000000" {
+		t.Errorf("stop %s", got)
+	}
+	if got := hex.EncodeToString(ModeSwitch(id, ModePhoto)); got != "0d0c0b0a0501473936" {
+		t.Errorf("mode %s", got)
+	}
+	if ret, ok := DecodeControlResponse([]byte{0}); !ok || ret != 0 {
+		t.Error("response")
+	}
+	if _, ok := DecodeControlResponse(nil); ok {
+		t.Error("empty response")
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 )
 
@@ -58,19 +59,39 @@ type ConnectOptions struct {
 
 // Session is a remote connection the camera accepted.
 type Session struct {
-	c   Conn
-	id  Identity
+	c  Conn
+	id Identity
+	t  Timings
+
+	mu  sync.Mutex
 	seq uint16
-	t   Timings
 }
 
 func (s *Session) next() uint16 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.seq++
 	return s.seq
 }
 
 func (s *Session) send(set, id, typ uint8, payload []byte) error {
 	return s.c.Send(Frame{CmdType: typ, Seq: s.next(), CmdSet: set, CmdID: id, Payload: payload})
+}
+
+// Command sends a command the camera must answer (cmd type 0x02) and returns its
+// sequence number; the answer reaches Watch's Response handler with the same one.
+// It may be called while Watch runs.
+func (s *Session) Command(set, id uint8, payload []byte) (seq uint16, err error) {
+	seq = s.next()
+	return seq, s.c.Send(Frame{CmdType: CmdWaitResult, Seq: seq, CmdSet: set, CmdID: id, Payload: payload})
+}
+
+// Handlers receive what Watch reads; nil ones are skipped. They run on Watch's
+// goroutine.
+type Handlers struct {
+	Status   func(Status)
+	Text     func(StatusText)
+	Response func(Frame) // responses to Command
 }
 
 // Connect runs the connection handshake (docs/PROTOCOL.md §10.2) and subscribes to
@@ -179,32 +200,38 @@ func (s *Session) Subscribe() error {
 	return s.send(SetCamera, IDSubscribe, CmdNoResponse, Subscribe())
 }
 
-// Watch delivers status pushes until ctx ends (it then returns ctx.Err()) or the
-// link drops. Some cameras answer the subscription once and then fall silent: after
-// Timings.Quiet without a status push it subscribes again.
-func (s *Session) Watch(ctx context.Context, status func(Status), text func(StatusText)) error {
+// Watch delivers status pushes and command responses until ctx ends (it then
+// returns ctx.Err()) or the link drops. Some cameras answer the subscription once and
+// then fall silent: after Timings.Quiet without a status push it subscribes again.
+func (s *Session) Watch(ctx context.Context, h Handlers) error {
 	last := time.Now()
 	tick := time.NewTicker(s.t.Poll)
 	defer tick.Stop()
 	for {
 		select {
 		case f := <-s.c.Frames():
-			if f.CmdSet != SetCamera || f.IsResponse() {
+			if f.CmdSet != SetCamera {
+				continue
+			}
+			if f.IsResponse() {
+				if (f.CmdID == IDRecord || f.CmdID == IDModeSwitch) && h.Response != nil {
+					h.Response(f)
+				}
 				continue
 			}
 			switch f.CmdID {
 			case IDStatus:
 				if st, ok := DecodeStatus(f.Payload); ok {
 					last = time.Now()
-					if status != nil {
-						status(st)
+					if h.Status != nil {
+						h.Status(st)
 					}
 				}
 			case IDStatusText:
 				if t, ok := DecodeStatusText(f.Payload); ok {
 					last = time.Now()
-					if text != nil {
-						text(t)
+					if h.Text != nil {
+						h.Text(t)
 					}
 				}
 			}

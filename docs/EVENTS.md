@@ -97,6 +97,11 @@ Consumers should ignore unknown types and fields: new ones may be added.
 | `remote_connected` [RemoteConnected] | `camera` | the camera accepted the remote |
 | `camera_status` [StatusReport] | `status` (CameraStatus) | the status was read; with `status --watch`, at the start and on every change |
 | `remote_disconnected` [RemoteDisconnected] | | the remote link is closed |
+| `control_acked` [ControlAcked] | `command` (`record_start`, `record_stop`, `photo`, `mode`), `mode` (omitted; for `mode`) | the camera accepted a control command |
+| `control_done` [ControlDone] | `command`, `mode` (omitted), `confirmed` (bool: the status shows it took effect), `status` (CameraStatus) | the command is over; for a photo, `confirmed` may be false after a `warning` |
+
+`record`, `photo` and `mode` report the status they start from as `camera_status`, before anything is
+sent. A recording started with `record start` goes on after osmo-sync exits.
 
 ### Connection
 
@@ -157,6 +162,8 @@ that is not a core event:
 | `pair` | `camera`, `state`, `ssid`, `password_length`, `config_path` |
 | `probe` | `received`, `replies`, `invalid`, `session_reply`, `session_opened` |
 | `status` | CameraStatus (`status --watch` ends with no result: its output is the `camera_status` events) |
+| `record`, `photo`, `mode` | CameraStatus after the command |
+| `mode` (`--list`) | `modes` (array of mode names) |
 | `session` (every 5 s) | `playback_known`, `playback`, `storage_total`, `storage_free`, `battery` (omitted) |
 
 ## Errors
@@ -188,6 +195,14 @@ A failed command prints an `error` object and exits with status 1, or 130 if it 
 | `remote_rejected` | the remote connection was declined on the camera |
 | `no_status` | the camera accepted the remote but sent no status |
 | `media_connected` | `status` while connected over Wi-Fi; disconnect first |
+| `not_acked` | the camera did not answer a control command, or refused it |
+| `not_confirmed` | the camera accepted it, but its status did not change as expected |
+| `wrong_mode` | a photo outside photo mode, or a recording in photo mode (nothing sent) |
+| `camera_busy` | the camera is capturing, or too hot to record (nothing sent) |
+| `no_storage` | no space left (nothing sent) |
+| `already_recording` | `record start` while recording (nothing sent) |
+| `not_recording` | `record stop` while not recording (nothing sent) |
+| `camera_asleep` | the camera is asleep (nothing sent) |
 | `canceled` | interrupted (Ctrl-C) |
 | `timeout` | a deadline passed |
 | `error` | anything else |

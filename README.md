@@ -180,6 +180,9 @@ Global flags can go before or after the command name.
 | [`pull`](#pull)                 | downloads what is not on disk yet                                         | camera's |
 | [`sync`](#sync)                 | downloads what is new since the last sync, and remembers where it stopped | camera's |
 | [`status`](#status)             | the camera's mode, recording, battery and space, over Bluetooth           | no       |
+| [`record`](#control-record-photo-mode) | starts or stops a recording, over Bluetooth                        | no       |
+| [`photo`](#control-record-photo-mode)  | takes a photo, over Bluetooth                                      | no       |
+| [`mode`](#control-record-photo-mode)   | switches the shooting mode, over Bluetooth                         | no       |
 | [`probe`](#probe-and-session)   | diagnostics: Bluetooth only                                               | no       |
 | [`session`](#probe-and-session) | diagnostics: the whole path up to playback mode, without downloading      | camera's |
 | [`licenses`](#licenses)         | prints the license of osmo-sync and those of the code compiled into it    | no       |
@@ -302,6 +305,30 @@ another command is connected to the camera over Wi-Fi.
 
 How many remotes the camera remembers, and whether pairing it with DJI Mimo or a DJI Mic makes it forget
 this one, is not known. If that happens, the next `status` asks for confirmation again.
+
+### Control: `record`, `photo`, `mode`
+
+**These commands change the camera's state.** Everything else in osmo-sync only reads.
+
+```text
+osmo-sync record start      start a recording
+osmo-sync record stop       stop it
+osmo-sync photo             take a photo (photo mode only)
+osmo-sync mode photo        switch the shooting mode
+osmo-sync mode --list       the modes osmo-sync can select
+```
+
+They work like `status`: Bluetooth only, as a remote, confirmed on the camera screen the first time. Each
+reads the camera's status first and **sends nothing** if the command does not fit: `record start`
+while recording, `record stop` while not recording, `photo` outside photo mode or while capturing, a
+recording in photo mode, no space left, too hot, asleep. Then it waits for the camera to accept the
+command and for its status to show the result (`--timeout D` is how long to look for the camera).
+
+**A recording goes on after osmo-sync exits**, also after Ctrl-C or an error: nothing stops it but
+`osmo-sync record stop` or the camera itself. osmo-sync says so whenever it leaves a recording running.
+
+Modes: `video`, `photo`, `slow_motion`, `timelapse`, `hyperlapse`, `supernight` (low-light video). Live
+streaming and webcam (UVC) are not selectable.
 
 ### `probe` and `session`
 
@@ -447,8 +474,11 @@ To use it in your module: `go get github.com/Padomart/osmo-sync/pkg/osmo`.
 - **Read-only.** Every frame goes through an allowlist (`internal/safety`) right before it is sent.
   Delete, format, shoot and settings commands are blocked in code, even if one were built by mistake.
   `status` uses the camera's remote protocol under a profile of its own that allows only the
-  connection and the status subscription; `scan`, `pair`, `list`, `pull` and `sync` cannot send
-  remote-protocol frames at all (`docs/PROTOCOL.md` §8.1).
+  connection and the status subscription. Only `record`, `photo` and `mode` use the control profile,
+  which adds exactly two frame templates: start or stop a recording, and switch to one of the listed
+  modes. Nothing on either list deletes, formats, resets, updates firmware or touches Wi-Fi or network
+  settings. `scan`, `pair`, `list`, `pull` and `sync` cannot send remote-protocol frames at all
+  (`docs/PROTOCOL.md` §8.1).
   The HTTP client can only send `GET`/`HEAD` to `/v2`. Files on the camera are **never deleted** after
   downloading.
 - **Config.** `osmo-sync/config.json` in the user config directory, mode `0600`, directory `0700`:

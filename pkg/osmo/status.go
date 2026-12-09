@@ -14,8 +14,8 @@ const statusWait = 5 * time.Second
 
 // remote opens the remote link to the camera: find it, then connect as a remote with
 // this install's identity, pairing (confirmed on the camera screen) if the camera
-// has not accepted it before.
-func (c *Client) remote(ctx context.Context) (Camera, Remote, error) {
+// has not accepted it before. control opens it under the control profile.
+func (c *Client) remote(ctx context.Context, control bool) (Camera, Remote, error) {
 	if c.Connected() {
 		return Camera{}, nil, withKind(ErrMediaConnected, errors.New("the camera is connected over Wi-Fi; disconnect before reading its status"))
 	}
@@ -37,7 +37,7 @@ func (c *Client) remote(ctx context.Context) (Camera, Remote, error) {
 		return Camera{}, nil, err
 	}
 	req := RemoteRequest{
-		DeviceID: devID, MAC: mac, Pair: pair, Note: c.note,
+		DeviceID: devID, MAC: mac, Pair: pair, Note: c.note, Control: control,
 		Code: binary.LittleEndian.Uint16(code[:])%9999 + 1, // 1–9999: 0 would read as "no code"
 	}
 	req.ApprovalNeeded = func(d time.Duration) { c.emit(ApprovalNeeded{Timeout: d, Code: int(req.Code)}) }
@@ -80,7 +80,7 @@ func (c *Client) Status(ctx context.Context) (st CameraStatus, err error) {
 		return st, err
 	}
 	defer end()
-	_, r, err := c.remote(ctx)
+	_, r, err := c.remote(ctx, false)
 	if err != nil {
 		return st, err
 	}
@@ -119,7 +119,7 @@ func (c *Client) WatchStatus(ctx context.Context) (err error) {
 		return err
 	}
 	defer end()
-	_, r, err := c.remote(ctx)
+	_, r, err := c.remote(ctx, false)
 	if err != nil {
 		return err
 	}

@@ -2,6 +2,7 @@ package osmo
 
 import (
 	"context"
+	"time"
 
 	"github.com/Padomart/osmo-sync/internal/datalink"
 )
@@ -30,4 +31,11 @@ func (c *Client) OpenSession() Session {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.conn.sess
+}
+
+// ShortenControlWaits makes the control commands give up on a confirmation after d.
+func ShortenControlWaits(d time.Duration) (restore func()) {
+	r, p, m := recordConfirm, photoConfirm, modeConfirm
+	recordConfirm, photoConfirm, modeConfirm = d, d, d
+	return func() { recordConfirm, photoConfirm, modeConfirm = r, p, m }
 }

@@ -59,6 +59,29 @@ var (
 	// ErrMediaConnected: the operation needs the remote link, which must not be open
 	// alongside the Wi-Fi connection (Connect); Disconnect first.
 	ErrMediaConnected = errors.New("camera is connected over Wi-Fi")
+
+	// Control (Record, Photo, SetMode). Nothing is sent when one of the checks on the
+	// camera's status fails (ErrWrongMode, ErrCameraBusy, ErrNoStorage,
+	// ErrAlreadyRecording, ErrNotRecording, ErrCameraAsleep).
+
+	// ErrNotAcked: the camera did not answer the command, or refused it.
+	ErrNotAcked = errors.New("camera did not accept the command")
+	// ErrNotConfirmed: the camera accepted the command but its status did not
+	// change as expected.
+	ErrNotConfirmed = errors.New("camera status did not confirm the command")
+	// ErrWrongMode: the command does not fit the camera's mode (a photo outside
+	// photo mode, a recording in photo mode).
+	ErrWrongMode = errors.New("camera is in the wrong mode")
+	// ErrCameraBusy: the camera is capturing, or too hot to record.
+	ErrCameraBusy = errors.New("camera is busy")
+	// ErrNoStorage: no space left for a recording or photo.
+	ErrNoStorage = errors.New("no storage left on the camera")
+	// ErrAlreadyRecording: record start while the camera records.
+	ErrAlreadyRecording = errors.New("camera is already recording")
+	// ErrNotRecording: record stop while the camera does not record.
+	ErrNotRecording = errors.New("camera is not recording")
+	// ErrCameraAsleep: the camera is asleep; osmo-sync does not wake it for control.
+	ErrCameraAsleep = errors.New("camera is asleep")
 )
 
 // kindError attaches a sentinel to an error without changing its message.
@@ -141,6 +164,14 @@ var kinds = []struct {
 	{ErrNoRemoteReply, "no_remote_reply", "Make sure no phone or remote is connected to the camera, then try again."},
 	{ErrRemoteRejected, "remote_rejected", "The connection was declined on the camera. Try again and confirm it on the camera screen."},
 	{ErrNoStatus, "no_status", "Wake the camera (press a button) and try again."},
+	{ErrNotAcked, "not_acked", "Check the camera screen; try again."},
+	{ErrNotConfirmed, "not_confirmed", "Check the camera screen: the command may or may not have taken effect."},
+	{ErrWrongMode, "wrong_mode", "Switch the mode first: osmo-sync mode --list."},
+	{ErrCameraBusy, "camera_busy", "Wait until the camera has finished, then try again."},
+	{ErrNoStorage, "no_storage", "Free some space on the camera."},
+	{ErrAlreadyRecording, "already_recording", "Stop it with: osmo-sync record stop."},
+	{ErrNotRecording, "not_recording", ""},
+	{ErrCameraAsleep, "camera_asleep", "Wake the camera (press a button) and try again."},
 	{ErrMediaConnected, "media_connected", "Disconnect from the camera first: the status link and the Wi-Fi connection must not run at the same time."},
 	{context.Canceled, "canceled", ""},
 	{context.DeadlineExceeded, "timeout", ""},

@@ -63,6 +63,16 @@ type Camera struct {
 	// that asks to reconnect (as a camera that forgot it), so that it must pair.
 	RemoteErr             error
 	RemoteRejectReconnect bool
+
+	// Control: how the camera answers record and mode commands. By default it
+	// accepts them and its status follows: a recording starts or stops, a photo
+	// shows as capturing for PhotoTime (default 3 status pushes) and takes one off
+	// PhotosLeft, a mode switch takes ModeSwitchTime (default 0).
+	ControlRefuse  uint8 // non-zero: the camera answers with this error code
+	ControlSilent  bool  // the camera does not answer at all
+	ControlIgnored bool  // the camera accepts, but its status does not change
+	PhotoTime      time.Duration
+	ModeSwitchTime time.Duration
 }
 
 // Transport is a fake osmo.Transport. Close it when done.
@@ -77,8 +87,9 @@ type Transport struct {
 	sessions int
 	open     int
 	requests []string
-	remotes  []bool // Pair of every remote connection the camera accepted
-	remote   int    // remote links open
+	remotes  []bool   // Pair of every remote connection the camera accepted
+	commands []string // control commands received: "record start", "mode video", …
+	remote   int      // remote links open
 	status   osmo.CameraStatus
 }
 
@@ -477,7 +488,7 @@ func (t *Transport) Remote(ctx context.Context, cam osmo.Camera, req osmo.Remote
 	t.remotes = append(t.remotes, req.Pair)
 	t.remote++
 	t.mu.Unlock()
-	return &remote{t: t}, nil
+	return &remote{t: t, control: req.Control}, nil
 }
 
 // errRemoteRejected matches osmo.ErrRemoteRejected.
@@ -508,10 +519,78 @@ func (t *Transport) CameraStatus() osmo.CameraStatus {
 	return t.status
 }
 
+// Commands lists the control commands the camera received, in order: "record
+// start", "record stop", "mode photo"…
+func (t *Transport) Commands() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return append([]string(nil), t.commands...)
+}
+
 type remote struct {
-	t      *Transport
-	mu     sync.Mutex
-	closed bool
+	t       *Transport
+	control bool
+	mu      sync.Mutex
+	closed  bool
+}
+
+// command records cmd and answers as Camera says; apply changes the status.
+func (r *remote) command(ctx context.Context, cmd string, apply func()) error {
+	if !r.control {
+		return fmt.Errorf("fake camera: %s sent on a link without the control profile", cmd)
+	}
+	r.t.mu.Lock()
+	r.t.commands = append(r.t.commands, cmd)
+	r.t.mu.Unlock()
+	switch {
+	case r.t.cam.ControlSilent:
+		return fmt.Errorf("fake camera: %w", osmo.ErrNotAcked)
+	case r.t.cam.ControlRefuse != 0:
+		return fmt.Errorf("fake camera: code %d: %w", r.t.cam.ControlRefuse, osmo.ErrNotAcked)
+	}
+	if !r.t.cam.ControlIgnored {
+		apply()
+	}
+	return ctx.Err()
+}
+
+func (r *remote) Record(ctx context.Context, action osmo.RecordAction) error {
+	t := r.t
+	return r.command(ctx, "record "+action.String(), func() {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		st := &t.status
+		switch {
+		case action == osmo.RecordStart && st.Mode == osmo.ModePhoto:
+			st.State = osmo.StateCapturing
+			st.PhotosLeft--
+			d := t.cam.PhotoTime
+			if d == 0 {
+				d = 3 * t.cam.StatusEvery
+			}
+			time.AfterFunc(d, func() {
+				t.mu.Lock()
+				t.status.State = osmo.StateIdle
+				t.mu.Unlock()
+			})
+		case action == osmo.RecordStart:
+			st.State, st.Recording = osmo.StateCapturing, true
+		case action == osmo.RecordStop:
+			st.State, st.Recording, st.RecordTime = osmo.StateIdle, false, 0
+		}
+	})
+}
+
+func (r *remote) SetMode(ctx context.Context, mode osmo.CameraMode) error {
+	t := r.t
+	return r.command(ctx, "mode "+mode.String(), func() {
+		time.AfterFunc(t.cam.ModeSwitchTime, func() {
+			t.mu.Lock()
+			t.status.Mode, t.status.ModeCode = mode, uint8(mode)
+			t.status.ModeName, t.status.ModeParams = "", ""
+			t.mu.Unlock()
+		})
+	})
 }
 
 func (r *remote) Watch(ctx context.Context, fn func(osmo.CameraStatus)) error {

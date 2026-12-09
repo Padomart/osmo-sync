@@ -18,12 +18,18 @@ const (
 	// changes nothing on the camera beyond remembering the remote (the first
 	// connection is confirmed on the camera screen).
 	ProfileStatus Profile = iota + 1
+	// ProfileControl: everything ProfileStatus allows, plus starting and stopping a
+	// recording (or taking a photo) and switching between shooting modes. Only the
+	// control commands (record, photo, mode) and the UI's Control screen use it.
+	ProfileControl
 )
 
 func (p Profile) String() string {
 	switch p {
 	case ProfileStatus:
 		return "status"
+	case ProfileControl:
+		return "control"
 	}
 	return fmt.Sprintf("Profile(%d)", int(p))
 }
@@ -46,18 +52,64 @@ type rsdkRule struct {
 	check    func(id rsdk.Identity, p []byte) error
 }
 
+var (
+	connecting = []Profile{ProfileStatus, ProfileControl}
+	control    = []Profile{ProfileControl}
+)
+
 // rsdkAllowed: every R-SDK frame osmo-sync sends. A command has one shape per
-// cmd type at most.
+// cmd type at most. The control commands are sent with cmd type 02 only: the camera
+// must answer them.
 var rsdkAllowed = map[rcmd][]rsdkRule{
 	{rsdk.SetGeneral, rsdk.IDConnection}: {
-		{rsdk.CmdWaitResult, []Profile{ProfileStatus}, connectionRequest},
-		{rsdk.AckNoResponse, []Profile{ProfileStatus}, connectionAck},
+		{rsdk.CmdWaitResult, connecting, connectionRequest},
+		{rsdk.AckNoResponse, connecting, connectionAck},
 	},
 	{rsdk.SetCamera, rsdk.IDSubscribe}: {
-		{rsdk.CmdNoResponse, []Profile{ProfileStatus}, func(_ rsdk.Identity, p []byte) error {
+		{rsdk.CmdNoResponse, connecting, func(_ rsdk.Identity, p []byte) error {
 			return exactly(p, rsdk.Subscribe())
 		}},
 	},
+	{rsdk.SetCamera, rsdk.IDRecord}: {
+		{rsdk.CmdWaitResult, control, recordCommand},
+	},
+	{rsdk.SetCamera, rsdk.IDModeSwitch}: {
+		{rsdk.CmdWaitResult, control, modeSwitch},
+	},
+}
+
+// recordCommand: device_id | start or stop | 00×4 (9 bytes).
+func recordCommand(id rsdk.Identity, p []byte) error {
+	if len(p) != rsdk.RecordLen {
+		return fmt.Errorf("record command of %d bytes, want %d", len(p), rsdk.RecordLen)
+	}
+	if err := ours(id, p); err != nil {
+		return err
+	}
+	if c := rsdk.RecordControl(p[4]); c != rsdk.RecordCtrlStart && c != rsdk.RecordCtrlStop {
+		return fmt.Errorf("record control %02x is neither start nor stop", p[4])
+	}
+	if !allZero(p[5:]) {
+		return fmt.Errorf("non-zero reserved bytes")
+	}
+	return nil
+}
+
+// modeSwitch: device_id | a switchable mode | 01 47 39 36 (10 bytes).
+func modeSwitch(id rsdk.Identity, p []byte) error {
+	if len(p) != rsdk.ModeSwitchLen {
+		return fmt.Errorf("mode switch of %d bytes, want %d", len(p), rsdk.ModeSwitchLen)
+	}
+	if err := ours(id, p); err != nil {
+		return err
+	}
+	if !rsdk.Switchable(p[4]) {
+		return fmt.Errorf("mode %02x may not be selected", p[4])
+	}
+	if !bytes.Equal(p[5:], rsdk.ModeSwitchTrailer[:]) {
+		return fmt.Errorf("mode switch trailer %x, want %x", p[5:], rsdk.ModeSwitchTrailer)
+	}
+	return nil
 }
 
 func exactly(p, want []byte) error {

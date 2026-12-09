@@ -20,6 +20,7 @@ type printer struct {
 	inLine      bool   // a progress line is open
 	announced   bool
 	watch       bool // print every camera status (status --watch)
+	control     bool // a control command: print the camera's status before it
 }
 
 func (p *printer) handle(e osmo.Event) {
@@ -115,9 +116,14 @@ func (p *printer) text(e osmo.Event) {
 	case osmo.RemoteConnected:
 		p.line(false, "  connected; reading the camera status")
 	case osmo.StatusReport:
-		if p.watch {
+		switch {
+		case p.watch:
 			p.line(false, "%s  %s", time.Now().Format("15:04:05"), e.Status.Summary())
+		case p.control:
+			p.line(false, "  camera: %s", e.Status.Summary())
 		}
+	case osmo.ControlAcked:
+		p.line(false, "  the camera accepted the command; waiting for its status to confirm it...")
 	case osmo.ApprovalNeeded:
 		if e.Code > 0 {
 			p.line(false, "\n  >>> Confirm on the camera screen: it shows the code %d (waiting up to %d s) <<<\n", e.Code, int(e.Timeout.Seconds()))
@@ -194,5 +200,5 @@ func (p *printer) text(e osmo.Event) {
 		p.line(true, "  WARNING: %s", e.Message)
 	}
 	// Paired, Connected, Disconnected, ListPage, FileStarted, FileSkipped, PullDone,
-	// BatteryRead, RemoteDisconnected and Failure print nothing: the commands print results and errors.
+	// BatteryRead, RemoteDisconnected, ControlDone and Failure print nothing: the commands print results and errors.
 }

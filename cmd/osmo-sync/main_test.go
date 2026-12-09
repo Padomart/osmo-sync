@@ -338,3 +338,42 @@ func TestStatus(t *testing.T) {
 		t.Errorf("result %v (events %v)", result, types)
 	}
 }
+
+func TestControlCommands(t *testing.T) {
+	ft := fakeCamera(t)
+	run := func(args ...string) (string, string, int) { return runCLI(t, ft, args...) }
+
+	out, errOut, code := run("photo")
+	if code != 1 || !strings.Contains(errOut, "camera is not in photo mode") {
+		t.Errorf("photo in video mode: exit %d\n%s\n%s", code, out, errOut)
+	}
+	out, errOut, code = run("record", "start")
+	if code != 0 || !strings.Contains(out, "recording (") || !strings.Contains(out, "keeps recording after osmo-sync exits") {
+		t.Errorf("record start: exit %d\n%s\n%s", code, out, errOut)
+	}
+	out, errOut, code = run("record", "start")
+	if code != 1 || !strings.Contains(errOut, "already recording") || !strings.Contains(out, "keeps recording") {
+		t.Errorf("record start again: exit %d\n%s\n%s", code, out, errOut)
+	}
+	out, errOut, code = run("--json", "record", "stop")
+	if code != 0 || !strings.Contains(out, `"type":"control_acked"`) || !strings.Contains(out, `"command":"record"`) || strings.Contains(out, "keeps recording") {
+		t.Errorf("record stop: exit %d\n%s\n%s", code, out, errOut)
+	}
+	for _, args := range [][]string{{"mode", "live"}, {"mode", "uvc"}, {"mode"}, {"record"}, {"record", "pause"}, {"photo", "now"}} {
+		if _, errOut, code := run(args...); code != 1 || !strings.Contains(errOut, "error:") {
+			t.Errorf("%v: exit %d %s", args, code, errOut)
+		}
+	}
+	if out, _, code := run("mode", "photo"); code != 0 || !strings.Contains(out, "mode: photo") {
+		t.Errorf("mode photo: exit %d\n%s", code, out)
+	}
+	if out, errOut, code := run("photo"); code != 0 || !strings.Contains(out, "photo taken") {
+		t.Errorf("photo: exit %d\n%s\n%s", code, out, errOut)
+	}
+	if got := strings.Join(ft.Commands(), ", "); got != "record start, record stop, mode photo, record start" {
+		t.Errorf("commands sent: %s", got)
+	}
+	if out, _, code := run("mode", "--list"); code != 0 || !strings.Contains(out, "slow_motion") || strings.Contains(out, "live") {
+		t.Errorf("mode --list: %s", out)
+	}
+}

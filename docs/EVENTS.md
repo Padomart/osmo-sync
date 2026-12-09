@@ -21,6 +21,26 @@ All other fields belong to the event. Conventions:
 
 Consumers should ignore unknown types and fields: new ones may be added.
 
+### Changes with Camera control
+
+What a consumer written against the earlier events must know:
+
+- **Renamed:** the result `session` prints every 5 s had `"command":"status"`; it is now
+  `"command":"session"`. `"command":"status"` is the result of the new `status` command (a
+  CameraStatus).
+- **`camera_status` comes many times.** `status` prints it once; `status --watch`, `shutter`, `record`,
+  `photo` and `mode` print it at the start and again on every change of the camera's status while their
+  Bluetooth link is open. Take the last one as the current state; the command's `result` holds the state
+  after the command.
+- **`shutter`'s result names what it did**: `action` is `take_photo`, `start_recording` or
+  `stop_recording`, next to `status`. Its `control_acked` and `control_done` carry the underlying
+  command (`photo`, `record_start` or `record_stop`).
+- **New events:** `remote_connecting`, `remote_connected`, `camera_status`, `remote_disconnected`,
+  `control_acked`, `control_done`. `pairing_approval_needed` gains `code` (omitted when pairing over
+  DUML).
+- **New error kinds:** `in_use` (another osmo-sync is using the camera) and the remote and control kinds
+  from `no_remote_reply` to `camera_asleep` (below).
+
 ## Objects used inside events
 
 **Camera**
@@ -55,6 +75,24 @@ Consumers should ignore unknown types and fields: new ones may be added.
 
 **Battery**: `percent` (int), `millivolts` (int), `milliamps` (int, negative while discharging).
 
+**CameraStatus** (read over Bluetooth, `status`)
+
+| field | type | |
+|---|---|---|
+| `mode` | string | `slow_motion`, `video`, `timelapse`, `photo`, `hyperlapse`, `live`, `uvc`, `supernight`, `tracking`, or `mode_0x..` for an unknown code |
+| `mode_code` | int | the camera's mode code |
+| `mode_name` | string | omitted; the mode as the camera shows it, e.g. `VIDEO` |
+| `mode_params` | string | omitted; e.g. `4K 60fps` |
+| `state` | string | `screen_off`, `idle`, `playback`, `capturing`, `pre_recording`, or `state_0x..` |
+| `recording` | bool | capturing or pre-recording outside photo mode |
+| `record_time_ns` | int | length of the current recording |
+| `battery_percent` | int | |
+| `storage_free_mb` | int | free space, MB |
+| `photos_left` | int | photos left; reported in photo mode only (0 in the others) |
+| `time_left_ns` | int | recording time left; reported outside photo mode only (0 in photo mode) |
+| `asleep` | bool | |
+| `overheat` | int | `0` normal, `1` warm, `2` too hot to record, `3` shutting down |
+
 **PullSummary**: `saved` (int), `saved_bytes` (int), `skipped` (int, already downloaded), `no_proxy`
 (int, videos without a proxy), `failed` (array of file names, omitted).
 
@@ -67,9 +105,24 @@ Consumers should ignore unknown types and fields: new ones may be added.
 | `scan_started` [ScanStarted] | `timeout_ns`, `find` (bool: looking for the one camera to use) | a Bluetooth scan begins |
 | `camera_found` [CameraFound] | `camera`, `selected` (bool: the camera that will be used), `identified` (bool: matched by model or name, not just the only one) | a camera is seen |
 | `pairing_started` [PairingStarted] | `identity` (`own identifier` or `shared identifier`), `explicit` (bool: `pair` command) | Bluetooth pairing and wake-up begin |
-| `pairing_approval_needed` [ApprovalNeeded] | `timeout_ns` | the user must confirm on the camera screen |
+| `pairing_approval_needed` [ApprovalNeeded] | `timeout_ns`, `code` (omitted; the number the camera shows, when connecting as a remote) | the user must confirm on the camera screen |
 | `paired` [Paired] | `camera`, `state` (`already_paired`, `approved`), `ssid` (omitted) | pairing concluded |
 | `battery` [BatteryRead] | `battery` | the battery was read |
+
+### Camera status (Bluetooth remote)
+
+| type | fields | when |
+|---|---|---|
+| `remote_connecting` [RemoteConnecting] | `camera`, `pair` (bool: first time; the camera asks for confirmation, `pairing_approval_needed` follows) | connecting to the camera as a Bluetooth remote |
+| `remote_connected` [RemoteConnected] | `camera` | the camera accepted the remote |
+| `camera_status` [StatusReport] | `status` (CameraStatus) | the status was read; with `status --watch`, at the start and on every change |
+| `remote_disconnected` [RemoteDisconnected] | | the remote link is closed |
+| `control_acked` [ControlAcked] | `command` (`record_start`, `record_stop`, `photo`, `mode`), `mode` (omitted; for `mode`) | the camera accepted a control command |
+| `control_done` [ControlDone] | `command`, `mode` (omitted), `confirmed` (bool: the status shows it took effect), `status` (CameraStatus) | the command is over; for a photo, `confirmed` may be false, followed by a `warning` |
+
+`shutter`, `record`, `photo` and `mode` (and the UI's Camera control screen) report the camera's status as
+`camera_status` while their control link is open: the status they start from, before anything is sent,
+then every change. A recording started with `record start` goes on after osmo-sync exits.
 
 ### Connection
 
@@ -129,7 +182,11 @@ that is not a core event:
 | `scan` | `cameras` (array of Camera), `others` (int: other Bluetooth devices, never named) |
 | `pair` | `camera`, `state`, `ssid`, `password_length`, `config_path` |
 | `probe` | `received`, `replies`, `invalid`, `session_reply`, `session_opened` |
-| `status` (from `session`, every 5 s) | `playback_known`, `playback`, `storage_total`, `storage_free`, `battery` (omitted) |
+| `status` | CameraStatus (`status --watch` ends with no result: its output is the `camera_status` events) |
+| `record`, `photo`, `mode` | CameraStatus after the command |
+| `shutter` | `action` (`take_photo`, `start_recording`, `stop_recording`: what it did), `status` (CameraStatus after it) |
+| `mode` (`--list`) | `modes` (array of mode names) |
+| `session` (every 5 s) | `playback_known`, `playback`, `storage_total`, `storage_free`, `battery` (omitted) |
 
 ## Errors
 
@@ -155,7 +212,20 @@ A failed command prints an `error` object and exits with status 1, or 130 if it 
 | `not_enough_space` | the destination is too small |
 | `incomplete` | some files stalled; pull again to resume |
 | `no_sync_history` | `sync` without `--since` or `--all`, and no earlier sync with this camera |
-| `busy` | another operation was running |
+| `busy` | another operation of the same process was running |
+| `in_use` | another osmo-sync process is using the camera (`camera is busy`, with its PID); nothing was sent |
+| `no_remote_reply` | the camera did not answer the remote connection (`status`) |
+| `remote_rejected` | the remote connection was declined on the camera |
+| `no_status` | the camera accepted the remote but sent no status |
+| `media_connected` | `status` while connected over Wi-Fi; disconnect first |
+| `not_acked` | the camera did not answer a control command and its status did not change, or it refused the command |
+| `not_confirmed` | the camera accepted it, but its status did not change as expected |
+| `wrong_mode` | a photo outside photo mode, or a recording in photo mode (nothing sent) |
+| `camera_busy` | the camera is capturing (also: `mode` while recording), or too hot to record (nothing sent) |
+| `no_storage` | no space left (nothing sent) |
+| `already_recording` | `record start` while recording (nothing sent; `shutter` stops instead) |
+| `not_recording` | `record stop` while not recording (nothing sent) |
+| `camera_asleep` | the camera is asleep (nothing sent) |
 | `canceled` | interrupted (Ctrl-C) |
 | `timeout` | a deadline passed |
 | `error` | anything else |

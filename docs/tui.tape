@@ -74,5 +74,31 @@ Sleep 2s
 Escape
 Wait+Screen /Wi-Fi: usual/
 Sleep 1.5s
+
+# Camera control, over Bluetooth only: space is the shutter (start, stop), m picks
+# photo mode, then space takes a photo
+Type "3"
+Wait+Screen /space start recording/
+Sleep 2s
+Space
+Wait+Screen /● REC/
+Sleep 3s
+Space
+Wait+Screen /Recording stopped/
+Sleep 1.5s
+Type "m"
+Wait+Screen /Switch to:/
+Sleep 1s
+Down
+Sleep 600ms
+Enter
+Wait+Screen /space take photo/
+Sleep 1.5s
+Space
+Wait+Screen /Photo taken/
+Sleep 2s
+Escape
+Wait+Screen /Sync new files/
+Sleep 1s
 Type "q"
 Sleep 1s

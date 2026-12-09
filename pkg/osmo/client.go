@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/Padomart/osmo-sync/internal/config"
 	"github.com/Padomart/osmo-sync/internal/download"
+	"github.com/Padomart/osmo-sync/internal/proclock"
 	"github.com/Padomart/osmo-sync/internal/pull"
 	"github.com/Padomart/osmo-sync/internal/safety"
 )
@@ -112,6 +114,13 @@ type Client struct {
 	log  *DebugLog
 
 	busy sync.Mutex // held by the running operation
+
+	// plock keeps other osmo-sync processes away from the camera: taken with busy,
+	// kept while connected (until Disconnect).
+	plockMu  sync.Mutex
+	plock    *proclock.Lock
+	opActive bool // an operation runs (it releases plock when it ends, if not connected)
+	tearing  int  // Disconnects still undoing a connection (Wi-Fi restore): plock stays
 
 	mu   sync.Mutex // guards conn and writes to cfg
 	conn *connection
@@ -246,14 +255,58 @@ func (c *Client) begin(op string, err *error) (func(), error) {
 	if !c.busy.TryLock() {
 		return nil, ErrBusy
 	}
+	if lerr := c.lockProcess(); lerr != nil {
+		c.busy.Unlock()
+		*err = lerr
+		c.log.Logf("%s: error: %v", op, lerr)
+		c.emit(Failure{Op: op, Err: lerr.Error(), Kind: ErrorKind(lerr), Hint: Hint(lerr)})
+		return nil, lerr
+	}
 	return func() {
 		if *err != nil {
 			*err = classify(*err)
 			c.log.Logf("%s: error: %v", op, *err)
 			c.emit(Failure{Op: op, Err: (*err).Error(), Kind: ErrorKind(*err), Hint: Hint(*err)})
 		}
+		c.plockMu.Lock()
+		c.opActive = false
+		if !c.Connected() && c.tearing == 0 {
+			c.releaseLocked()
+		}
+		c.plockMu.Unlock()
 		c.busy.Unlock()
 	}, nil
+}
+
+// lockPath is the lock file shared by every osmo-sync using this config directory.
+func (c *Client) lockPath() string { return filepath.Join(filepath.Dir(c.cfg.Path()), "camera.lock") }
+
+// lockProcess takes the cross-process lock, unless this client holds it already.
+func (c *Client) lockProcess() error {
+	c.plockMu.Lock()
+	defer c.plockMu.Unlock()
+	if c.plock != nil {
+		c.opActive = true
+		return nil
+	}
+	l, err := proclock.Acquire(c.lockPath())
+	var held *proclock.HeldError
+	if errors.As(err, &held) {
+		return withKind(ErrInUse, fmt.Errorf("camera is busy: %w", held))
+	}
+	if err != nil {
+		return err
+	}
+	c.plock, c.opActive = l, true
+	return nil
+}
+
+// releaseLocked drops the cross-process lock; plockMu is held.
+func (c *Client) releaseLocked() {
+	if c.plock != nil {
+		c.plock.Release()
+		c.plock = nil
+	}
 }
 
 // Scan lists the DJI cameras seen within timeout (default Options.ScanTimeout).
@@ -388,14 +441,15 @@ func (c *Client) Connected() bool {
 	return c.conn != nil
 }
 
-// Status is the latest state the connected camera reported; ok is false when not
-// connected.
-func (c *Client) Status() (st Status, ok bool) {
+// SessionStatus is the latest state the connected camera reported over its datalink;
+// ok is false when not connected. For the camera's own status over Bluetooth, see
+// Status.
+func (c *Client) SessionStatus() (st SessionStatus, ok bool) {
 	c.mu.Lock()
 	conn := c.conn
 	c.mu.Unlock()
 	if conn == nil {
-		return Status{}, false
+		return SessionStatus{}, false
 	}
 	return conn.sess.Status(), true
 }
@@ -496,15 +550,26 @@ func (c *Client) connectTo(ctx context.Context, cam Camera) (err error) {
 // context of a running operation was cancelled; call it after cancelling to be sure
 // this computer is back on its own network.
 func (c *Client) Disconnect() error {
+	c.plockMu.Lock() // before conn goes nil: an operation ending now keeps the lock
 	c.mu.Lock()
 	conn := c.conn
 	c.conn = nil
 	c.mu.Unlock()
+	if conn != nil {
+		c.tearing++
+	}
+	c.plockMu.Unlock()
 	if conn == nil {
 		return nil
 	}
 	err := c.teardown(conn)
 	c.emit(Disconnected{})
+	c.plockMu.Lock()
+	c.tearing--
+	if !c.opActive && c.tearing == 0 { // else the running operation releases it when it ends
+		c.releaseLocked()
+	}
+	c.plockMu.Unlock()
 	return err
 }
 
@@ -568,7 +633,7 @@ func (c *Client) Battery(ctx context.Context) (b Battery, err error) {
 		return b, err
 	}
 	defer end()
-	if st, ok := c.Status(); ok && st.Battery != nil {
+	if st, ok := c.SessionStatus(); ok && st.Battery != nil {
 		b = *st.Battery
 	} else {
 		cam, err := c.find(ctx)

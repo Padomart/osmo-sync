@@ -38,6 +38,9 @@ type PairingStarted struct {
 // waits up to Timeout.
 type ApprovalNeeded struct {
 	Timeout time.Duration `json:"timeout_ns"`
+	// Code is the number the camera shows with the request, when connecting as a
+	// remote (status); 0 otherwise.
+	Code int `json:"code,omitempty"`
 }
 
 // Paired: pairing concluded. SSID is the camera's Wi-Fi network; the password is
@@ -218,6 +221,64 @@ type SyncSince struct {
 	LastSync time.Time `json:"last_sync,omitzero"`
 	Through  time.Time `json:"through,omitzero"`
 }
+
+// RemoteConnecting: connecting to the camera as a Bluetooth remote began. Pair is
+// true when the camera has not accepted this install before: it then asks the user
+// to confirm on its screen (see ApprovalNeeded).
+type RemoteConnecting struct {
+	Camera Camera `json:"camera"`
+	Pair   bool   `json:"pair"`
+}
+
+// RemoteConnected: the camera accepted the remote and pushes its status.
+type RemoteConnected struct {
+	Camera Camera `json:"camera"`
+}
+
+// RemoteDisconnected: the remote link is closed.
+type RemoteDisconnected struct{}
+
+// StatusReport: the camera's status, from Client.Status, or from
+// Client.WatchStatus whenever it changes.
+type StatusReport struct {
+	Status CameraStatus `json:"status"`
+}
+
+// ControlAcked: the camera accepted a control command (record, photo, mode).
+// Command is "record_start", "record_stop", "photo" or "mode"; Mode is the mode
+// selected, for "mode".
+type ControlAcked struct {
+	Command string `json:"command"`
+	Mode    string `json:"mode,omitempty"`
+}
+
+// ControlDone: a control command is over. Confirmed: the camera's status shows it
+// took effect (a photo may leave no trace in the status: then Confirmed is false
+// and a warning follows). Status is the camera's status at that point.
+type ControlDone struct {
+	Command   string       `json:"command"`
+	Mode      string       `json:"mode,omitempty"`
+	Confirmed bool         `json:"confirmed"`
+	Status    CameraStatus `json:"status"`
+}
+
+// Type is "control_acked".
+func (ControlAcked) Type() string { return "control_acked" }
+
+// Type is "control_done".
+func (ControlDone) Type() string { return "control_done" }
+
+// Type is "remote_connecting".
+func (RemoteConnecting) Type() string { return "remote_connecting" }
+
+// Type is "remote_connected".
+func (RemoteConnected) Type() string { return "remote_connected" }
+
+// Type is "remote_disconnected".
+func (RemoteDisconnected) Type() string { return "remote_disconnected" }
+
+// Type is "camera_status".
+func (StatusReport) Type() string { return "camera_status" }
 
 // Type is "scan_started".
 func (ScanStarted) Type() string { return "scan_started" }

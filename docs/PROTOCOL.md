@@ -14,6 +14,10 @@ One `list`/`pull` run, end to end:
 5. HTTP: download the files from `http://192.168.2.1/v2`.
 6. Leave playback mode, put this computer back on its previous network.
 
+The camera's status and its shutter and modes (`status`, `shutter`, `record`, `photo`, `mode`, the UI's
+Camera control) take another path, Bluetooth only: the camera's remote protocol, R-SDK (§10), on a
+Bluetooth connection of its own, never at the same time as the steps above.
+
 ---
 
 ## 1. DUML frame
@@ -600,6 +604,28 @@ Only what is listed below passes, with receiver, flags, transport and payload al
 `TestCapturedFramesClassification` runs all 39 captured frames through the allowlist: delete, shoot,
 modes and parameters are refused under every flag combination.
 
+### 8.1 Profiles: R-SDK frames
+
+R-SDK frames (§10) go through a second allowlist, `safety.CheckRSDK`, under a **profile** that the
+operation chooses. `Policy.CheckRaw` above refuses every R-SDK frame, so `scan`, `pair`, `list`, `pull`
+and `sync` cannot send one; `CheckRSDK` refuses every DUML frame.
+
+Each rule is a narrow template: the command set and id, exactly one cmd_type, the exact payload length
+and every payload byte, with this install's device id and MAC where the payload carries them. The frame
+header must have version 0, no encryption and zero reserved bytes, and hold exactly one frame.
+
+| profile | used by | frames |
+|---|---|---|
+| `status` | `status`, `status --watch` | `00/19` connection request (cmd_type `02`, verify mode 0 or 1, verify data ≤ 9999); `00/19` ack of the camera's request (cmd_type `20`, our device id, rest zero); `1D/05` status subscription, exactly `03 14 00 00 00 00` (cmd_type `00`) |
+| `control` | `shutter`, `record`, `photo`, `mode`, the UI's Camera control | everything `status` allows, and: `1D/03` record, cmd_type `02` only, our device id · `00` start or `01` stop · 4 zero bytes; `1D/04` mode switch, cmd_type `02` only, our device id · one of `01 05 00 02 0A 28` · `01 47 39 36` |
+
+**Refused under every profile:** `00/17` GPS, `00/1A` sleep and wake, `00/11` key reports, a mode switch
+to live streaming (`1A`), UVC (`23`), subject tracking (`34`) or any other code, and every command not
+listed. Delete, format, factory reset, firmware and Wi-Fi or network settings have no R-SDK frame on the
+list at all. The tests in `internal/safety/rsdk_test.go` change every payload byte (to every value for the control
+frames), every length and every cmd_type of the allowed frames and check that only the listed variations
+pass, under the right profile only.
+
 ---
 
 ## 9. Verified on the Osmo Action 5 Pro (December 2026, macOS 26.7.2, Apple Silicon)
@@ -617,6 +643,180 @@ modes and parameters are refused under every flag combination.
 | >4 GiB | the `14 <u64>` field matched `Content-Length` |
 | download | ~80 MiB/s, skip by name and size, `.part` resume |
 | deaf session | one occurrence; cause and defence in §4.8 |
+| R-SDK status | pairing with the code on the camera screen, then reconnection without a prompt; `1D/02` mode, state, battery, free space and photos / time left match the camera; no `1D/06`; `list` and `sync` right after `status` work as before (§10.6) |
+| R-SDK control | record start and stop answered with ret `00`; a photo; all six selectable modes, switched without an answer to `1D/04`; the shutter in video and photo mode (§10.7, §10.8) |
 
 Not verified on the A5P: an SD card, a list longer than one page (45 files per storage), looping
 recordings, the Linux and Windows Wi-Fi backends.
+
+---
+
+## 10. R-SDK: the camera as a Bluetooth remote sees it
+
+Besides DUML, the camera speaks DJI's remote-control protocol, R-SDK, on the same GATT service: frames
+are written to `fff5` (write without response) and arrive as notifications on `fff4` (§2.2). It needs
+no Wi-Fi. osmo-sync uses it for the camera's status (`status`) and, under the control profile (§8.1),
+for its shutter and modes (`shutter`, `record`, `photo`, `mode`).
+
+A session, in short: connect as a remote (§10.2; the first time the user confirms a code on the camera
+screen), subscribe to the status pushes (`1D/02`, §10.3), then, for control, send one command at a time
+and watch the status for its effect (§10.7). Closing the Bluetooth connection ends the session; nothing
+is left set on the camera except what the command did.
+
+### 10.1 Frame
+
+| offset | size | field |
+|---|---|---|
+| 0 | 1 | SOF `0xAA` |
+| 1 | 2 | u16 LE: bits 0–9 the frame length (header, payload and CRC32), bits 10–15 the version (0) |
+| 3 | 1 | cmd_type: `00` no response wanted, `01` response optional, `02` response required; `20`, `21` responses |
+| 4 | 1 | encryption (0) |
+| 5 | 3 | reserved (0) |
+| 8 | 2 | u16 LE sequence number; a response carries the request's |
+| 10 | 2 | CRC16 over bytes 0–9 |
+| 12 | 1 | command set |
+| 13 | 1 | command id |
+| 14 | n | payload |
+| 14+n | 4 | CRC32 over bytes 0 to 13+n |
+
+Overhead 18 bytes, at most 1023 in all. Both CRCs are reflected, start from `0x3AA3` and have no final
+XOR: CRC16 with polynomial `0xA001` (reflected `0x8005`), CRC32 with `0xEDB88320`. A frame may arrive in
+several notifications; a stray `0xAA` is told from a frame start by the header CRC16.
+
+A worked example, the status subscription (§10.2 step 5) with sequence number 1 (pinned by
+`TestDocExample` in `internal/rsdk`):
+
+```text
+aa 18 00 | 00 | 00 | 00 00 00 | 01 00 | 51 1e | 1d 05 | 03 14 00 00 00 00 | 5a ed 8f a5
+SOF len  | type| enc| reserved | seq   | CRC16 | 1D/05 | payload           | CRC32
+```
+
+Length `0x0018` = 24 bytes (18 overhead + 6 payload), version 0. CRC16 over the first 10 bytes is
+`0x1E51`, stored little-endian; CRC32 over the first 20 bytes is `0xA58FED5A`.
+
+### 10.2 Connection
+
+A remote identifies itself with a 4-byte device id and a 6-byte MAC. osmo-sync mints both at random
+(a non-zero id, a locally administered unicast MAC) the first time it needs them and keeps them in the
+config file (mode `0600`). They are masked as `xx` in `--debug` logs.
+
+1. We send `00/19`, cmd_type `02`, 33 bytes: device id (u32 LE) · `06` · MAC padded to 16 bytes ·
+   firmware u32 `0` · connection index `0` · verify mode (`0` reconnect a known remote, `1` pair a new
+   one) · verify data u16 LE (random, ≤ 9999) · 4 reserved bytes.
+2. The camera answers (cmd_type `20`) with its device id and a result byte at offset 4.
+3. The camera then sends its own `00/19` request with verify mode `2` at offset 26 and the outcome at
+   offset 27: `0` accepted. When pairing, the camera first asks the user to confirm on its screen,
+   showing the verify data from step 1 as a code; the request comes once they do (osmo-sync waits up
+   to 40 s, and prints the code). Verified on the A5P: a reconnection (mode 0) is accepted without a
+   prompt.
+4. We answer it with cmd_type `20` and the camera's sequence number: our device id, `00`, 4 zero bytes.
+5. We subscribe to the status pushes: `1D/05`, cmd_type `00`, `03 14 00 00 00 00` (push periodically
+   and on change, at 2 Hz).
+
+If the camera stays silent for more than 2 s, osmo-sync subscribes again. If a reconnection (mode 0)
+is refused, osmo-sync asks to pair (mode 1) once; the camera may have forgotten the remote.
+
+How many remotes the camera remembers, and whether pairing it with DJI Mimo or a DJI Mic makes it
+forget them, is not documented in any reference and has not been checked.
+
+### 10.3 Status push `1D/02` (38 bytes)
+
+| offset | size | field |
+|---|---|---|
+| 0 | 1 | mode (§10.5) |
+| 1 | 1 | state: `00` screen off, `01` live view, `02` playback, `03` capturing (recording or taking a photo), `05` pre-recording |
+| 2 | 1 | resolution code |
+| 3 | 1 | frame-rate code |
+| 4 | 1 | stabilisation code |
+| 5 | 2 | u16 LE recording time, seconds |
+| 13 | 2 | u16 LE timelapse duration |
+| 15 | 4 | u32 LE free space, MB |
+| 19 | 4 | u32 LE photos left (photo mode only; 0 in the others, A5P) |
+| 23 | 4 | u32 LE recording time left, seconds (0 in photo mode, A5P) |
+| 28 | 1 | power: `00` on, `03` asleep |
+| 29 | 1 | the mode the camera is switching to |
+| 30 | 1 | overheat: `0` normal, `1` warm, `2` too hot to record, `3` shutting down |
+| 37 | 1 | battery, percent |
+
+### 10.4 Text push `1D/06` (46 bytes)
+
+`01` · length · mode name in 21 bytes (as the camera shows it, e.g. `VIDEO`) · `02` · length · mode
+parameters in 21 bytes (e.g. `4K 60fps`). Strings are padded with zeros. **The A5P does not send it**
+(only `1D/02`, about every 0.5 s); osmo-sync decodes it if a camera does, but does not wait for it.
+
+### 10.5 Mode codes
+
+| code | mode | `mode` name | selectable (§10.7) | on the A5P |
+|---|---|---|---|---|
+| `00` | slow motion | `slow_motion` | yes | works |
+| `01` | video | `video` | yes | works |
+| `02` | timelapse | `timelapse` | yes | works |
+| `05` | photo | `photo` | yes | works |
+| `0A` | hyperlapse | `hyperlapse` | yes | works |
+| `1A` | live | | no | |
+| `23` | UVC (webcam) | | no | |
+| `28` | SuperNight (low-light video) | `supernight` | yes | works |
+| `34` | subject tracking | | no | |
+
+The status reports every code; only the selectable ones can be sent. The A5P switches to each of the six
+(verified).
+
+### 10.6 Alongside DUML
+
+The R-SDK link and the DUML/Wi-Fi path are never open at the same time. Running both at once on one
+Bluetooth connection has been reported to drop the connection and to leave the camera showing a remote
+that the app cannot find. osmo-sync opens R-SDK on a Bluetooth connection of its own, without the
+`01 00` arm write and without answering DUML requests, closes it when the operation ends, and refuses
+to read the status while a Wi-Fi connection is open (`media_connected`). Whether `sync` works as before
+right after `status` works as before (verified on the A5P).
+
+### 10.7 Control: record, photo, mode
+
+Sent only under the `control` profile (§8.1), always with cmd_type `02`: the camera must answer.
+
+| command | payload | answer |
+|---|---|---|
+| `1D/03` record | device id u32 LE · action · 4 zero bytes (9 bytes) | ret code (1 byte), `0` accepted |
+| `1D/04` mode switch | device id u32 LE · mode (§10.5) · `01 47 39 36` (9 bytes) | ret code · 4 reserved bytes |
+
+The record action is **`00` start, `01` stop**: the other way round from DUML. In photo mode, start takes
+a photo. In the code these bytes exist only as `rsdk.RecordCtrlStart` and `rsdk.RecordCtrlStop`
+(`TestControlEncoding`); the public API has `RecordStart` and `RecordStop`.
+
+There is no separate photo or shutter command. osmo-sync's **shutter** (`shutter`, `space` in the UI)
+does what the camera's button does, chosen from the status: in photo mode (`05`) a photo, that is
+`1D/03` start; otherwise `1D/03` stop if the camera is recording, else start. It makes the same checks
+as `photo` and `record` below.
+
+osmo-sync checks the camera's status (§10.3) before sending, and sends nothing when the command does not
+fit:
+
+| command | refused when |
+|---|---|
+| record start | already recording (state `03` or `05` outside photo mode); photo mode; capturing; overheat ≥ 2; no free space (or no recording time left, in video mode); asleep |
+| record stop | not recording; asleep |
+| photo | not in photo mode (`05`); capturing; no free space or no photos left; asleep |
+| mode | capturing; asleep; a mode not on the list (nothing sent, no error, if the camera is already in it) |
+
+Then it waits for both the answer (up to 5 s) and the status showing the result: recording or not
+(6 s), the new mode (8 s), a photo by state `03` or a change in photos left (5 s). The status decides:
+**the A5P switches modes without answering `1D/04`** (verified), so a command the status confirms
+succeeds without an answer; a non-zero ret code fails at once; no answer and no change is `not_acked`,
+an answer without the change `not_confirmed`. A photo may leave no trace in a 2 Hz status, so an
+answered but unconfirmed photo is a warning, not an error. The A5P answers `1D/03` with ret `00`
+(verified). Nothing ever stops a
+recording on its own: when osmo-sync exits, the camera keeps recording.
+
+### 10.8 Verified on the A5P
+
+| what | result |
+|---|---|
+| pairing (verify mode 1) | the camera shows the code and asks to confirm; then sends its verify-mode-2 request with `0` |
+| reconnection (verify mode 0) | accepted without a prompt |
+| `1D/02` | about every 0.5 s; mode, state, battery, free space, photos left (photo mode) and time left (other modes) match the camera |
+| `1D/06` | never sent |
+| `1D/03` start, stop | answered with ret `00`; the status shows the recording start and end |
+| `1D/03` start in photo mode | takes a photo |
+| `1D/04` | the camera switches to each of the six selectable modes, the status shows the new mode, **no answer** |
+| shutter (§10.7) | a photo in photo mode, start and stop in video mode |
+| `list`, `sync` after an R-SDK session | work as before |

@@ -19,6 +19,9 @@ type printer struct {
 	failed      bool   // an "error" event went out
 	inLine      bool   // a progress line is open
 	announced   bool
+	watch       bool // print every camera status (status --watch)
+	control     bool // a control command: print the camera's status before it
+	shown       bool // that status is printed
 }
 
 func (p *printer) handle(e osmo.Event) {
@@ -105,8 +108,30 @@ func (p *printer) text(e osmo.Event) {
 		} else {
 			p.line(false, "waking the camera over BLE (%s)...", e.Identity)
 		}
+	case osmo.RemoteConnecting:
+		if e.Pair {
+			p.line(false, "connecting to the camera as a remote (first time: it asks for confirmation)...")
+		} else {
+			p.line(false, "connecting to the camera as a remote...")
+		}
+	case osmo.RemoteConnected:
+		p.line(false, "  connected; reading the camera status")
+	case osmo.StatusReport:
+		switch {
+		case p.watch:
+			p.line(false, "%s  %s", time.Now().Format("15:04:05"), e.Status.Summary())
+		case p.control && !p.shown:
+			p.shown = true
+			p.line(false, "  camera: %s", e.Status.Summary())
+		}
+	case osmo.ControlAcked:
+		p.line(false, "  the camera accepted the command; waiting for its status to confirm it...")
 	case osmo.ApprovalNeeded:
-		p.line(false, "\n  >>> Confirm the pairing request on the camera screen (waiting up to %d s) <<<\n", int(e.Timeout.Seconds()))
+		if e.Code > 0 {
+			p.line(false, "\n  >>> Confirm on the camera screen: it shows the code %d (waiting up to %d s) <<<\n", e.Code, int(e.Timeout.Seconds()))
+		} else {
+			p.line(false, "\n  >>> Confirm the pairing request on the camera screen (waiting up to %d s) <<<\n", int(e.Timeout.Seconds()))
+		}
 	case osmo.WiFiConnecting:
 		p.line(false, "joining the camera's Wi-Fi %q on %s...", e.SSID, e.Interface)
 	case osmo.WiFiConnected:
@@ -177,5 +202,5 @@ func (p *printer) text(e osmo.Event) {
 		p.line(true, "  WARNING: %s", e.Message)
 	}
 	// Paired, Connected, Disconnected, ListPage, FileStarted, FileSkipped, PullDone,
-	// BatteryRead and Failure print nothing: the commands print results and errors.
+	// BatteryRead, RemoteDisconnected, ControlDone and Failure print nothing: the commands print results and errors.
 }

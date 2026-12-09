@@ -16,6 +16,7 @@ type menuItem struct{ title, desc string }
 var menu = []menuItem{
 	{"Sync new files", "Download what is new since the last sync."},
 	{"Browse camera files", "Connect, list the camera's files and pick what to download."},
+	{"Camera control", "Live status over Bluetooth; record, photo, mode. Changes the camera's state."},
 	{"Pair camera", "Pair this computer (confirm on the camera screen the first time)."},
 	{"Settings", "Destination folder, storage shown first, debug log."},
 	{"Diagnostics (probe)", "Listen to the camera over Bluetooth for 15 s; nothing is changed."},
@@ -25,6 +26,7 @@ var menu = []menuItem{
 const (
 	itemSync = iota
 	itemBrowse
+	itemControl
 	itemPair
 	itemSettings
 	itemProbe
@@ -42,7 +44,7 @@ var (
 )
 
 func (h *homeModel) keys() []key.Binding {
-	return []key.Binding{keyUp, keyDown, keyEnter, key.NewBinding(key.WithKeys("1"), key.WithHelp("1-6", "pick"))}
+	return []key.Binding{keyUp, keyDown, keyEnter, key.NewBinding(key.WithKeys("1"), key.WithHelp(fmt.Sprintf("1-%d", len(menu)), "pick"))}
 }
 
 func (h *homeModel) update(m *Model, msg tea.Msg) tea.Cmd {
@@ -73,6 +75,8 @@ func (h *homeModel) choose(m *Model) tea.Cmd {
 		return m.startSync(osmo.SyncOptions{})
 	case itemBrowse:
 		return m.browse.open(m)
+	case itemControl:
+		return m.control.open(m)
 	case itemPair:
 		m.pair = pairModel{}
 		m.screen = scrPair

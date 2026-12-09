@@ -6,6 +6,8 @@ package config
 
 import (
 	"crypto/rand"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,6 +38,18 @@ type Camera struct {
 	// SyncedNumbers is the highest file number (the NNNN in DJI_<time>_NNNN_D.MP4) per
 	// storage and folder at that sync.
 	SyncedNumbers map[string]int `json:"synced_numbers,omitempty"`
+	// RemoteApprovedAt is when the camera last accepted this install as a remote
+	// (R-SDK); zero if it never did. With it set, connecting asks to reconnect
+	// instead of to pair.
+	RemoteApprovedAt time.Time `json:"remote_approved_at,omitzero"`
+}
+
+// Remote is this install's identity as a Bluetooth remote (R-SDK): a random device
+// id and a random locally administered MAC, minted once. It identifies this computer
+// to the camera; it is never logged.
+type Remote struct {
+	DeviceID uint32 `json:"device_id"`
+	MAC      string `json:"mac"` // 12 hex digits
 }
 
 // Settings are the user's preferences, set in the terminal UI.
@@ -50,7 +64,9 @@ type Config struct {
 	// Identifier is this install's own pairing identity, minted once.
 	Identifier string             `json:"identifier"`
 	Cameras    map[string]*Camera `json:"cameras,omitempty"`
-	Settings   Settings           `json:"settings,omitzero"`
+	// Remote is minted on the first use of a remote (status) command.
+	Remote   *Remote  `json:"remote,omitempty"`
+	Settings Settings `json:"settings,omitzero"`
 
 	path string
 }
@@ -213,4 +229,40 @@ func NewIdentifier() (string, error) {
 	u[8] = u[8]&0x3f | 0x80 // RFC 4122 variant
 	s := fmt.Sprintf("%x-%x-%x-%x-%x", u[0:4], u[4:6], u[6:8], u[8:10], u[10:16])
 	return s[:32], nil
+}
+
+// RemoteIdentity returns the remote identity, minting and saving it on first use.
+func (c *Config) RemoteIdentity() (deviceID uint32, mac [6]byte, err error) {
+	if c.Remote != nil {
+		b, err := hex.DecodeString(c.Remote.MAC)
+		if err == nil && len(b) == 6 && c.Remote.DeviceID != 0 {
+			copy(mac[:], b)
+			return c.Remote.DeviceID, mac, nil
+		}
+	}
+	r, err := NewRemote()
+	if err != nil {
+		return 0, mac, err
+	}
+	c.Remote = r
+	if err := c.Save(); err != nil {
+		return 0, mac, err
+	}
+	return c.RemoteIdentity()
+}
+
+// NewRemote mints a remote identity: a non-zero random device id and a random
+// unicast, locally administered MAC (it names no real adapter).
+func NewRemote() (*Remote, error) {
+	var b [10]byte
+	for {
+		if _, err := rand.Read(b[:]); err != nil {
+			return nil, err
+		}
+		if id := binary.LittleEndian.Uint32(b[:4]); id != 0 {
+			mac := b[4:10]
+			mac[0] = mac[0]&^0x01 | 0x02
+			return &Remote{DeviceID: id, MAC: hex.EncodeToString(mac)}, nil
+		}
+	}
 }

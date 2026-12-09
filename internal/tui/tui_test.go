@@ -349,7 +349,7 @@ func TestCleanupDisconnects(t *testing.T) {
 func TestSettingsSaved(t *testing.T) {
 	f := newFixture(t, osmotest.Camera{})
 	tm := f.start(t)
-	press(tm, "4")
+	press(tm, "5")
 	waitFor(t, tm, "Settings", "Destination")
 	other := filepath.Join(f.dir, "Osmo-q") // q types into the field
 	press(tm, "ctrl+u")
@@ -374,7 +374,7 @@ func TestSettingsSaved(t *testing.T) {
 func TestPairingApproval(t *testing.T) {
 	f := newFixture(t, osmotest.Camera{Pair: osmo.Approved, ApprovalDelay: 300 * time.Millisecond})
 	tm := f.start(t)
-	press(tm, "3")
+	press(tm, "4")
 	waitFor(t, tm, "Confirm the pairing request on the camera screen", "accept it on its screen")
 	waitFor(t, tm, "Paired with OsmoAction", "approved on the camera", "OsmoAction · never synced")
 	press(tm, "enter")
@@ -402,7 +402,7 @@ func TestErrorWithHint(t *testing.T) {
 func TestProbe(t *testing.T) {
 	f := newFixture(t, osmotest.Camera{})
 	tm := f.start(t)
-	press(tm, "5")
+	press(tm, "6")
 	waitFor(t, tm, "Diagnostics (probe)", "fff4", "Done")
 	press(tm, "q")
 	finish(t, tm)
@@ -419,9 +419,13 @@ func TestLayoutFits(t *testing.T) {
 	m.dl.event(osmo.FileProgress{Index: 2, Count: 6, Name: cameraFiles()[5].Name, Done: 1 << 20, Size: 2 << 20,
 		BytesPerSec: 80 << 20, AllDone: 3 << 20, AllTotal: 9 << 20})
 	m.err = fmt.Errorf("could not join the camera's Wi-Fi: a rather long explanation that has to wrap somewhere: %w", osmo.ErrWiFiJoin)
+	m.control = controlModel{k: &osmo.Control{}, modes: osmo.SwitchableModes(), picking: true, have: true,
+		st: osmo.CameraStatus{Mode: osmo.ModeVideo, ModeParams: "4K 60fps", State: osmo.StateCapturing, Recording: true,
+			RecordTime: 65 * time.Second, Battery: 87, StorageFreeMB: 12658, TimeLeft: 21 * time.Minute, Overheat: 1},
+		warning: "the camera accepted the photo command, but its status did not show a capture; check the camera"}
 	for _, size := range [][2]int{{80, 24}, {120, 40}, {60, 20}, {80, 24}} {
 		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-		for _, s := range []screen{scrHome, scrBrowse, scrDownloads, scrSettings, scrPair, scrProbe} {
+		for _, s := range []screen{scrHome, scrBrowse, scrDownloads, scrSettings, scrPair, scrProbe, scrControl} {
 			m.screen = s
 			if s == scrSettings {
 				m.settingsForm = newSettings(m.settings, m.opts.Demo)

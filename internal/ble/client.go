@@ -218,24 +218,26 @@ func (o Options) status(format string, a ...any) {
 	}
 }
 
-// Connect connects to the camera and brings up the DUML channel:
-// connect → discover fff0 → notifications on fff4 and fff5 → write 01 00 to fff4
-// with response → settle 200 ms.
-func Connect(ctx context.Context, cam Found, opt Options) (*Link, error) {
+// gattConn is a connected camera with fff4 and fff5 found and notifications on.
+type gattConn struct {
+	dev    bluetooth.Device
+	fff4   bluetooth.DeviceCharacteristic
+	fff5   bluetooth.DeviceCharacteristic
+	maxLen int // the OS's maximum write length for fff5 (ATT MTU − 3)
+}
+
+// openGATT connects to cam, finds fff4 and fff5 and turns their notifications on:
+// connect → discover fff0 → notifications on fff4 and fff5. onGone is called when
+// the camera disconnects; notify receives every notification, on the OS's goroutine.
+func openGATT(cam Found, opt Options, longest int, onGone func(error), notify func(char string, b []byte)) (*gattConn, error) {
 	if err := Enable(); err != nil {
 		return nil, err
-	}
-	l := &Link{
-		opt:    opt,
-		Frames: make(chan Inbound, 256),
-		raw:    make(chan rawNote, 256),
-		gone:   make(chan struct{}),
 	}
 	adapter.SetConnectionStateHandler(func(d bluetooth.Device, st bluetooth.ConnectionState) {
 		if d.Address.String() != cam.ID() || st.Connected {
 			return
 		}
-		l.markGone(st.Err)
+		onGone(st.Err)
 	})
 
 	opt.status("connecting to %s (%s)", cam.Name, cam.ID())
@@ -245,7 +247,7 @@ func Connect(ctx context.Context, cam Found, opt Options) (*Link, error) {
 	if err != nil {
 		return nil, fmt.Errorf("connect: %w", err)
 	}
-	l.dev = dev
+	g := &gattConn{dev: dev}
 	ok := false
 	defer func() {
 		if !ok {
@@ -268,38 +270,32 @@ func Connect(ctx context.Context, cam Found, opt Options) (*Link, error) {
 		names = append(names, shortUUID(c.UUID()))
 		switch c.UUID() {
 		case CharFFF4:
-			l.fff4 = c
+			g.fff4 = c
 		case CharFFF5:
-			l.fff5 = c
+			g.fff5 = c
 		}
 	}
 	opt.status("service fff0: characteristics %s", strings.Join(names, ", "))
-	if l.fff4.UUID() != CharFFF4 || l.fff5.UUID() != CharFFF5 {
+	if g.fff4.UUID() != CharFFF4 || g.fff5.UUID() != CharFFF5 {
 		return nil, errors.New("fff4/fff5 characteristic missing")
 	}
 
-	if mtu, err := l.fff5.GetMTU(); err == nil {
-		l.MaxLen = int(mtu)
+	if mtu, err := g.fff5.GetMTU(); err == nil {
+		g.maxLen = int(mtu)
 		verdict := "ok"
-		if l.MaxLen < longestFrame {
-			verdict = fmt.Sprintf("TOO SMALL: SetPairingPIN needs %d", longestFrame)
+		if g.maxLen < longest {
+			verdict = fmt.Sprintf("TOO SMALL: the longest frame needs %d", longest)
 		}
-		opt.status("max write length (ATT MTU-3): %d bytes [%s]", l.MaxLen, verdict)
+		opt.status("max write length (ATT MTU-3): %d bytes [%s]", g.maxLen, verdict)
 	}
 
-	go l.pump()
 	for _, c := range []struct {
 		ch   bluetooth.DeviceCharacteristic
 		name string
-	}{{l.fff4, "fff4"}, {l.fff5, "fff5"}} {
+	}{{g.fff4, "fff4"}, {g.fff5, "fff5"}} {
 		name := c.name
 		if err := c.ch.EnableNotifications(func(buf []byte) {
-			b := append([]byte(nil), buf...)
-			select {
-			case l.raw <- rawNote{time.Now(), name, b}:
-			default:
-				opt.Log.Eventf("BLE< %s: receive queue full, dropped %d bytes", name, len(b))
-			}
+			notify(name, append([]byte(nil), buf...))
 		}); err != nil {
 			// A characteristic without a CCCD is skipped; the link may still work.
 			if name == "fff4" {
@@ -310,6 +306,31 @@ func Connect(ctx context.Context, cam Found, opt Options) (*Link, error) {
 		}
 		opt.status("notifications on %s: enabled", name)
 	}
+	ok = true
+	return g, nil
+}
+
+// Connect connects to the camera and brings up the DUML channel: openGATT, then
+// write 01 00 to fff4 with response and settle 200 ms.
+func Connect(ctx context.Context, cam Found, opt Options) (*Link, error) {
+	l := &Link{
+		opt:    opt,
+		Frames: make(chan Inbound, 256),
+		raw:    make(chan rawNote, 256),
+		gone:   make(chan struct{}),
+	}
+	g, err := openGATT(cam, opt, longestFrame, l.markGone, func(name string, b []byte) {
+		select {
+		case l.raw <- rawNote{time.Now(), name, b}:
+		default:
+			opt.Log.Eventf("BLE< %s: receive queue full, dropped %d bytes", name, len(b))
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	l.dev, l.fff4, l.fff5, l.MaxLen = g.dev, g.fff4, g.fff5, g.maxLen
+	go l.pump()
 
 	opt.Log.Bytes("BLE>", "fff4 (GATT write with response, not DUML)", armValue)
 	if _, err := l.fff4.Write(armValue); err != nil {
@@ -321,9 +342,9 @@ func Connect(ctx context.Context, cam Found, opt Options) (*Link, error) {
 	select {
 	case <-time.After(armSettle):
 	case <-ctx.Done():
+		l.Close()
 		return nil, ctx.Err()
 	}
-	ok = true
 	return l, nil
 }
 

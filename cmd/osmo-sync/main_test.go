@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"os"
@@ -292,5 +293,132 @@ func TestDemo(t *testing.T) {
 	printFlags(fs)
 	if strings.Contains(help.String(), "demo") || !strings.Contains(help.String(), "-json") {
 		t.Errorf("help:\n%s", help.String())
+	}
+}
+
+// status reads the camera's status over the remote link, in text and JSON.
+func TestStatus(t *testing.T) {
+	ft := fakeCamera(t)
+	out, errOut, code := runCLI(t, ft, "status")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errOut)
+	}
+	for _, w := range []string{
+		"connecting to the camera as a remote (first time: it asks for confirmation)...",
+		">>> Confirm on the camera screen: it shows the code ",
+		"mode:      video (4K 60fps)",
+		"state:     idle",
+		"battery:   87%",
+		"storage:   98000 MB free, 3:00:00 of video left",
+	} {
+		if !strings.Contains(out, w) {
+			t.Errorf("missing %q in:\n%s", w, out)
+		}
+	}
+	out, errOut, code = runCLI(t, ft, "--json", "status")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errOut)
+	}
+	var types []string
+	var result map[string]any
+	sc := bufio.NewScanner(strings.NewReader(out))
+	for sc.Scan() {
+		var ev map[string]any
+		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
+			t.Fatalf("not JSON: %s", sc.Text())
+		}
+		types = append(types, ev["type"].(string))
+		if ev["type"] == "result" {
+			result = ev["result"].(map[string]any)
+		}
+	}
+	if strings.Contains(strings.Join(types, " "), "pairing_approval_needed") {
+		t.Errorf("paired again: %v", types)
+	}
+	if result == nil || result["mode"] != "video" || result["state"] != "idle" || result["battery_percent"] != 87.0 {
+		t.Errorf("result %v (events %v)", result, types)
+	}
+}
+
+func TestControlCommands(t *testing.T) {
+	ft := fakeCamera(t)
+	run := func(args ...string) (string, string, int) { return runCLI(t, ft, args...) }
+
+	out, errOut, code := run("photo")
+	if code != 1 || !strings.Contains(errOut, "camera is not in photo mode") {
+		t.Errorf("photo in video mode: exit %d\n%s\n%s", code, out, errOut)
+	}
+	out, errOut, code = run("record", "start")
+	if code != 0 || !strings.Contains(out, "recording (") || !strings.Contains(out, "keeps recording after osmo-sync exits") {
+		t.Errorf("record start: exit %d\n%s\n%s", code, out, errOut)
+	}
+	out, errOut, code = run("record", "start")
+	if code != 1 || !strings.Contains(errOut, "already recording") || !strings.Contains(out, "keeps recording") {
+		t.Errorf("record start again: exit %d\n%s\n%s", code, out, errOut)
+	}
+	out, errOut, code = run("--json", "record", "stop")
+	if code != 0 || !strings.Contains(out, `"type":"control_acked"`) || !strings.Contains(out, `"command":"record"`) || strings.Contains(out, "keeps recording") {
+		t.Errorf("record stop: exit %d\n%s\n%s", code, out, errOut)
+	}
+	for _, args := range [][]string{{"mode", "live"}, {"mode", "uvc"}, {"mode"}, {"record"}, {"record", "pause"}, {"photo", "now"}} {
+		if _, errOut, code := run(args...); code != 1 || !strings.Contains(errOut, "error:") {
+			t.Errorf("%v: exit %d %s", args, code, errOut)
+		}
+	}
+	if out, _, code := run("mode", "photo"); code != 0 || !strings.Contains(out, "mode: photo") {
+		t.Errorf("mode photo: exit %d\n%s", code, out)
+	}
+	if out, errOut, code := run("photo"); code != 0 || !strings.Contains(out, "photo taken") {
+		t.Errorf("photo: exit %d\n%s\n%s", code, out, errOut)
+	}
+	if got := strings.Join(ft.Commands(), ", "); got != "record start, record stop, mode photo, record start" {
+		t.Errorf("commands sent: %s", got)
+	}
+	if out, _, code := run("mode", "--list"); code != 0 || !strings.Contains(out, "slow_motion") || strings.Contains(out, "live") {
+		t.Errorf("mode --list: %s", out)
+	}
+}
+
+// shutter does what the camera's button does in the current mode.
+func TestShutterCommand(t *testing.T) {
+	ft := fakeCamera(t)
+	for _, want := range []string{"recording (", "stopped: "} {
+		out, errOut, code := runCLI(t, ft, "shutter")
+		if code != 0 || !strings.Contains(out, want) {
+			t.Fatalf("want %q: exit %d\n%s\n%s", want, code, out, errOut)
+		}
+	}
+	if _, _, code := runCLI(t, ft, "mode", "photo"); code != 0 {
+		t.Fatal("mode photo")
+	}
+	out, errOut, code := runCLI(t, ft, "--json", "shutter")
+	if code != 0 || !strings.Contains(out, `"command":"shutter"`) || !strings.Contains(out, `"action":"take_photo"`) {
+		t.Fatalf("photo: exit %d\n%s\n%s", code, out, errOut)
+	}
+	if got := strings.Join(ft.Commands(), ", "); got != "record start, record stop, mode photo, record start" {
+		t.Errorf("commands sent: %s", got)
+	}
+}
+
+// While another osmo-sync uses the camera, a command says so and sends nothing.
+func TestCameraBusyElsewhere(t *testing.T) {
+	ft := fakeCamera(t)
+	other := osmotest.New(osmotest.Camera{})
+	t.Cleanup(other.Close)
+	c, err := osmo.New(osmo.Options{Transport: other}) // the same config directory
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, err := c.OpenControl(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer k.Close()
+	out, errOut, code := runCLI(t, ft, "shutter")
+	if code != 1 || !strings.Contains(errOut, "camera is busy: another osmo-sync (PID") || !strings.Contains(errOut, "hint: Another osmo-sync") {
+		t.Errorf("exit %d\n%s\n%s", code, out, errOut)
+	}
+	if len(ft.Commands()) != 0 || len(ft.RemoteConnections()) != 0 {
+		t.Errorf("the camera was used: %v %v", ft.Commands(), ft.RemoteConnections())
 	}
 }

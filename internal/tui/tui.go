@@ -49,6 +49,7 @@ const (
 	scrDownloads
 	scrSettings
 	scrProbe
+	scrControl
 )
 
 // Messages.
@@ -87,6 +88,7 @@ type Model struct {
 	onCamera  bool   // this computer is on the camera's Wi-Fi
 	phase     string // what the core is doing
 	approveBy time.Time
+	approveCd int   // the code the camera shows with the request, if any
 	err       error // shown under the current screen with its hint
 	notice    string
 
@@ -99,6 +101,7 @@ type Model struct {
 	dl           downloadsModel
 	settingsForm settingsModel
 	probe        probeModel
+	control      controlModel
 }
 
 // New creates the UI and its core client.
@@ -306,8 +309,8 @@ func (m *Model) event(e osmo.Event) {
 	case osmo.WiFiRestored:
 		m.onCamera = e.Err != ""
 	case osmo.ApprovalNeeded:
-		m.approveBy = time.Now().Add(e.Timeout)
-	case osmo.Paired, osmo.Failure:
+		m.approveBy, m.approveCd = time.Now().Add(e.Timeout), e.Code
+	case osmo.Paired, osmo.Failure, osmo.RemoteConnected:
 		m.approveBy = time.Time{}
 	}
 }
@@ -322,6 +325,8 @@ func (m *Model) routeEvent(e osmo.Event) tea.Cmd {
 		m.probe.event(e)
 	case scrBrowse:
 		m.browse.event(e)
+	case scrControl:
+		m.control.event(e)
 	}
 	return nil
 }
@@ -337,6 +342,8 @@ func (m *Model) opDone(msg opDoneMsg) tea.Cmd {
 		m.probe.done(msg)
 	case "browse":
 		return m.browse.loaded(m, msg)
+	case "control":
+		m.control.closed(m, msg, canceled)
 	case "leave":
 		m.screen = scrHome
 		m.err = msg.err
@@ -358,6 +365,8 @@ func (m *Model) updateScreen(msg tea.Msg) tea.Cmd {
 		return m.settingsForm.update(m, msg)
 	case scrProbe:
 		return m.probe.update(m, msg)
+	case scrControl:
+		return m.control.update(m, msg)
 	}
 	return nil
 }
@@ -387,7 +396,11 @@ func (m *Model) render() string {
 	}
 	if !m.approveBy.IsZero() {
 		left := max(time.Until(m.approveBy).Round(time.Second), 0)
-		footer = append(footer, warnStyle.Render(fmt.Sprintf("▶ Confirm the pairing request on the camera screen (%s left)", left)))
+		code := ""
+		if m.approveCd > 0 {
+			code = fmt.Sprintf(": it shows the code %d", m.approveCd)
+		}
+		footer = append(footer, warnStyle.Render(fmt.Sprintf("▶ Confirm the pairing request on the camera screen%s (%s left)", code, left)))
 	}
 	if m.err != nil {
 		footer = append(footer, m.errorView())
@@ -418,6 +431,8 @@ func (m *Model) body(h int) string {
 		return m.settingsForm.view(m)
 	case scrProbe:
 		return m.probe.view(m, h)
+	case scrControl:
+		return m.control.view(m)
 	}
 	return m.home.view(m)
 }
@@ -441,6 +456,8 @@ func (m *Model) keys() []key.Binding {
 		ks = m.settingsForm.keys()
 	case scrProbe:
 		ks = m.probe.keys(m)
+	case scrControl:
+		ks = m.control.keys(m)
 	}
 	return append(ks, quit)
 }

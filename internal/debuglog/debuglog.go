@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Padomart/osmo-sync/internal/duml"
+	"github.com/Padomart/osmo-sync/internal/rsdk"
 )
 
 // Logger is safe for concurrent use. A nil *Logger discards everything, so
@@ -127,4 +128,79 @@ func describe(f duml.Frame) string {
 			f.Sender, f.Receiver, f.Seq, f.Flags, f.Cmd(), len(f.Payload))
 	}
 	return f.String()
+}
+
+// RSDK logs a buffer that carries R-SDK frames (docs/PROTOCOL.md §10), like Bytes.
+// Fields that identify this computer are masked in the dump and the decode: the
+// device id in every connection frame and in the control commands we send, and the
+// MAC in every connection request (with the CRC32 that covers them).
+func (l *Logger) RSDK(dir, where string, raw []byte) {
+	if l == nil {
+		return
+	}
+	outgoing := strings.HasSuffix(dir, ">")
+	hide := make([]bool, len(raw))
+	var lines []string
+	for _, f := range rsdk.Scan(raw) {
+		spans := rsdkSecret(f.Frame, outgoing)
+		for _, sp := range spans {
+			for i := sp[0]; i < sp[1] && i < len(f.Payload); i++ {
+				hide[f.Offset+14+i] = true
+			}
+		}
+		if len(spans) > 0 {
+			for i := f.Offset + len(f.Raw) - 4; i < f.Offset+len(f.Raw); i++ {
+				hide[i] = true
+			}
+		}
+		payload := maskedHex(f.Raw[14:len(f.Raw)-4], hide[f.Offset+14:f.Offset+len(f.Raw)-4])
+		lines = append(lines, fmt.Sprintf("        @%d R-SDK %s type=%02x seq=%04x len=%d payload=%s\n",
+			f.Offset, f.Cmd(), f.CmdType, f.Seq, len(f.Payload), payload))
+	}
+	masked := append([]byte(nil), raw...)
+	for i, h := range hide {
+		if h {
+			masked[i] = 'x'
+		}
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s  %s %s len=%d\n", l.stamp(), dir, where, len(raw))
+	for _, line := range strings.Split(strings.TrimRight(hex.Dump(masked), "\n"), "\n") {
+		b.WriteString("        ")
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	for _, line := range lines {
+		b.WriteString(line)
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	io.WriteString(l.w, b.String())
+}
+
+// rsdkSecret lists the payload spans [from, to) of f that identify this computer.
+func rsdkSecret(f rsdk.Frame, outgoing bool) [][2]int {
+	var spans [][2]int
+	connection := f.CmdSet == rsdk.SetGeneral && f.CmdID == rsdk.IDConnection
+	control := f.CmdSet == rsdk.SetCamera && (f.CmdID == rsdk.IDRecord || f.CmdID == rsdk.IDModeSwitch)
+	if (connection || outgoing && control) && len(f.Payload) >= 4 {
+		spans = append(spans, [2]int{0, 4}) // a device id: ours, or one the camera may echo
+	}
+	if f.CmdSet == rsdk.SetGeneral && f.CmdID == rsdk.IDConnection && !f.IsResponse() {
+		spans = append(spans, [2]int{5, 21}) // MAC, ours or the camera's
+	}
+	return spans
+}
+
+// maskedHex is hex with the hidden bytes shown as "xx".
+func maskedHex(b []byte, hide []bool) string {
+	var s strings.Builder
+	for i, c := range b {
+		if hide[i] {
+			s.WriteString("xx")
+		} else {
+			fmt.Fprintf(&s, "%02x", c)
+		}
+	}
+	return s.String()
 }

@@ -103,3 +103,30 @@ func TestMigratesLegacyConfig(t *testing.T) {
 		t.Fatal("moved twice")
 	}
 }
+
+// The remote identity is minted once, saved with the file's mode, and kept.
+func TestRemoteIdentity(t *testing.T) {
+	dir := t.TempDir()
+	c, err := LoadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Remote != nil {
+		t.Fatal("minted before first use")
+	}
+	id, mac, err := c.RemoteIdentity()
+	if err != nil || id == 0 || mac[0]&0x03 != 0x02 {
+		t.Fatalf("id %08x mac %x err %v", id, mac, err)
+	}
+	c2, err := LoadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id2, mac2, err := c2.RemoteIdentity()
+	if err != nil || id2 != id || mac2 != mac {
+		t.Fatalf("not kept: %08x %x", id2, mac2)
+	}
+	if st, err := os.Stat(c.Path()); err != nil || (unixModes && st.Mode().Perm() != 0o600) {
+		t.Fatalf("mode %v %v", st.Mode(), err)
+	}
+}

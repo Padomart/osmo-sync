@@ -10,6 +10,12 @@ The protocol is described in `docs/PROTOCOL.md`; code comments refer to its sect
 - **Read-only.** Never send the camera commands that delete (`0x00/0x28`), format, shoot or change
   settings. Every outgoing frame goes through `internal/safety`; extend the allowlist only for read-only
   commands and add a test in `internal/safety` for every change.
+- **R-SDK profiles.** R-SDK frames (the camera's remote protocol, `internal/rsdk`) pass only
+  `safety.CheckRSDK` under an explicit profile, as narrow templates (one cmd_type, exact payload). The
+  DUML path (`scan`, `pair`, `list`, `pull`, `sync`) refuses every R-SDK frame, and its allowlist does
+  not change. A control profile may only be enabled by the control commands; never delete, format,
+  reset, firmware, Wi-Fi/network settings or anything persistent. The remote device id and MAC are
+  masked in debug logs.
 - **Privacy.** Never log the camera's Wi-Fi password, the names of the user's Wi-Fi networks, or the
   names of non-camera Bluetooth devices. The config file and debug logs are created with mode `0600`.
 - **Self-contained.** The repository does not reference or depend on other protocol projects. The only
@@ -18,7 +24,11 @@ The protocol is described in `docs/PROTOCOL.md`; code comments refer to its sect
   package, never `internal/` directly. The core never prints, exits or parses flags: it reports through
   events and returns typed errors (`docs/EVENTS.md` documents the JSON form; keep it in sync).
 - **OS-independent protocol code.** Only `internal/wifi` (per-OS backends behind `wifi.Backend`) and
-  small per-OS helpers (such as `internal/pull/free_*.go`) may contain OS-specific code. Config paths go
+  small per-OS helpers (such as `internal/pull/free_*.go`, `internal/proclock/lock_*.go`) may contain
+  OS-specific code.
+- **One process at a time.** Every `Client` operation holds `camera.lock` in the config directory
+  (`internal/proclock`, an OS file lock with the owner's PID) for its duration, and a Wi-Fi connection
+  until `Disconnect`; another osmo-sync gets `ErrInUse` ("camera is busy"). Config paths go
   through `os.UserConfigDir()`.
 - **One commit per task**, with a clear English message.
 
@@ -43,7 +53,8 @@ go run ./internal/tools/golicenses -check   # after go.mod changes: make license
 | `pkg/osmo/osmotest` | fake camera for tests |
 | `internal/tui` | the terminal UI (Bubble Tea); imports `pkg/osmo` only |
 | `internal/duml` | DUML frame codec, CRCs, addresses |
-| `internal/ble` | BLE scan, session, pairing, Wi-Fi credentials |
+| `internal/ble` | BLE scan, session, pairing, Wi-Fi credentials; the R-SDK remote link |
+| `internal/rsdk` | R-SDK frame codec, CRCs, connection, status pushes |
 | `internal/wifi` | joining the camera access point and restoring Wi-Fi, per OS |
 | `internal/datalink` | UDP datalink: handshake, registration, playback hold |
 | `internal/manifest` | media list queries and the manifest parser |
@@ -51,5 +62,6 @@ go run ./internal/tools/golicenses -check   # after go.mod changes: make license
 | `internal/pull` | planning and running a `pull` |
 | `internal/safety` | the outgoing-frame allowlist |
 | `internal/config` | identifier and per-camera credentials |
+| `internal/proclock` | the cross-process camera lock (flock / LockFileEx, PID inside) |
 | `internal/tools/golicenses` | generates `THIRD_PARTY_LICENSES_GO` (`make licenses`) |
 | `reference/` | local research checkouts, git-ignored, never committed |

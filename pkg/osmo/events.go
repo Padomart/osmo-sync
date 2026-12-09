@@ -112,6 +112,11 @@ type PullPlanned struct {
 	OnCamera   int    `json:"on_camera"`
 	Considered int    `json:"considered"`
 	Dest       string `json:"dest"`
+	// ToDownload is how many files will be fetched (FileStarted.Count): Considered
+	// less those skipped (FileSkipped, sent before this event). TotalBytes is their
+	// size, of those whose size is known.
+	ToDownload int   `json:"to_download"`
+	TotalBytes int64 `json:"total_bytes"`
 }
 
 // FileStarted: a download began. Index counts from 1 up to Count.

@@ -109,8 +109,12 @@ type Runner struct {
 	DryRun bool
 	Sleep  func(ctx context.Context, d time.Duration) error
 
-	Note       func(format string, a ...any) // a progress line for the user
-	OnSkip     func(it Item, why Skip)
+	Note   func(format string, a ...any) // a progress line for the user
+	OnSkip func(it Item, why Skip)
+	// OnPlanned: the files to fetch are known, after the skips and before the first
+	// download (also on a dry run, and when there is nothing to fetch). total is
+	// their size in bytes, of those whose size is known.
+	OnPlanned  func(todo []Item, total int64)
 	OnStart    func(p Progress)
 	OnProgress func(p Progress) // at most every 200 ms, and once at the end of a file
 	OnDone     func(p Progress, elapsed time.Duration)
@@ -214,6 +218,13 @@ func (r *Runner) Run(ctx context.Context, items []Item) (Summary, error) {
 		todo = append(todo, it)
 		need += it.Size - max(sizeOf(it.Dest+".part"), 0)
 	}
+	var total int64
+	for _, it := range todo {
+		total += max(it.Size, 0)
+	}
+	if r.OnPlanned != nil {
+		r.OnPlanned(todo, total)
+	}
 	if len(todo) == 0 {
 		return s, nil
 	}
@@ -229,10 +240,7 @@ func (r *Runner) Run(ctx context.Context, items []Item) (Summary, error) {
 	}
 
 	// 3. Fetch.
-	var total, done int64
-	for _, it := range todo {
-		total += max(it.Size, 0)
-	}
+	var done int64
 	r.F.Say = r.Say
 	for i, it := range todo {
 		start := time.Now()

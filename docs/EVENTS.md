@@ -21,6 +21,13 @@ All other fields belong to the event. Conventions:
 
 Consumers should ignore unknown types and fields: new ones may be added.
 
+### Changes with client state
+
+- **`pull_planned` comes after the skips** and counts what will be downloaded: new `to_download`
+  (equal to every `file_started.count`) and `total_bytes`. `file_skipped` events for files already
+  there now come before it. `considered` keeps its meaning (candidates after the date filter), so it
+  can be larger than `to_download`.
+
 ### Changes with Camera control
 
 What a consumer written against the earlier events must know:
@@ -150,7 +157,7 @@ then every change. A recording started with `record start` goes on after osmo-sy
 | type | fields | when |
 |---|---|---|
 | `sync_since` [SyncSince] | `camera`, `since` (omitted: every file), `by_number` (bool, omitted if false), `last_sync`, `through` (omitted when there is no history) | `sync` knows where to start: files taken from `since` on, in the camera's clock, and with `by_number` also those numbered after the last sync (catches a camera clock that went backwards; a `warning` says so when it happens). `last_sync` is when the previous successful sync ended (this computer's clock); `through` is the capture time of the newest file at that sync |
-| `pull_planned` [PullPlanned] | `on_camera`, `considered`, `dest` | the files to consider are known |
+| `pull_planned` [PullPlanned] | `on_camera`, `considered` (after the date filter, proxies added), `to_download` (what will be fetched: `considered` less the `file_skipped` ones, which come before this event; equals `file_started.count`), `total_bytes` (their size, where known), `dest` | the files to download are known |
 | `file_started` [FileStarted] | `index`, `count`, `name`, `dest`, `size` | a download begins (`index` counts from 1) |
 | `file_progress` [FileProgress] | `index`, `count`, `name`, `done`, `size`, `bytes_per_sec`, `all_done`, `all_total` | at most every 200 ms per file |
 | `file_done` [FileDone] | `index`, `count`, `name`, `dest`, `bytes`, `elapsed_ns` | a file is saved |

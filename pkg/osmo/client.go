@@ -719,7 +719,6 @@ func (c *Client) pull(ctx context.Context, sess Session, dest string, opts PullO
 		chosen = choose(files)
 	}
 	items := pull.Plan(toManifest(chosen), dest, opts.WithProxies, opts.Since)
-	c.emit(PullPlanned{OnCamera: len(files), Considered: len(items), Dest: dest})
 
 	base, hc := sess.HTTP()
 	log := c.log.logger()
@@ -728,6 +727,9 @@ func (c *Client) pull(ctx context.Context, sess Session, dest string, opts PullO
 		Log:    log,
 		DryRun: opts.DryRun,
 		Note:   func(format string, a ...any) { c.note(fmt.Sprintf(format, a...)) },
+		OnPlanned: func(todo []pull.Item, total int64) {
+			c.emit(PullPlanned{OnCamera: len(files), Considered: len(items), Dest: dest, ToDownload: len(todo), TotalBytes: total})
+		},
 		OnSkip: func(it pull.Item, why pull.Skip) {
 			reason := map[pull.Skip]string{pull.SkipSameSize: SkipSameSize, pull.SkipUnknownSize: SkipUnknownSize, pull.SkipNoProxy: SkipNoProxy}[why]
 			c.emit(FileSkipped{Name: it.Name, Dest: it.Dest, Reason: reason})

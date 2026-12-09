@@ -1,0 +1,6 @@
+{
+  "name": "Osmo Sync",
+  "identifier": "dev.osmosync.gui.mygo",
+  "version": "0.0.1",
+  "out": "build"
+}

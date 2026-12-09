@@ -1,6 +1,8 @@
 package osmo
 
 import (
+	"context"
+	"reflect"
 	"strings"
 	"time"
 )
@@ -224,7 +226,16 @@ func opEq(a, b *Operation) bool {
 
 // reduce applies an event to the state. It runs for every event before it is sent,
 // so that State agrees with the events a receiver has seen.
-func (s *State) reduce(e Event, now time.Time) {
+//
+// An event of another operation than the one State shows (the control link's,
+// while a media operation runs) changes the camera, link and status, but not the
+// shown operation's phase, progress or approval.
+func (s *State) reduce(e Event, ref OpRef, now time.Time) {
+	if s.Op != nil && ref.OpID != 0 && ref.OpID != s.Op.ID {
+		shown := s.Op
+		s.Op = nil
+		defer func() { s.Op = shown }()
+	}
 	phase := func(p Phase) {
 		if s.Op == nil {
 			return
@@ -363,4 +374,35 @@ func (s *State) useCamera(cam Camera) {
 func matchesCamera(want, id, name string) bool {
 	return strings.HasPrefix(strings.ToLower(id), strings.ToLower(want)) ||
 		strings.Contains(strings.ToLower(name), strings.ToLower(want))
+}
+
+type originKey struct{}
+
+// withOrigin makes the events sent under ctx (through emitCtx) belong to ref.
+func withOrigin(ctx context.Context, ref OpRef) context.Context {
+	return context.WithValue(ctx, originKey{}, ref)
+}
+
+func originOf(ctx context.Context) OpRef {
+	ref, _ := ctx.Value(originKey{}).(OpRef)
+	return ref
+}
+
+// tag sets the OpRef of e to ref, unless it carries one already.
+func tag(e Event, ref OpRef) Event {
+	if ref.OpID == 0 || OriginOf(e).OpID != 0 {
+		return e
+	}
+	v := reflect.ValueOf(e)
+	if v.Kind() != reflect.Struct {
+		return e
+	}
+	c := reflect.New(v.Type()).Elem()
+	c.Set(v)
+	f := c.FieldByName("OpRef")
+	if !f.IsValid() || f.Type() != reflect.TypeFor[OpRef]() || !f.CanSet() {
+		return e
+	}
+	f.Set(reflect.ValueOf(ref))
+	return c.Interface().(Event)
 }

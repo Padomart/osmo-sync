@@ -10,6 +10,8 @@ Every object has:
 |---|---|---|
 | `type` | string | the event type, below |
 | `time` | string | when it was printed, RFC 3339 with nanoseconds |
+| `op_id` | int | the operation the event belongs to, as `state.op.id`; omitted when none (a refused start, `state_changed`, lines of the command itself) |
+| `op_kind` | string | its kind, as `state.op.kind`: e.g. `sync`, or `control` for the control link (its reopening after a sync included) |
 
 All other fields belong to the event. Conventions:
 
@@ -26,6 +28,8 @@ come.
 
 ### Changes with client state
 
+- **`op_id` and `op_kind` on every event**, so that events of the control link and of a media
+  operation (both can raise `approval_needed`, `scan_started`, `remote_connecting`, …) are told apart.
 - **New event `state_changed`**, with the whole client State (below) after every change of the link,
   Wi-Fi, control link, operation or its phase, camera or camera status. It comes right after the event
   that caused the change. Download progress alone does not send it. With `--json` it is printed like any

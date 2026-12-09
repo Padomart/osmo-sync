@@ -266,12 +266,28 @@ func (c *Client) Known() []KnownCamera {
 // ConfigPath is the config file's location.
 func (c *Client) ConfigPath() string { return c.cfg.Path() }
 
-func (c *Client) emit(e Event) {
+func (c *Client) emit(e Event) { c.emitAs(OpRef{}, e) }
+
+// emitCtx sends e as the operation ctx belongs to (see withOrigin), else as emit.
+func (c *Client) emitCtx(ctx context.Context, e Event) { c.emitAs(originOf(ctx), e) }
+
+// emitAs sends e as part of operation ref; a zero ref means the running operation,
+// else the control link.
+func (c *Client) emitAs(ref OpRef, e Event) {
 	c.emitMu.Lock()
 	defer c.emitMu.Unlock()
 	c.stmu.Lock()
+	if ref.OpID == 0 {
+		switch {
+		case c.mediaOp != nil:
+			ref = OpRef{OpID: c.mediaOp.ID, OpKind: c.mediaOp.Kind}
+		case c.ctlOp != nil:
+			ref = OpRef{OpID: c.ctlOp.ID, OpKind: c.ctlOp.Kind}
+		}
+	}
+	e = tag(e, ref)
 	before := c.state.clone()
-	c.state.reduce(e, time.Now())
+	c.state.reduce(e, ref, time.Now())
 	snap, changed := c.settle(before)
 	var cam string
 	var ks KnownStatus
@@ -575,7 +591,7 @@ func (c *Client) find(ctx context.Context) (Camera, error) {
 		return cam.IsAction5Pro()
 	}
 	d := c.opts.ScanTimeout
-	c.emit(ScanStarted{Timeout: d, Find: true})
+	c.emitCtx(ctx, ScanStarted{Timeout: d, Find: true})
 	cams, others, err := c.t.Scan(ctx, d, match)
 	if err != nil {
 		return Camera{}, err
@@ -585,12 +601,12 @@ func (c *Client) find(ctx context.Context) (Camera, error) {
 	}
 	for _, cam := range cams {
 		if match(cam) {
-			c.emit(CameraFound{Camera: cam, Selected: true, Identified: true})
+			c.emitCtx(ctx, CameraFound{Camera: cam, Selected: true, Identified: true})
 			return cam, nil
 		}
 	}
 	if want == "" && len(cams) == 1 {
-		c.emit(CameraFound{Camera: cams[0], Selected: true})
+		c.emitCtx(ctx, CameraFound{Camera: cams[0], Selected: true})
 		return cams[0], nil
 	}
 	if len(cams) == 0 {

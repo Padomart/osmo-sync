@@ -115,6 +115,9 @@ func TestSyncAndJSON(t *testing.T) {
 			t.Fatalf("no time: %q", sc.Text())
 		}
 		types[m["type"].(string)]++
+		if m["type"] == "file_done" && (m["op_kind"] != "sync" || m["op_id"] == nil) {
+			t.Fatalf("no operation: %q", sc.Text())
+		}
 		if m["type"] == "state_changed" {
 			lastState = m["state"].(map[string]any)
 			continue

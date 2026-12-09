@@ -189,7 +189,14 @@ func (k *Control) stopAttempt() {
 // connect opens the link and waits for a first status that is not playback mode
 // (the camera leaves it after a media session; until then its status is not the one
 // to show). On failure nothing stays open.
+// ref is the control link's operation, which its events belong to.
+func (k *Control) ref() OpRef { return OpRef{OpID: k.id, OpKind: OpControl} }
+
+// emit sends e as an event of the control link.
+func (k *Control) emit(e Event) { k.c.emitAs(k.ref(), e) }
+
 func (k *Control) connect(ctx context.Context) error {
+	ctx = withOrigin(ctx, k.ref())
 	_, r, err := k.c.remote(ctx, true)
 	if err != nil {
 		return err
@@ -213,7 +220,7 @@ func (k *Control) connect(ctx context.Context) error {
 			}
 		}
 		if changed {
-			k.c.emit(StatusReport{Status: s})
+			k.emit(StatusReport{Status: s})
 		}
 	}
 	var gate sync.Mutex
@@ -273,7 +280,7 @@ func (k *Control) connect(ctx context.Context) error {
 			}
 			gate.Unlock()
 			if h != nil {
-				k.c.warn(fmt.Sprintf("the camera still reports playback mode %s after the media session", playbackWait))
+				k.emit(Warning{Message: fmt.Sprintf("the camera still reports playback mode %s after the media session", playbackWait)})
 				show(*h)
 			}
 		case <-ctx.Done():
@@ -294,7 +301,7 @@ func (k *Control) dropLink() {
 	}
 	wcancel()
 	<-wdone
-	k.c.closeRemote(r)
+	k.c.closeRemote(r, k.ref())
 }
 
 // dropped: the link went down on its own. A live control link is closed for good
@@ -382,7 +389,7 @@ func (k *Control) resume() {
 		case ctx.Err() != nil: // suspended again, or closed
 		case err != nil:
 			err = classify(err)
-			k.c.warn(fmt.Sprintf("could not reopen the control link: %v", err))
+			k.emit(Warning{Message: fmt.Sprintf("could not reopen the control link: %v", err)})
 			go k.closeFor(err) // closeFor waits for this attempt
 		default:
 			k.live()
@@ -547,7 +554,7 @@ func (k *Control) Photo(ctx context.Context) (CameraStatus, error) {
 			if !res.acked {
 				return res.st, res.unconfirmed(errors.New("photo: the camera's status did not show a capture"))
 			}
-			k.c.warn("the camera accepted the photo command, but its status did not show a capture; check the camera")
+			k.emit(Warning{Message: "the camera accepted the photo command, but its status did not show a capture; check the camera"})
 		}
 		return res.st, nil
 	})
@@ -563,8 +570,8 @@ func (k *Control) SetMode(ctx context.Context, mode CameraMode) (CameraStatus, e
 			return st, fmt.Errorf("mode %s cannot be selected by osmo-sync", mode)
 		}
 		if st.Mode == mode {
-			k.c.note(fmt.Sprintf("the camera is already in %s mode; nothing sent", mode))
-			k.c.emit(ControlDone{Command: "mode", Mode: mode.String(), Confirmed: true, Status: st})
+			k.emit(Note{Message: fmt.Sprintf("the camera is already in %s mode; nothing sent", mode)})
+			k.emit(ControlDone{Command: "mode", Mode: mode.String(), Confirmed: true, Status: st})
 			return st, nil
 		}
 		if st.Busy() {
@@ -612,7 +619,7 @@ func (k *Control) command(ctx context.Context, op string, fn func(CameraStatus, 
 	defer func() {
 		if err != nil {
 			err = classify(err)
-			k.c.emit(Failure{Op: op, Err: err.Error(), Kind: ErrorKind(err), Hint: Hint(err)})
+			k.emit(Failure{Op: op, Err: err.Error(), Kind: ErrorKind(err), Hint: Hint(err)})
 		}
 	}()
 	if err := k.usable(); err != nil {
@@ -659,9 +666,9 @@ func (k *Control) command(ctx context.Context, op string, fn func(CameraStatus, 
 		var grace <-chan time.Time
 		finish := func() (execResult, error) {
 			if res.confirmed && !res.acked {
-				k.c.note("the camera did not answer the command, but its status shows it took effect")
+				k.emit(Note{Message: "the camera did not answer the command, but its status shows it took effect"})
 			}
-			k.c.emit(ControlDone{Command: name, Mode: mode, Confirmed: res.confirmed, Status: res.st})
+			k.emit(ControlDone{Command: name, Mode: mode, Confirmed: res.confirmed, Status: res.st})
 			return res, nil
 		}
 		for {
@@ -671,7 +678,7 @@ func (k *Control) command(ctx context.Context, op string, fn func(CameraStatus, 
 				switch {
 				case err == nil:
 					res.acked = true
-					k.c.emit(ControlAcked{Command: name, Mode: mode})
+					k.emit(ControlAcked{Command: name, Mode: mode})
 				case errors.Is(err, ErrNoAnswer):
 					// The status decides (the A5P switches modes without answering).
 				default:

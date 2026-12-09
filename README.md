@@ -501,7 +501,7 @@ The CLI and the terminal UI are thin front ends over [`pkg/osmo`](pkg/osmo):
 - an open control link is suspended for a media operation and reopened afterwards; a session held
   with `Connect` keeps it suspended until `Disconnect` (see `Options.IdleDisconnect`);
 - progress as typed events on a channel (the same ones `--json` prints, see
-  [`docs/EVENTS.md`](docs/EVENTS.md));
+  [`docs/EVENTS.md`](docs/EVENTS.md)), each naming its operation (`osmo.OriginOf`);
 - errors that match sentinels such as `osmo.ErrWiFiJoin` with `errors.Is`, plus `osmo.ErrorKind` (a
   stable string) and `osmo.Hint` (advice for people);
 - Wi-Fi restored on success, error and cancellation;

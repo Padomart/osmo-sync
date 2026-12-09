@@ -468,3 +468,96 @@ func TestIdleDisconnect(t *testing.T) {
 		t.Errorf("events %s", types)
 	}
 }
+
+// Every event names its operation: an ApprovalNeeded of the control link and one of
+// a sync are told apart, and the events of the control link reopening after the
+// sync are the control link's.
+func TestEventsCarryOperation(t *testing.T) {
+	files, _ := a5pFiles(t)
+	c, _, rec := newClient(t, fast(osmotest.Camera{Files: files, Pair: osmo.Approved, ApprovalDelay: 20 * time.Millisecond}), nil)
+	k, err := c.OpenControl(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctlID := c.State().Op.ID
+	since := time.Date(2026, 12, 8, 0, 0, 0, 0, time.Local)
+	if _, err := c.Sync(ctx, osmo.SyncOptions{Dest: t.TempDir(), Since: since}); err != nil {
+		t.Fatal(err)
+	}
+	waitControl(t, k, osmo.ControlLive)
+	k.Close()
+	rec.stop()
+	var syncID uint64
+	var approvals []osmo.OpRef
+	inSync := false
+	for _, e := range rec.events() {
+		ref := osmo.OriginOf(e)
+		if _, ok := e.(osmo.StateChanged); ok {
+			continue
+		}
+		if ref.OpID == 0 {
+			t.Errorf("%s without an operation", e.Type())
+			continue
+		}
+		switch ref.OpKind {
+		case osmo.OpControl:
+			if ref.OpID != ctlID {
+				t.Errorf("%s: control id %d, want %d", e.Type(), ref.OpID, ctlID)
+			}
+		case osmo.OpSync:
+			if syncID == 0 {
+				syncID = ref.OpID
+			}
+			if ref.OpID != syncID || ref.OpID == ctlID {
+				t.Errorf("%s: sync id %d", e.Type(), ref.OpID)
+			}
+		default:
+			t.Errorf("%s from %s", e.Type(), ref.OpKind)
+		}
+		switch e.(type) {
+		case osmo.ApprovalNeeded:
+			approvals = append(approvals, ref)
+		case osmo.WiFiConnecting, osmo.FileDone, osmo.PullDone:
+			inSync = true
+			if ref.OpKind != osmo.OpSync {
+				t.Errorf("%s from %s", e.Type(), ref.OpKind)
+			}
+		case osmo.StatusReport:
+			if ref.OpKind != osmo.OpControl {
+				t.Errorf("status from %s", ref.OpKind)
+			}
+		}
+	}
+	if !inSync || len(approvals) != 2 || approvals[0].OpKind != osmo.OpControl || approvals[1].OpKind != osmo.OpSync {
+		t.Errorf("approvals %+v", approvals)
+	}
+}
+
+// A refused start has no operation id; its Failure still names the kind.
+func TestRefusedStartHasNoOperation(t *testing.T) {
+	var got []osmo.Event
+	c, ft, rec := newClient(t, osmotest.Camera{ListDelay: 200 * time.Millisecond}, nil)
+	errc := make(chan error, 1)
+	go func() { _, err := c.List(ctx, osmo.ListOptions{}); errc <- err }()
+	for c.State().Op == nil {
+		time.Sleep(time.Millisecond)
+	}
+	_ = ft
+	if _, err := c.Sync(ctx, osmo.SyncOptions{Dest: t.TempDir(), All: true}); !errors.Is(err, osmo.ErrBusy) {
+		t.Errorf("%v", err)
+	}
+	if err := <-errc; err != nil {
+		t.Fatal(err)
+	}
+	rec.stop()
+	got = rec.events()
+	for _, e := range got {
+		if f, ok := e.(osmo.Failure); ok && f.Op == "sync" {
+			// ErrBusy is returned without a Failure event; anything else must be this.
+			t.Errorf("failure %+v", f)
+		}
+		if r := osmo.OriginOf(e); r.OpID != 0 && r.OpKind != osmo.OpList {
+			t.Errorf("%s from %s", e.Type(), r.OpKind)
+		}
+	}
+}

@@ -51,6 +51,10 @@ func phaseOf(e osmo.Event) string {
 			return "Could not restore Wi-Fi: pick your network by hand"
 		}
 		return "Back on the usual Wi-Fi"
+	case osmo.RemoteConnecting:
+		return "Connecting to the camera as a Bluetooth remote…"
+	case osmo.RemoteConnected:
+		return "Connected over Bluetooth"
 	case osmo.ProbeListening:
 		return fmt.Sprintf("Listening to the camera for %s…", e.Duration)
 	}

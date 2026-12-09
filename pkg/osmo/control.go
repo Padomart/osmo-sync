@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Padomart/osmo-sync/internal/rsdk"
@@ -58,18 +59,139 @@ func ParseMode(name string) (CameraMode, error) {
 	return 0, fmt.Errorf("unknown mode %q", name)
 }
 
-// Record starts or stops a recording over Bluetooth (the camera's remote protocol,
-// no Wi-Fi). It reads the camera's status first and sends nothing if the command
-// does not fit: ErrAlreadyRecording, ErrNotRecording, ErrWrongMode (photo mode: use
-// Photo), ErrNoStorage, ErrCameraBusy (too hot), ErrCameraAsleep. Then it waits for
-// the camera to accept the command (ErrNotAcked) and for its status to show the
-// recording started or stopped (ErrNotConfirmed).
+// Control is an open control link with the camera (Client.OpenControl): Bluetooth
+// only, as a remote, under the control profile. While it is open the camera's status
+// is reported as StatusReport events, at the start and on every change, and its
+// commands can be sent one at a time. It holds the Client until Close.
 //
-// A recording goes on after Record returns, and after the program exits: nothing
-// stops it but Record(ctx, RecordStop) or the camera itself.
-func (c *Client) Record(ctx context.Context, action RecordAction) (CameraStatus, error) {
+// Closing it changes nothing on the camera: a recording goes on.
+type Control struct {
+	c      *Client
+	r      Remote
+	end    func()
+	cancel context.CancelFunc
+	done   chan struct{} // the status stream ended: link dropped, or Close
+	err    error         // why, set before done is closed
+
+	mu    sync.Mutex
+	last  CameraStatus
+	have  bool
+	first chan struct{}     // closed at the first status
+	sub   chan CameraStatus // the running command's, nil otherwise
+	cmd   sync.Mutex        // one command at a time
+	once  sync.Once
+}
+
+// OpenControl connects to the camera as a remote under the control profile and
+// waits for its first status. The first time, the camera asks the user to confirm on
+// its screen. It fails with ErrMediaConnected while connected over Wi-Fi.
+func (c *Client) OpenControl(ctx context.Context) (k *Control, err error) {
+	end, err := c.begin("control", &err)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			end()
+		}
+	}()
+	_, r, err := c.remote(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	wctx, cancel := context.WithCancel(context.Background())
+	k = &Control{c: c, r: r, end: end, cancel: cancel, done: make(chan struct{}), first: make(chan struct{})}
+	go k.watch(wctx)
+	select {
+	case <-k.first:
+		return k, nil
+	case <-k.done:
+		err = k.err
+	case <-time.After(statusWait):
+		err = withKind(ErrNoStatus, fmt.Errorf("no status from the camera within %s", statusWait))
+	case <-ctx.Done():
+		err = ctx.Err()
+	}
+	k.shut()
+	return nil, err
+}
+
+func (k *Control) watch(ctx context.Context) {
+	err := k.r.Watch(ctx, func(s CameraStatus) {
+		k.mu.Lock()
+		changed := !k.have || s != k.last
+		if !k.have {
+			close(k.first)
+		}
+		k.last, k.have = s, true
+		sub := k.sub
+		k.mu.Unlock()
+		if sub != nil {
+			select {
+			case sub <- s:
+			default:
+			}
+		}
+		if changed {
+			k.c.emit(StatusReport{Status: s})
+		}
+	})
+	if ctx.Err() != nil {
+		err = nil
+	} else if err == nil || errors.Is(err, context.Canceled) {
+		err = withKind(ErrCameraDisconnected, errors.New("the Bluetooth link to the camera dropped"))
+	}
+	k.err = err
+	close(k.done)
+}
+
+// Status is the camera's latest status.
+func (k *Control) Status() CameraStatus {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.last
+}
+
+// Done is closed when the link drops (Err says why) or Close is called.
+func (k *Control) Done() <-chan struct{} { return k.done }
+
+// Err is why the link ended; nil after Close.
+func (k *Control) Err() error {
+	select {
+	case <-k.done:
+		return k.err
+	default:
+		return nil
+	}
+}
+
+// Close disconnects and releases the Client. The camera keeps doing what it does.
+func (k *Control) Close() error {
+	k.shut()
+	return nil
+}
+
+func (k *Control) shut() {
+	k.once.Do(func() {
+		k.cancel()
+		k.c.closeRemote(k.r)
+		<-k.done
+		k.end()
+	})
+}
+
+// Record starts or stops a recording. It checks the camera's status first and sends
+// nothing if the command does not fit: ErrAlreadyRecording, ErrNotRecording,
+// ErrWrongMode (photo mode: use Photo), ErrNoStorage, ErrCameraBusy (capturing, too
+// hot), ErrCameraAsleep. Then it waits for the camera to accept the command
+// (ErrNotAcked) and for its status to show the recording started or stopped
+// (ErrNotConfirmed).
+//
+// A recording goes on after Record returns, after Close, and after the program
+// exits: nothing stops it but Record(ctx, RecordStop) or the camera itself.
+func (k *Control) Record(ctx context.Context, action RecordAction) (CameraStatus, error) {
 	name := "record_" + action.String()
-	return c.control(ctx, name, func(k *controller, st CameraStatus) (CameraStatus, error) {
+	return k.command(ctx, name, func(st CameraStatus, await awaitFunc) (CameraStatus, error) {
 		switch action {
 		case RecordStart:
 			switch {
@@ -91,16 +213,15 @@ func (c *Client) Record(ctx context.Context, action RecordAction) (CameraStatus,
 		default:
 			return st, fmt.Errorf("unknown record action %d", int(action))
 		}
-		if err := k.r.Record(k.ctx, action); err != nil {
+		if err := k.r.Record(ctx, action); err != nil {
 			return st, err
 		}
-		c.emit(ControlAcked{Command: name})
-		want := func(s CameraStatus) bool { return s.Recording == (action == RecordStart) }
-		got, ok, err := k.await(recordConfirm, want)
+		k.c.emit(ControlAcked{Command: name})
+		got, ok, err := await(recordConfirm, func(s CameraStatus) bool { return s.Recording == (action == RecordStart) })
 		if err != nil {
 			return got, err
 		}
-		c.emit(ControlDone{Command: name, Confirmed: ok, Status: got})
+		k.c.emit(ControlDone{Command: name, Confirmed: ok, Status: got})
 		if !ok {
 			return got, withKind(ErrNotConfirmed, fmt.Errorf("the camera accepted record %s, but its status still says %s after %s", action, got.State, recordConfirm))
 		}
@@ -108,13 +229,13 @@ func (c *Client) Record(ctx context.Context, action RecordAction) (CameraStatus,
 	})
 }
 
-// Photo takes a photo over Bluetooth. The camera must be in photo mode and not
-// capturing; otherwise nothing is sent (ErrWrongMode, ErrCameraBusy, ErrNoStorage,
-// ErrCameraAsleep). It waits for the camera to accept the command (ErrNotAcked).
-// A photo may leave no trace in the camera's status: if none is seen, a Warning is
-// emitted and ControlDone says Confirmed false, but Photo does not fail.
-func (c *Client) Photo(ctx context.Context) (CameraStatus, error) {
-	return c.control(ctx, "photo", func(k *controller, st CameraStatus) (CameraStatus, error) {
+// Photo takes a photo. The camera must be in photo mode and not capturing; otherwise
+// nothing is sent (ErrWrongMode, ErrCameraBusy, ErrNoStorage, ErrCameraAsleep). It
+// waits for the camera to accept the command (ErrNotAcked). A photo may leave no
+// trace in the camera's status: if none is seen, a Warning is emitted and
+// ControlDone says Confirmed false, but Photo does not fail.
+func (k *Control) Photo(ctx context.Context) (CameraStatus, error) {
+	return k.command(ctx, "photo", func(st CameraStatus, await awaitFunc) (CameraStatus, error) {
 		switch {
 		case st.Mode != ModePhoto:
 			return st, withKind(ErrWrongMode, fmt.Errorf("camera is not in photo mode (it is in %s mode)", st.Mode))
@@ -123,52 +244,51 @@ func (c *Client) Photo(ctx context.Context) (CameraStatus, error) {
 		case st.StorageFreeMB == 0 || st.PhotosLeft == 0:
 			return st, withKind(ErrNoStorage, errors.New("no space left for a photo"))
 		}
-		if err := k.r.Record(k.ctx, RecordStart); err != nil {
+		if err := k.r.Record(ctx, RecordStart); err != nil {
 			return st, err
 		}
-		c.emit(ControlAcked{Command: "photo"})
+		k.c.emit(ControlAcked{Command: "photo"})
 		before := st.PhotosLeft
-		got, ok, err := k.await(photoConfirm, func(s CameraStatus) bool {
+		got, ok, err := await(photoConfirm, func(s CameraStatus) bool {
 			return s.State == StateCapturing || s.PhotosLeft != before
 		})
 		if err != nil {
 			return got, err
 		}
 		if !ok {
-			c.warn("the camera accepted the photo command, but its status did not show a capture; check the camera")
+			k.c.warn("the camera accepted the photo command, but its status did not show a capture; check the camera")
 		}
-		c.emit(ControlDone{Command: "photo", Confirmed: ok, Status: got})
+		k.c.emit(ControlDone{Command: "photo", Confirmed: ok, Status: got})
 		return got, nil
 	})
 }
 
-// SetMode switches the camera's shooting mode over Bluetooth (SwitchableModes).
-// Nothing is sent if the camera is already in that mode (no error), or if it is
-// capturing (ErrCameraBusy) or asleep (ErrCameraAsleep). It waits for the camera to
-// accept the switch (ErrNotAcked) and for its status to show the mode
-// (ErrNotConfirmed).
-func (c *Client) SetMode(ctx context.Context, mode CameraMode) (CameraStatus, error) {
-	if !rsdk.Switchable(uint8(mode)) {
-		return CameraStatus{}, fmt.Errorf("mode %s cannot be selected by osmo-sync", mode)
-	}
-	return c.control(ctx, "mode", func(k *controller, st CameraStatus) (CameraStatus, error) {
+// SetMode switches the shooting mode (SwitchableModes). Nothing is sent if the
+// camera is already in that mode (no error), or if it is capturing (ErrCameraBusy)
+// or asleep (ErrCameraAsleep). It waits for the camera to accept the switch
+// (ErrNotAcked) and for its status to show the mode (ErrNotConfirmed).
+func (k *Control) SetMode(ctx context.Context, mode CameraMode) (CameraStatus, error) {
+	return k.command(ctx, "mode", func(st CameraStatus, await awaitFunc) (CameraStatus, error) {
+		if !rsdk.Switchable(uint8(mode)) {
+			return st, fmt.Errorf("mode %s cannot be selected by osmo-sync", mode)
+		}
 		if st.Mode == mode {
-			c.note(fmt.Sprintf("the camera is already in %s mode; nothing sent", mode))
-			c.emit(ControlDone{Command: "mode", Mode: mode.String(), Confirmed: true, Status: st})
+			k.c.note(fmt.Sprintf("the camera is already in %s mode; nothing sent", mode))
+			k.c.emit(ControlDone{Command: "mode", Mode: mode.String(), Confirmed: true, Status: st})
 			return st, nil
 		}
 		if st.Busy() {
 			return st, withKind(ErrCameraBusy, errors.New("the camera is capturing; stop the recording first"))
 		}
-		if err := k.r.SetMode(k.ctx, mode); err != nil {
+		if err := k.r.SetMode(ctx, mode); err != nil {
 			return st, err
 		}
-		c.emit(ControlAcked{Command: "mode", Mode: mode.String()})
-		got, ok, err := k.await(modeConfirm, func(s CameraStatus) bool { return s.Mode == mode })
+		k.c.emit(ControlAcked{Command: "mode", Mode: mode.String()})
+		got, ok, err := await(modeConfirm, func(s CameraStatus) bool { return s.Mode == mode })
 		if err != nil {
 			return got, err
 		}
-		c.emit(ControlDone{Command: "mode", Mode: mode.String(), Confirmed: ok, Status: got})
+		k.c.emit(ControlDone{Command: "mode", Mode: mode.String(), Confirmed: ok, Status: got})
 		if !ok {
 			return got, withKind(ErrNotConfirmed, fmt.Errorf("the camera accepted the switch, but is still in %s mode after %s", got.Mode, modeConfirm))
 		}
@@ -176,82 +296,92 @@ func (c *Client) SetMode(ctx context.Context, mode CameraMode) (CameraStatus, er
 	})
 }
 
-// control runs one control command on a remote link of its own, under the control
-// profile: read the status, then fn.
-func (c *Client) control(ctx context.Context, op string, fn func(*controller, CameraStatus) (CameraStatus, error)) (st CameraStatus, err error) {
-	end, err := c.begin(op, &err)
-	if err != nil {
-		return st, err
+// awaitFunc returns the first status from now on for which want holds (ok), or the
+// last one seen when timeout passes first (not ok).
+type awaitFunc func(timeout time.Duration, want func(CameraStatus) bool) (CameraStatus, bool, error)
+
+// command runs one command against the latest status; failures are classified and
+// reported as Failure events with op.
+func (k *Control) command(ctx context.Context, op string, fn func(CameraStatus, awaitFunc) (CameraStatus, error)) (st CameraStatus, err error) {
+	defer func() {
+		if err != nil {
+			err = classify(err)
+			k.c.emit(Failure{Op: op, Err: err.Error(), Kind: ErrorKind(err), Hint: Hint(err)})
+		}
+	}()
+	if !k.cmd.TryLock() {
+		return k.Status(), ErrBusy
 	}
-	defer end()
-	_, r, err := c.remote(ctx, true)
-	if err != nil {
-		return st, err
+	defer k.cmd.Unlock()
+	if err := k.Err(); err != nil {
+		return k.Status(), err
 	}
-	defer c.closeRemote(r)
-	k := watchStatus(ctx, r)
-	defer k.stop()
-	st, ok, err := k.await(statusWait, func(CameraStatus) bool { return true })
-	if err != nil {
-		return st, err
+	select {
+	case <-k.done:
+		return k.Status(), errors.New("the control link is closed")
+	default:
 	}
-	if !ok {
-		return st, withKind(ErrNoStatus, fmt.Errorf("no status from the camera within %s", statusWait))
-	}
-	c.emit(StatusReport{Status: st})
+	sub := make(chan CameraStatus, 256)
+	k.mu.Lock()
+	st = k.last
+	k.sub = sub
+	k.mu.Unlock()
+	defer func() {
+		k.mu.Lock()
+		k.sub = nil
+		k.mu.Unlock()
+	}()
 	if st.Asleep {
 		return st, withKind(ErrCameraAsleep, errors.New("the camera is asleep; wake it first"))
 	}
-	return fn(k, st)
-}
-
-// controller follows the camera's status while a command runs.
-type controller struct {
-	ctx    context.Context
-	r      Remote
-	cancel context.CancelFunc
-	ch     chan CameraStatus
-	done   chan error
-}
-
-func watchStatus(ctx context.Context, r Remote) *controller {
-	wctx, cancel := context.WithCancel(ctx)
-	k := &controller{ctx: ctx, r: r, cancel: cancel, ch: make(chan CameraStatus, 256), done: make(chan error, 1)}
-	go func() {
-		k.done <- r.Watch(wctx, func(s CameraStatus) {
+	await := func(timeout time.Duration, want func(CameraStatus) bool) (last CameraStatus, ok bool, err error) {
+		last = st
+		t := time.NewTimer(timeout)
+		defer t.Stop()
+		for {
 			select {
-			case k.ch <- s:
-			default: // only if nobody reads for two minutes
+			case s := <-sub:
+				last = s
+				if want(s) {
+					return s, true, nil
+				}
+			case <-t.C:
+				return last, false, nil
+			case <-k.done:
+				return last, false, k.err
+			case <-ctx.Done():
+				return last, false, ctx.Err()
 			}
-		})
-	}()
-	return k
-}
-
-func (k *controller) stop() { k.cancel() }
-
-// await returns the first status from now on for which want holds (ok), or the last
-// one seen when timeout passes first (not ok). It fails if the link drops or ctx
-// ends.
-func (k *controller) await(timeout time.Duration, want func(CameraStatus) bool) (last CameraStatus, ok bool, err error) {
-	t := time.NewTimer(timeout)
-	defer t.Stop()
-	for {
-		select {
-		case s := <-k.ch:
-			last = s
-			if want(s) {
-				return s, true, nil
-			}
-		case <-t.C:
-			return last, false, nil
-		case err := <-k.done:
-			if k.ctx.Err() != nil {
-				return last, false, k.ctx.Err()
-			}
-			return last, false, err
-		case <-k.ctx.Done():
-			return last, false, k.ctx.Err()
 		}
 	}
+	return fn(st, await)
+}
+
+// Record opens a control link, starts or stops a recording (Control.Record) and
+// closes the link. The recording goes on.
+func (c *Client) Record(ctx context.Context, action RecordAction) (CameraStatus, error) {
+	return c.once(ctx, func(k *Control) (CameraStatus, error) { return k.Record(ctx, action) })
+}
+
+// Photo opens a control link, takes a photo (Control.Photo) and closes the link.
+func (c *Client) Photo(ctx context.Context) (CameraStatus, error) {
+	return c.once(ctx, func(k *Control) (CameraStatus, error) { return k.Photo(ctx) })
+}
+
+// SetMode opens a control link, switches the mode (Control.SetMode) and closes the
+// link.
+func (c *Client) SetMode(ctx context.Context, mode CameraMode) (CameraStatus, error) {
+	if !rsdk.Switchable(uint8(mode)) {
+		return CameraStatus{}, fmt.Errorf("mode %s cannot be selected by osmo-sync", mode)
+	}
+	return c.once(ctx, func(k *Control) (CameraStatus, error) { return k.SetMode(ctx, mode) })
+}
+
+func (c *Client) once(ctx context.Context, fn func(*Control) (CameraStatus, error)) (CameraStatus, error) {
+	k, err := c.OpenControl(ctx)
+	if err != nil {
+		return CameraStatus{}, err
+	}
+	defer k.Close()
+	return fn(k)
 }

@@ -36,6 +36,7 @@ func Demo(scale float64) *Transport {
 		Files: osmo.DecodeDump(raw), Dump: raw, Proxies: true,
 		ScanDelay: d(1.2), WakeDelay: d(1.6), JoinDelay: d(3.5), OpenDelay: d(0.8),
 		ListDelay: d(1.5), RestoreDelay: d(1.5), BytesPerSec: rate,
+		RemoteDelay: d(1.2), StatusEvery: d(0.5), ModeSwitchTime: d(1.2), PhotoTime: d(1),
 	})
 }
 

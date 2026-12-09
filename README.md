@@ -150,9 +150,10 @@ signal: the UI waits for it (`Quitting when Wi-Fi is back.`).
 
 | screen              | what it does                                                                                                                                                 | keys                                                                                                                                  |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
-| Home                | status bar (camera, last sync, Wi-Fi) and the menu                                                                                                           | `↑↓`/`1`–`6`, `enter`, `q`                                                                                                            |
+| Home                | status bar (camera, last sync, Wi-Fi) and the menu                                                                                                           | `↑↓`/`1`–`7`, `enter`, `q`                                                                                                            |
 | Sync new files      | like `osmo-sync sync`; the first time it asks whether to take everything or start from a date                                                                | `a`, `d`, `esc` cancels                                                                                                               |
 | Browse camera files | connects and lists both storages: name, type (video/photo/series), storage, size, length, resolution and fps, `✓` if already downloaded. A series is one row | `↑↓`, `space` select, `a` all, `/` filter, `tab` storage, `→`/`←` open/close a series, `enter` download, `esc` leave (restores Wi-Fi) |
+| Camera control      | **changes the camera's state.** Bluetooth only: live status (mode, recording time, battery, space), record, photo and mode, as `record`, `photo` and `mode` do. Leaving never stops a recording | `r` record/stop, `p` photo, `m` mode, `esc` back |
 | Downloads           | file and overall progress, speed, ETA, files skipped and not finished                                                                                        | `esc` cancels                                                                                                                         |
 | Pair camera         | waits for the confirmation on the camera screen, with its timeout                                                                                            | `esc` cancels                                                                                                                         |
 | Settings            | destination folder, storage shown first, debug log (its path is shown on Home); saved in the config file                                                     | `tab`, `space`, `ctrl+s`                                                                                                              |
@@ -318,7 +319,8 @@ osmo-sync mode photo        switch the shooting mode
 osmo-sync mode --list       the modes osmo-sync can select
 ```
 
-They work like `status`: Bluetooth only, as a remote, confirmed on the camera screen the first time. Each
+The UI's **Camera control** screen does the same on keys, with the status live. They work like
+`status`: Bluetooth only, as a remote, confirmed on the camera screen the first time. Each
 reads the camera's status first and **sends nothing** if the command does not fit: `record start`
 while recording, `record stop` while not recording, `photo` outside photo mode or while capturing, a
 recording in photo mode, no space left, too hot, asleep. Then it waits for the camera to accept the
@@ -400,6 +402,8 @@ The CLI and the terminal UI are thin front ends over [`pkg/osmo`](pkg/osmo):
 
 - a `Client` with `Scan`, `Pair`, `Connect`/`Disconnect`, `Battery`, `List`, `Pull`, `Sync` and
   `Probe`, all cancellable through a `context.Context`;
+- over Bluetooth only: `Status`/`WatchStatus`, and `OpenControl` for a control link that reports the
+  status live and takes `Record`, `Photo` and `SetMode` (also on `Client`, one link per command);
 - progress as typed events on a channel (the same ones `--json` prints, see
   [`docs/EVENTS.md`](docs/EVENTS.md));
 - errors that match sentinels such as `osmo.ErrWiFiJoin` with `errors.Is`, plus `osmo.ErrorKind` (a

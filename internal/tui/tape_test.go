@@ -126,7 +126,7 @@ func TestDemoSettingsLocked(t *testing.T) {
 	m, _, dest := demoFixture(t)
 	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(80, 24))
 	waitFor(t, tm, "OsmoAction (demo)")
-	press(tm, "4")
+	press(tm, "5")
 	waitFor(t, tm, "demo: a temporary folder")
 	press(tm, "/", "x", "y", "space", "ctrl+s") // nothing to type into; space changes the storage
 	waitFor(t, tm, "Settings saved")

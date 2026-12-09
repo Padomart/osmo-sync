@@ -21,6 +21,7 @@ type printer struct {
 	announced   bool
 	watch       bool // print every camera status (status --watch)
 	control     bool // a control command: print the camera's status before it
+	shown       bool // that status is printed
 }
 
 func (p *printer) handle(e osmo.Event) {
@@ -119,7 +120,8 @@ func (p *printer) text(e osmo.Event) {
 		switch {
 		case p.watch:
 			p.line(false, "%s  %s", time.Now().Format("15:04:05"), e.Status.Summary())
-		case p.control:
+		case p.control && !p.shown:
+			p.shown = true
 			p.line(false, "  camera: %s", e.Status.Summary())
 		}
 	case osmo.ControlAcked:

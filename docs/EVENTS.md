@@ -100,8 +100,9 @@ Consumers should ignore unknown types and fields: new ones may be added.
 | `control_acked` [ControlAcked] | `command` (`record_start`, `record_stop`, `photo`, `mode`), `mode` (omitted; for `mode`) | the camera accepted a control command |
 | `control_done` [ControlDone] | `command`, `mode` (omitted), `confirmed` (bool: the status shows it took effect), `status` (CameraStatus) | the command is over; for a photo, `confirmed` may be false after a `warning` |
 
-`record`, `photo` and `mode` report the status they start from as `camera_status`, before anything is
-sent. A recording started with `record start` goes on after osmo-sync exits.
+`record`, `photo` and `mode` (and the UI's Camera control screen) report the camera's status as
+`camera_status` while their control link is open: the status they start from, before anything is sent,
+then every change. A recording started with `record start` goes on after osmo-sync exits.
 
 ### Connection
 

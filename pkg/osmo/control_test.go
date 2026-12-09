@@ -50,8 +50,8 @@ func TestRecordStartStop(t *testing.T) {
 	}
 	types := strings.Join(rec.stop(), " ")
 	for _, w := range []string{
-		"remote_connected camera_status control_acked control_done remote_disconnected",
-		"remote_connected camera_status remote_disconnected error",
+		"remote_connected camera_status control_acked camera_status control_done remote_disconnected",
+		"remote_connected camera_status error remote_disconnected",
 	} {
 		if !strings.Contains(types, w) {
 			t.Errorf("missing %q in %s", w, types)
@@ -214,5 +214,47 @@ func TestStatusLinkIsNotControl(t *testing.T) {
 	rec.stop()
 	if len(ft.Commands()) != 0 {
 		t.Errorf("commands %v", ft.Commands())
+	}
+}
+
+// One control link carries several commands; the client is held until Close.
+func TestOpenControl(t *testing.T) {
+	c, ft, rec := newClient(t, fast(osmotest.Camera{}), nil)
+	k, err := c.OpenControl(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k.Status().Mode != osmo.ModeVideo {
+		t.Errorf("status %+v", k.Status())
+	}
+	if _, err := c.Status(ctx); !errors.Is(err, osmo.ErrBusy) {
+		t.Errorf("status while control is open: %v", err)
+	}
+	steps := []func() error{
+		func() error { _, err := k.Record(ctx, osmo.RecordStart); return err },
+		func() error { _, err := k.Record(ctx, osmo.RecordStop); return err },
+		func() error { _, err := k.SetMode(ctx, osmo.ModePhoto); return err },
+		func() error { _, err := k.Photo(ctx); return err },
+	}
+	for i, step := range steps {
+		if err := step(); err != nil {
+			t.Fatalf("step %d: %v", i, err)
+		}
+	}
+	if err := k.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.Photo(ctx); err == nil {
+		t.Error("command after Close")
+	}
+	if _, err := c.Status(ctx); err != nil {
+		t.Errorf("status after Close: %v", err)
+	}
+	rec.stop()
+	if got := ft.Commands(); !slices.Equal(got, []string{"record start", "record stop", "mode photo", "record start"}) {
+		t.Errorf("commands %v", got)
+	}
+	if n := len(ft.RemoteConnections()); n != 2 || ft.RemotesOpen() != 0 {
+		t.Errorf("%d remote connections, %d open", n, ft.RemotesOpen())
 	}
 }

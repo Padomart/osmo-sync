@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -327,13 +328,18 @@ func TestShutter(t *testing.T) {
 // the error once, releases the client and the camera lock, and does not crash.
 func TestOpenControlFailsCleanly(t *testing.T) {
 	defer osmo.ShortenStatusWait(100 * time.Millisecond)()
-	c, ft, rec := newClient(t, fast(osmotest.Camera{NoStatus: true}), nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var links atomic.Int32
+	c, ft, rec := newClient(t, fast(osmotest.Camera{NoStatus: true}), func(e osmo.Event) {
+		if _, ok := e.(osmo.RemoteConnected); ok && links.Add(1) == 2 {
+			cancel() // the second link is up: cancel while waiting for its first status
+		}
+	})
 	if _, err := c.OpenControl(context.Background()); !errors.Is(err, osmo.ErrNoStatus) {
 		t.Fatalf("no status: %v", err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(30*time.Millisecond, cancel)
-	if _, err := c.OpenControl(ctx); !errors.Is(err, context.Canceled) {
+	if _, err := c.OpenControl(ctx); !errors.Is(err, context.Canceled) || links.Load() != 2 {
 		t.Fatalf("cancelled: %v", err)
 	}
 	if n := ft.RemotesOpen(); n != 0 {

@@ -82,14 +82,10 @@ func TestSyncAndJSON(t *testing.T) {
 	files, _, _ := osmotest.LoadDump("../../internal/manifest/testdata/a5p_series_41.bin")
 	for _, f := range files {
 		if f.Date() != "2026-12-08" {
-			p := filepath.Join(dest, f.Date(), f.Name)
-			os.MkdirAll(filepath.Dir(p), 0o755)
-			fh, err := os.Create(p) // sparse, of the right size
-			if err != nil {
+			// Sparse, of the right size: 18 GiB of these must not take the disk (NTFS).
+			if err := osmotest.Placeholder(filepath.Join(dest, f.Date(), f.Name), max(f.Size, f.SizeHint)); err != nil {
 				t.Fatal(err)
 			}
-			fh.Truncate(max(f.Size, f.SizeHint))
-			fh.Close()
 		}
 	}
 	// The first sync has no history to start from: an error with a hint, before Wi-Fi.

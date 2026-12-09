@@ -1,6 +1,7 @@
 package osmotest
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -86,7 +87,8 @@ func SeedDemo(dir string, t *Transport) (string, error) {
 
 	for _, f := range files {
 		if !f.Taken.After(through.Taken) {
-			if err := placeholder(osmo.LocalPath(dest, f), max(f.Size, f.SizeHint)); err != nil {
+			err := Placeholder(osmo.LocalPath(dest, f), max(f.Size, f.SizeHint))
+			if err != nil && !errors.Is(err, ErrNoSparse) { // without sparse files, big ones are left out
 				return "", fmt.Errorf("demo folder: %w", err)
 			}
 		}
@@ -94,8 +96,16 @@ func SeedDemo(dir string, t *Transport) (string, error) {
 	return dest, nil
 }
 
-// placeholder creates path with size bytes without writing them.
-func placeholder(path string, size int64) error {
+// ErrNoSparse: the file system cannot make the file sparse, and it is too big to
+// allocate for a test or a demo.
+var ErrNoSparse = errors.New("no sparse files on this file system")
+
+// Placeholder creates path (and its directory) as a file of size bytes without
+// writing them, so that it counts as downloaded. The file is sparse: on Unix a
+// truncated file is; on NTFS it is marked sparse first, otherwise Windows would
+// reserve the whole size on disk. Where that fails, a file over 64 MiB is removed
+// again and ErrNoSparse returned.
+func Placeholder(path string, size int64) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -103,10 +113,16 @@ func placeholder(path string, size int64) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
 	if err := makeSparse(f); err != nil && size > 64<<20 {
 		f.Close()
-		return os.Remove(path) // no sparse files here: do not fill the disk for a demo
+		if rmErr := os.Remove(path); rmErr != nil {
+			return rmErr
+		}
+		return fmt.Errorf("%s: %w (%v)", path, ErrNoSparse, err)
 	}
-	return f.Truncate(size)
+	if err := f.Truncate(size); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }

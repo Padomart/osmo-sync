@@ -23,6 +23,9 @@ jobs:
       - name: gofmt
         if: runner.os == 'Linux'
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - name: THIRD_PARTY_LICENSES_GO up to date
+        if: runner.os == 'Linux'
+        run: go run ./internal/tools/golicenses -check
       - name: go vet
         run: go vet ./...
       - name: go test -race

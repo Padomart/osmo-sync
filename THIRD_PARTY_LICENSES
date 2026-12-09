@@ -7,6 +7,9 @@ media-list format) comes from Osmosis, which in turn builds on dji-remote. No pr
 source code from either project is included, but osmo-sync does contain material
 copied from them, listed below. Their licenses are reproduced in full.
 
+The licenses of the Go modules compiled into the osmo-sync binaries are in
+THIRD_PARTY_LICENSES_GO.
+
 Material copied byte for byte
 -----------------------------
 

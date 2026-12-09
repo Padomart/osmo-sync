@@ -28,7 +28,10 @@ The protocol is described in `docs/PROTOCOL.md`; code comments refer to its sect
 gofmt -l . && go vet ./... && go test ./...
 GOOS=linux go build ./... && GOOS=windows go build ./...
 go build ./...   # macOS: native only, the Bluetooth backend needs cgo
+go run ./internal/tools/golicenses -check   # after go.mod changes: make licenses
 ```
+
+(`make check` runs all of these.)
 
 ## Layout
 
@@ -47,4 +50,5 @@ go build ./...   # macOS: native only, the Bluetooth backend needs cgo
 | `internal/pull` | planning and running a `pull` |
 | `internal/safety` | the outgoing-frame allowlist |
 | `internal/config` | identifier and per-camera credentials |
+| `internal/tools/golicenses` | generates `THIRD_PARTY_LICENSES_GO` (`make licenses`) |
 | `reference/` | local research checkouts, git-ignored, never committed |

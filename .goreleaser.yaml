@@ -32,7 +32,7 @@ archives:
     format_overrides:
       - goos: windows
         formats: [zip]
-    files: [README.md, LICENSE, THIRD_PARTY_LICENSES]
+    files: [README.md, LICENSE, THIRD_PARTY_LICENSES, THIRD_PARTY_LICENSES_GO]
 
 checksum:
   name_template: checksums.txt

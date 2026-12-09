@@ -81,11 +81,26 @@ type CameraStatus struct {
 	RecordTime    time.Duration `json:"record_time_ns"`
 	Battery       int           `json:"battery_percent"`
 	StorageFreeMB int           `json:"storage_free_mb"`
-	PhotosLeft    int           `json:"photos_left"`
-	TimeLeft      time.Duration `json:"time_left_ns"` // recording time left
-	Asleep        bool          `json:"asleep"`
+	// PhotosLeft and TimeLeft: the camera reports only the one for its mode (photos
+	// in photo mode, recording time in the others); the other is 0.
+	PhotosLeft int           `json:"photos_left"`
+	TimeLeft   time.Duration `json:"time_left_ns"` // recording time left
+	Asleep     bool          `json:"asleep"`
 	// Overheat: 0 normal, 1 warm (can record), 2 too hot to record, 3 shutting down.
 	Overheat int `json:"overheat"`
+}
+
+// CountsPhotos reports whether the camera counts what is left in photos (photo
+// mode) rather than in recording time.
+func (s CameraStatus) CountsPhotos() bool { return s.Mode == ModePhoto }
+
+// Left is what is left on the card in the mode's unit: "3013 photos" or
+// "0:21:14 of video".
+func (s CameraStatus) Left() string {
+	if s.CountsPhotos() {
+		return fmt.Sprintf("%d photos", s.PhotosLeft)
+	}
+	return Clock(s.TimeLeft) + " of video"
 }
 
 // Busy reports whether the camera is capturing (a recording, or a photo being taken)
@@ -93,7 +108,7 @@ type CameraStatus struct {
 func (s CameraStatus) Busy() bool { return s.State == StateCapturing || s.State == StatePreRecording }
 
 // Summary is a one-line description, e.g.
-// "video (4K 60fps), recording 0:01:05, battery 87%, 12345 MB free, 1:02:00 left".
+// "video, recording 0:01:05, battery 87%, 12345 MB free, 1:02:00 of video left".
 func (s CameraStatus) Summary() string {
 	var b strings.Builder
 	b.WriteString(s.ModeLabel())
@@ -107,12 +122,7 @@ func (s CameraStatus) Summary() string {
 	default:
 		b.WriteString(", " + strings.ReplaceAll(s.State.String(), "_", " "))
 	}
-	fmt.Fprintf(&b, ", battery %d%%, %d MB free", s.Battery, s.StorageFreeMB)
-	if s.Mode == ModePhoto {
-		fmt.Fprintf(&b, ", %d photos left", s.PhotosLeft)
-	} else {
-		fmt.Fprintf(&b, ", %s left", Clock(s.TimeLeft))
-	}
+	fmt.Fprintf(&b, ", battery %d%%, %d MB free, %s left", s.Battery, s.StorageFreeMB, s.Left())
 	if s.Overheat > 0 {
 		b.WriteString(", " + []string{"", "warm", "too hot to record", "overheating"}[min(s.Overheat, 3)])
 	}

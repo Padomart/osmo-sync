@@ -304,11 +304,11 @@ func TestStatus(t *testing.T) {
 	}
 	for _, w := range []string{
 		"connecting to the camera as a remote (first time: it asks for confirmation)...",
-		">>> Confirm the pairing request on the camera screen",
+		">>> Confirm on the camera screen: it shows the code ",
 		"mode:      video (4K 60fps)",
 		"state:     idle",
 		"battery:   87%",
-		"storage:   98000 MB free, 3:00:00 of video or 9000 photos left",
+		"storage:   98000 MB free, 3:00:00 of video left",
 	} {
 		if !strings.Contains(out, w) {
 			t.Errorf("missing %q in:\n%s", w, out)

@@ -68,8 +68,8 @@ Consumers should ignore unknown types and fields: new ones may be added.
 | `record_time_ns` | int | length of the current recording |
 | `battery_percent` | int | |
 | `storage_free_mb` | int | free space, MB |
-| `photos_left` | int | |
-| `time_left_ns` | int | recording time left |
+| `photos_left` | int | photos left; reported in photo mode only (0 in the others) |
+| `time_left_ns` | int | recording time left; reported outside photo mode only (0 in photo mode) |
 | `asleep` | bool | |
 | `overheat` | int | `0` normal, `1` warm, `2` too hot to record, `3` shutting down |
 
@@ -85,7 +85,7 @@ Consumers should ignore unknown types and fields: new ones may be added.
 | `scan_started` [ScanStarted] | `timeout_ns`, `find` (bool: looking for the one camera to use) | a Bluetooth scan begins |
 | `camera_found` [CameraFound] | `camera`, `selected` (bool: the camera that will be used), `identified` (bool: matched by model or name, not just the only one) | a camera is seen |
 | `pairing_started` [PairingStarted] | `identity` (`own identifier` or `shared identifier`), `explicit` (bool: `pair` command) | Bluetooth pairing and wake-up begin |
-| `pairing_approval_needed` [ApprovalNeeded] | `timeout_ns` | the user must confirm on the camera screen |
+| `pairing_approval_needed` [ApprovalNeeded] | `timeout_ns`, `code` (omitted; the number the camera shows, when connecting as a remote) | the user must confirm on the camera screen |
 | `paired` [Paired] | `camera`, `state` (`already_paired`, `approved`), `ssid` (omitted) | pairing concluded |
 | `battery` [BatteryRead] | `battery` | the battery was read |
 

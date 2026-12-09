@@ -2,17 +2,15 @@ package osmo
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"time"
 )
 
-// statusWait bounds how long Status waits for the camera's first status push, and
-// textWait how much longer for the mode text that comes with it.
-const (
-	statusWait = 5 * time.Second
-	textWait   = time.Second
-)
+// statusWait bounds how long Status waits for the camera's first status push.
+const statusWait = 5 * time.Second
 
 // remote opens the remote link to the camera: find it, then connect as a remote with
 // this install's identity, pairing (confirmed on the camera screen) if the camera
@@ -34,10 +32,15 @@ func (c *Client) remote(ctx context.Context) (Camera, Remote, error) {
 	}
 	pair := approved.IsZero()
 	c.emit(RemoteConnecting{Camera: cam, Pair: pair})
+	var code [2]byte
+	if _, err := rand.Read(code[:]); err != nil {
+		return Camera{}, nil, err
+	}
 	req := RemoteRequest{
 		DeviceID: devID, MAC: mac, Pair: pair, Note: c.note,
-		ApprovalNeeded: func(d time.Duration) { c.emit(ApprovalNeeded{Timeout: d}) },
+		Code: binary.LittleEndian.Uint16(code[:])%9999 + 1, // 1–9999: 0 would read as "no code"
 	}
+	req.ApprovalNeeded = func(d time.Duration) { c.emit(ApprovalNeeded{Timeout: d, Code: int(req.Code)}) }
 	r, err := c.t.Remote(ctx, cam, req)
 	if !pair && errors.Is(classify(err), ErrRemoteRejected) {
 		// The camera may have forgotten this remote: ask to pair it again.
@@ -85,18 +88,12 @@ func (c *Client) Status(ctx context.Context) (st CameraStatus, err error) {
 
 	wctx, cancel := context.WithTimeout(ctx, statusWait)
 	defer cancel()
-	var (
-		got   bool
-		first time.Time
-	)
-	// The watch ends through the cancelled context, once the status (and its mode
-	// text, or textWait without it) is in.
+	// The watch ends through the cancelled context at the first status push. (The
+	// mode text push, when a camera sends one, may come later; the A5P sends none.)
+	got := false
 	werr := r.Watch(wctx, func(s CameraStatus) {
 		if !got {
-			got, first = true, time.Now()
-		}
-		st = s
-		if s.ModeName != "" || time.Since(first) >= textWait {
+			got, st = true, s
 			cancel()
 		}
 	})

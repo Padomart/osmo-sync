@@ -289,15 +289,15 @@ osmo-sync sync                      # every time after that
 
 ```text
 $ osmo-sync status
-mode:      video (4K 60fps)
+mode:      video
 state:     idle
-battery:   87%
-storage:   98000 MB free, 3:00:00 of video or 9000 photos left
+battery:   25%
+storage:   12658 MB free, 0:21:14 of video left
 ```
 
 Bluetooth only, no Wi-Fi: osmo-sync connects to the camera as a remote, the way DJI's Bluetooth
 remotes do (a protocol of its own, separate from the one `sync` uses). **The first time, the camera asks
-you to confirm the remote on its screen.** `status` changes nothing on the camera. It does not run while
+you to confirm the remote on its screen**, showing the code osmo-sync prints. `status` changes nothing on the camera. It does not run while
 another command is connected to the camera over Wi-Fi.
 
 How many remotes the camera remembers, and whether pairing it with DJI Mimo or a DJI Mic makes it forget

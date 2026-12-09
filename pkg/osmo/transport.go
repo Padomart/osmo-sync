@@ -46,6 +46,9 @@ type RemoteRequest struct {
 	MAC      [6]byte
 	// Pair asks the camera to pair a new remote; otherwise to reconnect a known one.
 	Pair bool
+	// Code is the verification number sent with the request (0–9999); the camera
+	// shows it when it asks the user to confirm.
+	Code uint16
 	Note func(string)
 	// ApprovalNeeded is called once if the camera waits for the user to confirm on
 	// its screen, for up to timeout.

@@ -44,7 +44,7 @@ func init() {
 			}
 			a.say("state:     %s", state)
 			a.say("battery:   %d%%", st.Battery)
-			a.say("storage:   %d MB free, %s of video or %d photos left", st.StorageFreeMB, osmo.Clock(st.TimeLeft), st.PhotosLeft)
+			a.say("storage:   %d MB free, %s left", st.StorageFreeMB, st.Left())
 			if st.Overheat > 0 {
 				a.say("overheat:  level %d", st.Overheat)
 			}

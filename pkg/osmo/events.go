@@ -38,6 +38,9 @@ type PairingStarted struct {
 // waits up to Timeout.
 type ApprovalNeeded struct {
 	Timeout time.Duration `json:"timeout_ns"`
+	// Code is the number the camera shows with the request, when connecting as a
+	// remote (status); 0 otherwise.
+	Code int `json:"code,omitempty"`
 }
 
 // Paired: pairing concluded. SSID is the camera's Wi-Fi network; the password is

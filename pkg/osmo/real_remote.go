@@ -2,8 +2,6 @@ package osmo
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/binary"
 	"time"
 
 	"github.com/Padomart/osmo-sync/internal/ble"
@@ -26,11 +24,9 @@ func (t *realTransport) Remote(ctx context.Context, cam Camera, req RemoteReques
 	if err != nil {
 		return nil, err
 	}
-	var code [2]byte
-	_, _ = rand.Read(code[:])
 	s, err := rsdk.Connect(ctx, link, id, rsdk.ConnectOptions{
 		Pair:           req.Pair,
-		VerifyData:     binary.LittleEndian.Uint16(code[:]) % (rsdk.MaxVerifyData + 1),
+		VerifyData:     req.Code,
 		ApprovalNeeded: req.ApprovalNeeded,
 		Note:           say,
 	})

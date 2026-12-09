@@ -159,7 +159,7 @@ func TestStatusErrors(t *testing.T) {
 func TestCameraStatusSummaryAndJSON(t *testing.T) {
 	st := osmo.CameraStatus{Mode: osmo.ModeVideo, ModeCode: 1, ModeParams: "4K 60fps", State: osmo.StateCapturing, Recording: true,
 		RecordTime: 65 * time.Second, Battery: 87, StorageFreeMB: 12345, TimeLeft: 3720 * time.Second}
-	if got, want := st.Summary(), "video (4K 60fps), recording 0:01:05, battery 87%, 12345 MB free, 1:02:00 left"; got != want {
+	if got, want := st.Summary(), "video (4K 60fps), recording 0:01:05, battery 87%, 12345 MB free, 1:02:00 of video left"; got != want {
 		t.Errorf("summary %q", got)
 	}
 	ph := osmo.CameraStatus{Mode: osmo.ModePhoto, ModeCode: 5, State: osmo.StateIdle, Battery: 50, StorageFreeMB: 1, PhotosLeft: 10, Overheat: 2}

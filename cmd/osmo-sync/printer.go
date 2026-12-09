@@ -119,7 +119,11 @@ func (p *printer) text(e osmo.Event) {
 			p.line(false, "%s  %s", time.Now().Format("15:04:05"), e.Status.Summary())
 		}
 	case osmo.ApprovalNeeded:
-		p.line(false, "\n  >>> Confirm the pairing request on the camera screen (waiting up to %d s) <<<\n", int(e.Timeout.Seconds()))
+		if e.Code > 0 {
+			p.line(false, "\n  >>> Confirm on the camera screen: it shows the code %d (waiting up to %d s) <<<\n", e.Code, int(e.Timeout.Seconds()))
+		} else {
+			p.line(false, "\n  >>> Confirm the pairing request on the camera screen (waiting up to %d s) <<<\n", int(e.Timeout.Seconds()))
+		}
 	case osmo.WiFiConnecting:
 		p.line(false, "joining the camera's Wi-Fi %q on %s...", e.SSID, e.Interface)
 	case osmo.WiFiConnected:

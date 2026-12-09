@@ -635,6 +635,7 @@ and every cmd_type of the allowed frames and check that only the listed variatio
 | >4 GiB | the `14 <u64>` field matched `Content-Length` |
 | download | ~80 MiB/s, skip by name and size, `.part` resume |
 | deaf session | one occurrence; cause and defence in §4.8 |
+| R-SDK status | pairing with the code on the camera screen, then reconnection without a prompt; `1D/02` mode, state, battery, free space and photos / time left match the camera; no `1D/06`; `list` and `sync` right after `status` work as before (§10.6) |
 
 Not verified on the A5P: an SD card, a list longer than one page (45 files per storage), looping
 recordings, the Linux and Windows Wi-Fi backends.
@@ -678,8 +679,10 @@ config file (mode `0600`). They are masked as `xx` in `--debug` logs.
    one) · verify data u16 LE (random, ≤ 9999) · 4 reserved bytes.
 2. The camera answers (cmd_type `20`) with its device id and a result byte at offset 4.
 3. The camera then sends its own `00/19` request with verify mode `2` at offset 26 and the outcome at
-   offset 27: `0` accepted. When pairing, the camera first asks the user to confirm on its screen; the
-   request comes once they do (osmo-sync waits up to 40 s).
+   offset 27: `0` accepted. When pairing, the camera first asks the user to confirm on its screen,
+   showing the verify data from step 1 as a code; the request comes once they do (osmo-sync waits up
+   to 40 s, and prints the code). Verified on the A5P: a reconnection (mode 0) is accepted without a
+   prompt.
 4. We answer it with cmd_type `20` and the camera's sequence number: our device id, `00`, 4 zero bytes.
 5. We subscribe to the status pushes: `1D/05`, cmd_type `00`, `03 14 00 00 00 00` (push periodically
    and on change, at 2 Hz).
@@ -702,8 +705,8 @@ forget them, is not documented in any reference and has not been checked.
 | 5 | 2 | u16 LE recording time, seconds |
 | 13 | 2 | u16 LE timelapse duration |
 | 15 | 4 | u32 LE free space, MB |
-| 19 | 4 | u32 LE photos left |
-| 23 | 4 | u32 LE recording time left, seconds |
+| 19 | 4 | u32 LE photos left (photo mode only; 0 in the others, A5P) |
+| 23 | 4 | u32 LE recording time left, seconds (0 in photo mode, A5P) |
 | 28 | 1 | power: `00` on, `03` asleep |
 | 29 | 1 | the mode the camera is switching to |
 | 30 | 1 | overheat: `0` normal, `1` warm, `2` too hot to record, `3` shutting down |
@@ -712,7 +715,8 @@ forget them, is not documented in any reference and has not been checked.
 ### 10.4 Text push `1D/06` (46 bytes)
 
 `01` · length · mode name in 21 bytes (as the camera shows it, e.g. `VIDEO`) · `02` · length · mode
-parameters in 21 bytes (e.g. `4K 60fps`). Strings are padded with zeros.
+parameters in 21 bytes (e.g. `4K 60fps`). Strings are padded with zeros. **The A5P does not send it**
+(only `1D/02`, about every 0.5 s); osmo-sync decodes it if a camera does, but does not wait for it.
 
 ### 10.5 Mode codes
 
@@ -735,4 +739,4 @@ Bluetooth connection has been reported to drop the connection and to leave the c
 that the app cannot find. osmo-sync opens R-SDK on a Bluetooth connection of its own, without the
 `01 00` arm write and without answering DUML requests, closes it when the operation ends, and refuses
 to read the status while a Wi-Fi connection is open (`media_connected`). Whether `sync` works as before
-right after `status` is to be verified on the A5P.
+right after `status` works as before (verified on the A5P).

@@ -74,8 +74,23 @@ func (c *Client) closeRemote(r Remote) {
 // space left. It connects as a remote on a Bluetooth link of its own (no Wi-Fi); the
 // first time, the camera asks the user to confirm on its screen. It changes nothing
 // on the camera and must not be called while connected (ErrMediaConnected).
+//
+// With a control link open, Status is its latest status: no second link is opened
+// (ErrControlSuspended while it is suspended).
 func (c *Client) Status(ctx context.Context) (st CameraStatus, err error) {
-	end, err := c.begin("status", &err)
+	c.smu.Lock()
+	k, running := c.ctl, c.op
+	c.smu.Unlock()
+	if k != nil && running == nil {
+		if err := k.usable(); err != nil {
+			c.fail(OpStatus, err)
+			return k.Status(), err
+		}
+		st = k.Status()
+		c.emit(StatusReport{Status: st})
+		return st, nil
+	}
+	end, err := c.begin(OpStatus, &err)
 	if err != nil {
 		return st, err
 	}
@@ -112,9 +127,18 @@ func (c *Client) Status(ctx context.Context) (st CameraStatus, err error) {
 
 // WatchStatus reports the camera's status as StatusReport events, at the start and
 // whenever it changes, until ctx is cancelled (it then returns nil) or the link
-// drops. Like Status, it changes nothing on the camera.
+// drops. Like Status, it changes nothing on the camera. It fails with ErrBusy while a
+// control link is open: that reports the status itself.
 func (c *Client) WatchStatus(ctx context.Context) (err error) {
-	end, err := c.begin("status", &err)
+	c.smu.Lock()
+	k := c.ctl
+	c.smu.Unlock()
+	if k != nil {
+		err = withKind(ErrBusy, errors.New("a control link is open; it reports the camera's status"))
+		c.fail(OpStatus, err)
+		return err
+	}
+	end, err := c.begin(OpStatus, &err)
 	if err != nil {
 		return err
 	}

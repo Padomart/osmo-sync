@@ -41,15 +41,38 @@ func record(on func(osmo.Event)) *recorder {
 	return r
 }
 
-// stop ends recording and returns the event types in order.
+// stop ends recording and returns the event types in order, without the
+// state_changed ones (see states).
 func (r *recorder) stop() []string {
 	close(r.ch)
 	<-r.done
 	var types []string
 	for _, e := range r.evs {
-		types = append(types, e.Type())
+		if _, ok := e.(osmo.StateChanged); !ok {
+			types = append(types, e.Type())
+		}
 	}
 	return types
+}
+
+// events returns the events recorded so far.
+func (r *recorder) events() []osmo.Event {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]osmo.Event(nil), r.evs...)
+}
+
+// states returns the StateChanged snapshots recorded so far.
+func (r *recorder) states() []osmo.State {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []osmo.State
+	for _, e := range r.evs {
+		if sc, ok := e.(osmo.StateChanged); ok {
+			out = append(out, sc.State)
+		}
+	}
+	return out
 }
 
 func newClient(t *testing.T, cam osmotest.Camera, on func(osmo.Event)) (*osmo.Client, *osmotest.Transport, *recorder) {

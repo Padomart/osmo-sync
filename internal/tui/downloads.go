@@ -240,7 +240,7 @@ func (d *downloadsModel) view(m *Model, h int) string {
 			b.WriteString(okStyle.Render(doneMark+" Done.") + "\n")
 		}
 	}
-	if busy && m.onCamera {
+	if busy && m.onCamera() {
 		b.WriteString("\n" + dimStyle.Render(m.wrap("No internet until Wi-Fi is restored; Esc cancels and restores it.")) + "\n")
 	}
 	return b.String()

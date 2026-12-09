@@ -75,6 +75,9 @@ type Camera struct {
 	ControlIgnored    bool  // the camera accepts, but its status does not change
 	PhotoTime         time.Duration
 	ModeSwitchTime    time.Duration
+	// PlaybackExit is how long the camera's status keeps saying playback mode after
+	// a datalink session closed (it says so while one is open).
+	PlaybackExit time.Duration
 }
 
 // Transport is a fake osmo.Transport. Close it when done.
@@ -82,17 +85,27 @@ type Transport struct {
 	cam Camera
 	srv *httptest.Server
 
-	mu       sync.Mutex
-	onCamera bool
-	joins    int
-	restores int
-	sessions int
-	open     int
-	requests []string
-	remotes  []bool   // Pair of every remote connection the camera accepted
-	commands []string // control commands received: "record start", "mode video", …
-	remote   int      // remote links open
-	status   osmo.CameraStatus
+	mu        sync.Mutex
+	onCamera  bool
+	joins     int
+	restores  int
+	sessions  int
+	open      int
+	requests  []string
+	remotes   []bool   // Pair of every remote connection the camera accepted
+	commands  []string // control commands received: "record start", "mode video", …
+	remote    int      // remote links open
+	status    osmo.CameraStatus
+	before    osmo.CameraState // the state before playback mode
+	exitGen   int              // the playback exit to apply (a newer session cancels an older exit)
+	remoteErr error            // see SetRemoteErr
+}
+
+// SetRemoteErr makes the next remote connections fail with err (nil: succeed).
+func (t *Transport) SetRemoteErr(err error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.remoteErr = err
 }
 
 // New starts a fake camera.
@@ -304,6 +317,11 @@ func (t *Transport) Open(ctx context.Context, req osmo.OpenRequest) (osmo.Sessio
 	t.mu.Lock()
 	t.sessions++
 	t.open++
+	if t.status.State != osmo.StatePlayback {
+		t.before = t.status.State
+	}
+	t.status.State = osmo.StatePlayback
+	t.exitGen++
 	t.mu.Unlock()
 	return &session{t: t}, ctx.Err()
 }
@@ -365,6 +383,20 @@ func (s *session) Close() error {
 	if !s.closed {
 		s.closed = true
 		s.t.open--
+		t := s.t
+		gen := t.exitGen
+		leave := func() {
+			t.mu.Lock()
+			defer t.mu.Unlock()
+			if t.exitGen == gen && t.open == 0 && t.status.State == osmo.StatePlayback {
+				t.status.State = t.before
+			}
+		}
+		if t.cam.PlaybackExit > 0 {
+			time.AfterFunc(t.cam.PlaybackExit, leave)
+		} else {
+			defer func() { go leave() }() // after s.t.mu is released
+		}
 	}
 	return nil
 }
@@ -462,6 +494,12 @@ func (s *slow) Read(p []byte) (int, error) {
 func (t *Transport) Remote(ctx context.Context, cam osmo.Camera, req osmo.RemoteRequest) (osmo.Remote, error) {
 	if t.cam.RemoteErr != nil {
 		return nil, t.cam.RemoteErr
+	}
+	t.mu.Lock()
+	rerr := t.remoteErr
+	t.mu.Unlock()
+	if rerr != nil {
+		return nil, rerr
 	}
 	if t.OpenSessions() > 0 {
 		return nil, fmt.Errorf("fake camera: remote link opened while a datalink session is open")

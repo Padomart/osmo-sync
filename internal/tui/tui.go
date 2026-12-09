@@ -83,14 +83,11 @@ type Model struct {
 	settings      osmo.Settings
 	known         []osmo.KnownCamera
 
-	op        *operation
-	quitting  bool
-	onCamera  bool   // this computer is on the camera's Wi-Fi
-	phase     string // what the core is doing
-	approveBy time.Time
-	approveCd int   // the code the camera shows with the request, if any
-	err       error // shown under the current screen with its hint
-	notice    string
+	op       *operation
+	quitting bool
+	phase    string // what the core is doing
+	err      error  // shown under the current screen with its hint
+	notice   string
 
 	spinner spinner.Model
 	help    help.Model
@@ -285,7 +282,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.listen(), m.routeEvent(msg.e))
 	case opDoneMsg:
 		m.op = nil
-		m.approveBy = time.Time{}
 		m.known = m.client.Known()
 		if m.quitting {
 			return m, m.finishQuit()
@@ -303,16 +299,15 @@ func (m *Model) event(e osmo.Event) {
 	if p := phaseOf(e); p != "" {
 		m.phase = p
 	}
-	switch e := e.(type) {
-	case osmo.WiFiConnected:
-		m.onCamera = true
-	case osmo.WiFiRestored:
-		m.onCamera = e.Err != ""
-	case osmo.ApprovalNeeded:
-		m.approveBy, m.approveCd = time.Now().Add(e.Timeout), e.Code
-	case osmo.Paired, osmo.Failure, osmo.RemoteConnected:
-		m.approveBy = time.Time{}
+}
+
+// onCamera: this computer is (or may still be) on the camera's Wi-Fi.
+func (m *Model) onCamera() bool {
+	switch m.client.State().WiFi {
+	case osmo.WiFiStateCamera, osmo.WiFiStateRestoring, osmo.WiFiStateUnknown:
+		return true
 	}
+	return false
 }
 
 func (m *Model) routeEvent(e osmo.Event) tea.Cmd {
@@ -394,18 +389,18 @@ func (m *Model) render() string {
 	if m.notice != "" {
 		footer = append(footer, okStyle.Render(m.notice))
 	}
-	if !m.approveBy.IsZero() {
-		left := max(time.Until(m.approveBy).Round(time.Second), 0)
+	if op := m.client.State().Op; op != nil && op.Approval != nil && m.op != nil {
+		left := max(time.Until(op.Approval.Until).Round(time.Second), 0)
 		code := ""
-		if m.approveCd > 0 {
-			code = fmt.Sprintf(": it shows the code %d", m.approveCd)
+		if op.Approval.Code > 0 {
+			code = fmt.Sprintf(": it shows the code %d", op.Approval.Code)
 		}
 		footer = append(footer, warnStyle.Render(fmt.Sprintf("▶ Confirm the pairing request on the camera screen%s (%s left)", code, left)))
 	}
 	if m.err != nil {
 		footer = append(footer, m.errorView())
 	}
-	if m.quitting && (m.op != nil || m.onCamera) {
+	if m.quitting && (m.op != nil || m.onCamera()) {
 		footer = append(footer, m.spinner.View()+" "+orDefault(m.phase, "Stopping…")+" Quitting when Wi-Fi is back.")
 	} else if m.quitting {
 		footer = append(footer, "Quitting…")
@@ -480,7 +475,7 @@ func (m *Model) statusBar() string {
 		}
 	}
 	right := "Wi-Fi: usual"
-	if m.onCamera {
+	if m.onCamera() {
 		right = cameraWiFi.Render(" Wi-Fi: CAMERA, no internet ")
 	}
 	if m.logPath != "" {

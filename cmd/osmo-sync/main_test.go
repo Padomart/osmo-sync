@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"os"
@@ -396,5 +397,28 @@ func TestShutterCommand(t *testing.T) {
 	}
 	if got := strings.Join(ft.Commands(), ", "); got != "record start, record stop, mode photo, record start" {
 		t.Errorf("commands sent: %s", got)
+	}
+}
+
+// While another osmo-sync uses the camera, a command says so and sends nothing.
+func TestCameraBusyElsewhere(t *testing.T) {
+	ft := fakeCamera(t)
+	other := osmotest.New(osmotest.Camera{})
+	t.Cleanup(other.Close)
+	c, err := osmo.New(osmo.Options{Transport: other}) // the same config directory
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, err := c.OpenControl(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer k.Close()
+	out, errOut, code := runCLI(t, ft, "shutter")
+	if code != 1 || !strings.Contains(errOut, "camera is busy: another osmo-sync (PID") || !strings.Contains(errOut, "hint: Another osmo-sync") {
+		t.Errorf("exit %d\n%s\n%s", code, out, errOut)
+	}
+	if len(ft.Commands()) != 0 || len(ft.RemoteConnections()) != 0 {
+		t.Errorf("the camera was used: %v %v", ft.Commands(), ft.RemoteConnections())
 	}
 }

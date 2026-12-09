@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/Padomart/osmo-sync/internal/config"
 	"github.com/Padomart/osmo-sync/internal/download"
+	"github.com/Padomart/osmo-sync/internal/proclock"
 	"github.com/Padomart/osmo-sync/internal/pull"
 	"github.com/Padomart/osmo-sync/internal/safety"
 )
@@ -112,6 +114,12 @@ type Client struct {
 	log  *DebugLog
 
 	busy sync.Mutex // held by the running operation
+
+	// plock keeps other osmo-sync processes away from the camera: taken with busy,
+	// kept while connected (until Disconnect).
+	plockMu  sync.Mutex
+	plock    *proclock.Lock
+	opActive bool // an operation runs (it releases plock when it ends, if not connected)
 
 	mu   sync.Mutex // guards conn and writes to cfg
 	conn *connection
@@ -246,14 +254,58 @@ func (c *Client) begin(op string, err *error) (func(), error) {
 	if !c.busy.TryLock() {
 		return nil, ErrBusy
 	}
+	if lerr := c.lockProcess(); lerr != nil {
+		c.busy.Unlock()
+		*err = lerr
+		c.log.Logf("%s: error: %v", op, lerr)
+		c.emit(Failure{Op: op, Err: lerr.Error(), Kind: ErrorKind(lerr), Hint: Hint(lerr)})
+		return nil, lerr
+	}
 	return func() {
 		if *err != nil {
 			*err = classify(*err)
 			c.log.Logf("%s: error: %v", op, *err)
 			c.emit(Failure{Op: op, Err: (*err).Error(), Kind: ErrorKind(*err), Hint: Hint(*err)})
 		}
+		c.plockMu.Lock()
+		c.opActive = false
+		if !c.Connected() {
+			c.releaseLocked()
+		}
+		c.plockMu.Unlock()
 		c.busy.Unlock()
 	}, nil
+}
+
+// lockPath is the lock file shared by every osmo-sync using this config directory.
+func (c *Client) lockPath() string { return filepath.Join(filepath.Dir(c.cfg.Path()), "camera.lock") }
+
+// lockProcess takes the cross-process lock, unless this client holds it already.
+func (c *Client) lockProcess() error {
+	c.plockMu.Lock()
+	defer c.plockMu.Unlock()
+	if c.plock != nil {
+		c.opActive = true
+		return nil
+	}
+	l, err := proclock.Acquire(c.lockPath())
+	var held *proclock.HeldError
+	if errors.As(err, &held) {
+		return withKind(ErrInUse, fmt.Errorf("camera is busy: %w", held))
+	}
+	if err != nil {
+		return err
+	}
+	c.plock, c.opActive = l, true
+	return nil
+}
+
+// releaseLocked drops the cross-process lock; plockMu is held.
+func (c *Client) releaseLocked() {
+	if c.plock != nil {
+		c.plock.Release()
+		c.plock = nil
+	}
 }
 
 // Scan lists the DJI cameras seen within timeout (default Options.ScanTimeout).
@@ -506,6 +558,11 @@ func (c *Client) Disconnect() error {
 	}
 	err := c.teardown(conn)
 	c.emit(Disconnected{})
+	c.plockMu.Lock()
+	if !c.opActive { // else the running operation releases it when it ends
+		c.releaseLocked()
+	}
+	c.plockMu.Unlock()
 	return err
 }
 

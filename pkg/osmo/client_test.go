@@ -467,3 +467,47 @@ func TestSyncNewestOlderThanHistory(t *testing.T) {
 		}
 	})
 }
+
+// One osmo-sync at a time: a second client on the same config directory (as a second
+// process would be) gets "camera is busy" while the first is connected or controls
+// the camera, and the camera once it is done.
+func TestCameraLockedAcrossClients(t *testing.T) {
+	files, _ := a5pFiles(t)
+	c1, _, rec := newClient(t, osmotest.Camera{Files: files}, nil)
+	ft2 := osmotest.New(osmotest.Camera{})
+	t.Cleanup(ft2.Close)
+	c2, err := osmo.New(osmo.Options{Transport: ft2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	busy := func(what string) {
+		t.Helper()
+		_, err := c2.Status(context.Background())
+		if !errors.Is(err, osmo.ErrInUse) || osmo.ErrorKind(err) != "in_use" ||
+			!strings.Contains(err.Error(), "camera is busy") || !strings.Contains(err.Error(), fmt.Sprint(os.Getpid())) {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	if err := c1.Connect(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	busy("while connected")
+	if _, err := c1.List(context.Background(), osmo.ListOptions{}); err != nil { // the same client goes on
+		t.Fatal(err)
+	}
+	busy("after a list, still connected")
+	c1.Disconnect()
+	if _, err := c2.Status(context.Background()); err != nil {
+		t.Errorf("after disconnect: %v", err)
+	}
+	k, err := c1.OpenControl(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	busy("while controlling")
+	k.Close()
+	if _, err := c2.Status(context.Background()); err != nil {
+		t.Errorf("after close: %v", err)
+	}
+	rec.stop()
+}

@@ -50,6 +50,9 @@ var (
 	ErrNoSyncHistory = errors.New("no earlier sync with this camera")
 	// ErrBusy: another operation of the same Client is running.
 	ErrBusy = errors.New("another operation is running")
+	// ErrInUse: another osmo-sync process (or another Client on the same config
+	// directory) is using the camera; the error names its PID.
+	ErrInUse = errors.New("camera is busy")
 	// ErrNoRemoteReply: the camera did not answer the remote (status) connection.
 	ErrNoRemoteReply = errors.New("camera did not answer the remote connection")
 	// ErrRemoteRejected: the camera refused this install as a remote.
@@ -165,6 +168,7 @@ var kinds = []struct {
 	{ErrIncomplete, "incomplete", "Run the pull again: unfinished files resume from their .part files."},
 	{ErrNoSyncHistory, "no_sync_history", "This is the first sync with this camera: choose the date to start from, or take everything on the camera."},
 	{ErrBusy, "busy", "Wait for the running operation to finish or cancel it."},
+	{ErrInUse, "in_use", "Another osmo-sync (the terminal UI, or a command in another window) is using the camera. Let it finish or quit it, then try again."},
 	{ErrNoRemoteReply, "no_remote_reply", "Make sure no phone or remote is connected to the camera, then try again."},
 	{ErrRemoteRejected, "remote_rejected", "The connection was declined on the camera. Try again and confirm it on the camera screen."},
 	{ErrNoStatus, "no_status", "Wake the camera (press a button) and try again."},

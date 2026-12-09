@@ -24,7 +24,11 @@ The protocol is described in `docs/PROTOCOL.md`; code comments refer to its sect
   package, never `internal/` directly. The core never prints, exits or parses flags: it reports through
   events and returns typed errors (`docs/EVENTS.md` documents the JSON form; keep it in sync).
 - **OS-independent protocol code.** Only `internal/wifi` (per-OS backends behind `wifi.Backend`) and
-  small per-OS helpers (such as `internal/pull/free_*.go`) may contain OS-specific code. Config paths go
+  small per-OS helpers (such as `internal/pull/free_*.go`, `internal/proclock/lock_*.go`) may contain
+  OS-specific code.
+- **One process at a time.** Every `Client` operation holds `camera.lock` in the config directory
+  (`internal/proclock`, an OS file lock with the owner's PID) for its duration, and a Wi-Fi connection
+  until `Disconnect`; another osmo-sync gets `ErrInUse` ("camera is busy"). Config paths go
   through `os.UserConfigDir()`.
 - **One commit per task**, with a clear English message.
 
@@ -58,5 +62,6 @@ go run ./internal/tools/golicenses -check   # after go.mod changes: make license
 | `internal/pull` | planning and running a `pull` |
 | `internal/safety` | the outgoing-frame allowlist |
 | `internal/config` | identifier and per-camera credentials |
+| `internal/proclock` | the cross-process camera lock (flock / LockFileEx, PID inside) |
 | `internal/tools/golicenses` | generates `THIRD_PARTY_LICENSES_GO` (`make licenses`) |
 | `reference/` | local research checkouts, git-ignored, never committed |

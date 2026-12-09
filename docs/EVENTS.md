@@ -21,6 +21,26 @@ All other fields belong to the event. Conventions:
 
 Consumers should ignore unknown types and fields: new ones may be added.
 
+### Changes with Camera control
+
+What a consumer written against the earlier events must know:
+
+- **Renamed:** the result `session` prints every 5 s had `"command":"status"`; it is now
+  `"command":"session"`. `"command":"status"` is the result of the new `status` command (a
+  CameraStatus).
+- **`camera_status` comes many times.** `status` prints it once; `status --watch`, `shutter`, `record`,
+  `photo` and `mode` print it at the start and again on every change of the camera's status while their
+  Bluetooth link is open. Take the last one as the current state; the command's `result` holds the state
+  after the command.
+- **`shutter`'s result names what it did**: `action` is `take_photo`, `start_recording` or
+  `stop_recording`, next to `status`. Its `control_acked` and `control_done` carry the underlying
+  command (`photo`, `record_start` or `record_stop`).
+- **New events:** `remote_connecting`, `remote_connected`, `camera_status`, `remote_disconnected`,
+  `control_acked`, `control_done`. `pairing_approval_needed` gains `code` (omitted when pairing over
+  DUML).
+- **New error kinds:** `in_use` (another osmo-sync is using the camera) and the remote and control kinds
+  from `no_remote_reply` to `camera_asleep` (below).
+
 ## Objects used inside events
 
 **Camera**
@@ -192,17 +212,18 @@ A failed command prints an `error` object and exits with status 1, or 130 if it 
 | `not_enough_space` | the destination is too small |
 | `incomplete` | some files stalled; pull again to resume |
 | `no_sync_history` | `sync` without `--since` or `--all`, and no earlier sync with this camera |
-| `busy` | another operation was running |
+| `busy` | another operation of the same process was running |
+| `in_use` | another osmo-sync process is using the camera (`camera is busy`, with its PID); nothing was sent |
 | `no_remote_reply` | the camera did not answer the remote connection (`status`) |
 | `remote_rejected` | the remote connection was declined on the camera |
 | `no_status` | the camera accepted the remote but sent no status |
 | `media_connected` | `status` while connected over Wi-Fi; disconnect first |
-| `not_acked` | the camera did not answer a control command, or refused it |
+| `not_acked` | the camera did not answer a control command and its status did not change, or it refused the command |
 | `not_confirmed` | the camera accepted it, but its status did not change as expected |
 | `wrong_mode` | a photo outside photo mode, or a recording in photo mode (nothing sent) |
-| `camera_busy` | the camera is capturing, or too hot to record (nothing sent) |
+| `camera_busy` | the camera is capturing (also: `mode` while recording), or too hot to record (nothing sent) |
 | `no_storage` | no space left (nothing sent) |
-| `already_recording` | `record start` while recording (nothing sent) |
+| `already_recording` | `record start` while recording (nothing sent; `shutter` stops instead) |
 | `not_recording` | `record stop` while not recording (nothing sent) |
 | `camera_asleep` | the camera is asleep (nothing sent) |
 | `canceled` | interrupted (Ctrl-C) |

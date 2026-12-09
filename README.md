@@ -7,7 +7,8 @@ Wi-Fi, without DJI Mimo.
 
 osmo-sync wakes the camera over Bluetooth LE, moves your computer onto the camera's Wi-Fi for the
 duration of the download, sorts files into `YYYY-MM-DD` folders, and then puts your Wi-Fi back the way
-it was.
+it was. Over Bluetooth alone it can also show the camera's status and, on request, work its shutter and
+modes ([Camera control](#camera-control)).
 
 ![osmo-sync terminal UI](docs/tui.gif)
 
@@ -18,7 +19,11 @@ Not affiliated with or endorsed by DJI. DJI and Osmo are trademarks of SZ DJI Te
 ## Features
 
 - **Read-only by construction.** Every frame passes an allowlist right before it is sent; delete,
-  format, shoot and settings commands are refused in code.
+  format, shoot and settings commands are refused in code. Syncing and browsing can never change the
+  camera.
+- **Camera control over Bluetooth.** Live status, the shutter (photo or start/stop a recording) and
+  the shooting mode, without Wi-Fi: the only part of osmo-sync that changes the camera's state, behind
+  an allowlist profile of its own ([safety model](#safety-model)).
 - **Incremental.** Files already on disk with the same name and size are skipped; interrupted downloads
   resume from a `.part` file.
 - **Both storages.** SD card and internal storage, with paging for long lists.
@@ -30,6 +35,8 @@ Not affiliated with or endorsed by DJI. DJI and Osmo are trademarks of SZ DJI Te
 - **Wi-Fi restore** on exit, including after Ctrl-C.
 - **Terminal UI.** Run `osmo-sync` with no arguments to browse the camera, pick files and watch the
   downloads; the commands stay for scripts, with `--json` output.
+- **One osmo-sync at a time.** A second one (the UI and a command in another window) is told the
+  camera is busy instead of talking to it at the same time.
 - **Private by default.** The camera's Wi-Fi password, the names of your saved networks and the names of
   other Bluetooth devices never reach the output or the debug log.
 
@@ -148,12 +155,15 @@ While the computer is on the camera's Wi-Fi the status bar says `Wi-Fi: CAMERA, 
 put back when the operation ends, on errors, on Esc, and before the UI quits on `q`, Ctrl-C or a
 signal: the UI waits for it (`Quitting when Wi-Fi is back.`).
 
+The Home menu: `1` Sync new files, `2` Browse camera files, `3` Camera control, `4` Pair camera,
+`5` Settings, `6` Diagnostics (probe), `7` Quit.
+
 | screen              | what it does                                                                                                                                                 | keys                                                                                                                                  |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
 | Home                | status bar (camera, last sync, Wi-Fi) and the menu                                                                                                           | `↑↓`/`1`–`7`, `enter`, `q`                                                                                                            |
 | Sync new files      | like `osmo-sync sync`; the first time it asks whether to take everything or start from a date                                                                | `a`, `d`, `esc` cancels                                                                                                               |
 | Browse camera files | connects and lists both storages: name, type (video/photo/series), storage, size, length, resolution and fps, `✓` if already downloaded. A series is one row | `↑↓`, `space` select, `a` all, `/` filter, `tab` storage, `→`/`←` open/close a series, `enter` download, `esc` leave (restores Wi-Fi) |
-| Camera control      | **changes the camera's state.** Bluetooth only: live status (mode, recording time, battery, space); `space` is the shutter, like the camera's button: a photo in photo mode, else start or stop a recording (the key help says which). Leaving never stops a recording | `space` shutter, `m` mode, `esc` back |
+| Camera control      | **changes the camera's state** ([Camera control](#camera-control)). Bluetooth only: live status; `space` is the shutter (the key help says what it will do), `m` the mode. Leaving never stops a recording | `space` shutter, `m` mode, `esc` back                                                                                                 |
 | Downloads           | file and overall progress, speed, ETA, files skipped and not finished                                                                                        | `esc` cancels                                                                                                                         |
 | Pair camera         | waits for the confirmation on the camera screen, with its timeout                                                                                            | `esc` cancels                                                                                                                         |
 | Settings            | destination folder, storage shown first, debug log (its path is shown on Home); saved in the config file                                                     | `tab`, `space`, `ctrl+s`                                                                                                              |
@@ -162,6 +172,119 @@ signal: the UI waits for it (`Quitting when Wi-Fi is back.`).
 Errors appear under the screen with a hint. `q` quits from anywhere except while typing in a field,
 where Ctrl-C does. Settings are stored in the config file (see [Security and data](#security-and-data))
 and also give the commands their default `--dest`.
+
+## Camera control
+
+Everything else in osmo-sync only reads. **`shutter`, `record`, `photo`, `mode` and the UI's Camera
+control screen change the camera's state**; `status` only reads it. They use Bluetooth only, no Wi-Fi:
+osmo-sync connects to the camera as a remote, the way DJI's Bluetooth remotes do, with a protocol of its
+own (R-SDK, [`docs/PROTOCOL.md`](docs/PROTOCOL.md) §10), separate from the one `sync` uses.
+
+**The first time, the camera asks you to confirm the remote on its screen**, showing a code that
+osmo-sync prints too. After that it reconnects without asking. The remote's identity (a random device
+id and a made-up MAC) is created on first use and kept in the config file.
+
+### Status
+
+```text
+$ osmo-sync status
+mode:      video
+state:     idle
+battery:   25%
+storage:   12658 MB free, 0:21:14 of video left
+```
+
+`status --watch` prints a line whenever something changes (`14:49:06  photo, idle, battery 24%, 12658
+MB free, 3013 photos left`), until Ctrl-C. The camera reports what is left in the unit of its mode:
+photos in photo mode, recording time in the others.
+
+### Shutter, record, photo, mode
+
+```text
+osmo-sync shutter           what the camera's button does now: a photo in photo mode,
+                            else start a recording, or stop the running one
+osmo-sync record start      start a recording
+osmo-sync record stop       stop it
+osmo-sync photo             take a photo (photo mode only)
+osmo-sync mode photo        switch the shooting mode
+osmo-sync mode --list       the modes osmo-sync can select
+```
+
+In the UI, **Camera control** (`3` on Home) shows the status live; `space` is the shutter, and the key
+help says what it will do (`space take photo`, `space start recording`, `space stop recording`); `m`
+picks the mode.
+
+Each command reads the camera's status first and **sends nothing** if it does not fit:
+
+| command                  | refused when                                                                                  |
+| ------------------------ | --------------------------------------------------------------------------------------------- |
+| `record start`, shutter  | already recording; photo mode (for `record start`); capturing; too hot; no space; asleep      |
+| `record stop`, shutter   | not recording; asleep                                                                         |
+| `photo`, shutter         | not in photo mode (for `photo`); capturing; no space or no photos left; asleep                |
+| `mode`                   | recording or capturing; asleep; a mode not on the list. Already in that mode: nothing to do   |
+
+Then it waits for the camera's answer and for its status to show the result (recording or not, the new
+mode, a photo). The status decides: the Action 5 Pro switches modes without answering, so a switch the
+status shows counts as done. A photo may leave no trace in the status; then osmo-sync warns instead of
+failing. Errors have stable kinds for scripts (`already_recording`, `wrong_mode`, `not_acked`, …, see
+[`docs/EVENTS.md`](docs/EVENTS.md)).
+
+**A recording goes on after osmo-sync exits**, also after Ctrl-C, an error, or leaving the UI screen:
+nothing stops it but `record stop`, the shutter, or the camera itself. osmo-sync says so whenever it
+leaves a recording running.
+
+Modes osmo-sync can select (`mode --list`); live streaming, webcam (UVC) and subject tracking are not
+selectable:
+
+| mode          | on the Action 5 Pro          |
+| ------------- | ---------------------------- |
+| `video`       | pending hardware check       |
+| `photo`       | pending hardware check       |
+| `slow_motion` | pending hardware check       |
+| `timelapse`   | pending hardware check       |
+| `hyperlapse`  | pending hardware check       |
+| `supernight`  | pending hardware check (low-light video) |
+
+### Safety model
+
+Every frame osmo-sync sends passes an allowlist (`internal/safety`) right before it is written, under
+one of three profiles. A profile is fixed by the command, not by flags:
+
+| profile     | used by                                                         | may send                                                                                                                                                                                      |
+| ----------- | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| read-only   | `scan`, `pair`, `list`, `pull`, `sync`, `probe`, `session`, UI Sync and Browse | the DUML frames of pairing, wake, Wi-Fi credentials, the datalink and the media list ([`docs/PROTOCOL.md`](docs/PROTOCOL.md) §8). No remote-protocol (R-SDK) frame at all |
+| status      | `status`, `status --watch`                                      | three R-SDK frames: the connection request, the answer to the camera's verdict, the status subscription                                                                                       |
+| control     | `shutter`, `record`, `photo`, `mode`, UI Camera control         | the status frames, plus exactly two templates: record start or stop, and a switch to one of the modes above. Both must be answered by the camera (cmd type `02`)                            |
+
+Each allowed frame is an exact template: command, cmd type, length and every payload byte, with this
+install's remote identity where the payload carries it. The tests change every byte of every allowed
+frame and check that nothing else passes.
+
+**Never sent, under any profile:** delete (`0x00/0x28`), format, factory reset, firmware, Wi-Fi or
+network settings, camera parameters (resolution, frame rate, bitrate, colour), GPS, sleep and wake, key
+reports, live streaming or webcam modes. The HTTP client only sends `GET`/`HEAD` to `/v2`, so files on
+the camera are never deleted.
+
+### Tested on the Action 5 Pro
+
+| what                                                                 | result                                       |
+| -------------------------------------------------------------------- | -------------------------------------------- |
+| first connection: confirmation with a code on the camera screen       | works; later connections need none           |
+| status: mode, state, battery, free space, photos / time left           | match the camera                             |
+| `list` and `sync` right after `status`                               | work as before                               |
+| record start                                                         | works; the camera answers                    |
+| mode switch                                                          | switches; the camera does not answer         |
+| record stop, photo, `shutter`, and each of the six modes             | pending hardware check                       |
+
+### Known risks
+
+- **How many remotes the camera remembers**, and whether pairing it with DJI Mimo or a DJI Mic makes
+  it forget this one, is not known. If it forgets, the next connection asks for confirmation again
+  (osmo-sync retries as a new remote by itself).
+- **Do not use DJI Mimo or another remote at the same time.** A phone connected to the camera can keep
+  it from answering (`no_remote_reply`).
+- **One link at a time.** The remote link never runs alongside the Wi-Fi connection of `sync` or Browse
+  (`media_connected`), and one osmo-sync at a time talks to the camera (`in_use`).
 
 ## CLI reference
 
@@ -180,11 +303,11 @@ Global flags can go before or after the command name.
 | [`list`](#list)                 | lists the files on the SD card and internal storage                       | camera's |
 | [`pull`](#pull)                 | downloads what is not on disk yet                                         | camera's |
 | [`sync`](#sync)                 | downloads what is new since the last sync, and remembers where it stopped | camera's |
-| [`status`](#status)             | the camera's mode, recording, battery and space, over Bluetooth           | no       |
-| [`shutter`](#control-shutter-record-photo-mode) | like the camera's button: photo, or start/stop a recording | no |
-| [`record`](#control-shutter-record-photo-mode) | starts or stops a recording, over Bluetooth                        | no       |
-| [`photo`](#control-shutter-record-photo-mode)  | takes a photo, over Bluetooth                                      | no       |
-| [`mode`](#control-shutter-record-photo-mode)   | switches the shooting mode, over Bluetooth                         | no       |
+| [`status`](#status-shutter-record-photo-mode)             | the camera's mode, recording, battery and space, over Bluetooth           | no       |
+| [`shutter`](#status-shutter-record-photo-mode) | like the camera's button: photo, or start/stop a recording | no |
+| [`record`](#status-shutter-record-photo-mode) | starts or stops a recording, over Bluetooth                        | no       |
+| [`photo`](#status-shutter-record-photo-mode)  | takes a photo, over Bluetooth                                      | no       |
+| [`mode`](#status-shutter-record-photo-mode)   | switches the shooting mode, over Bluetooth                         | no       |
 | [`probe`](#probe-and-session)   | diagnostics: Bluetooth only                                               | no       |
 | [`session`](#probe-and-session) | diagnostics: the whole path up to playback mode, without downloading      | camera's |
 | [`licenses`](#licenses)         | prints the license of osmo-sync and those of the code compiled into it    | no       |
@@ -285,57 +408,15 @@ osmo-sync sync --all                # or: everything on the camera
 osmo-sync sync                      # every time after that
 ```
 
-### `status`
+### `status`, `shutter`, `record`, `photo`, `mode`
 
-| flag          | default |                                                    |
-| ------------- | ------- | -------------------------------------------------- |
-| `--timeout D` | `15s`   | how long to look for the camera                    |
-| `--watch`     | off     | keep printing the status as it changes, until Ctrl-C |
+Bluetooth only; see [Camera control](#camera-control).
 
-```text
-$ osmo-sync status
-mode:      video
-state:     idle
-battery:   25%
-storage:   12658 MB free, 0:21:14 of video left
-```
-
-Bluetooth only, no Wi-Fi: osmo-sync connects to the camera as a remote, the way DJI's Bluetooth
-remotes do (a protocol of its own, separate from the one `sync` uses). **The first time, the camera asks
-you to confirm the remote on its screen**, showing the code osmo-sync prints. `status` changes nothing on the camera. It does not run while
-another command is connected to the camera over Wi-Fi.
-
-How many remotes the camera remembers, and whether pairing it with DJI Mimo or a DJI Mic makes it forget
-this one, is not known. If that happens, the next `status` asks for confirmation again.
-
-### Control: `shutter`, `record`, `photo`, `mode`
-
-**These commands change the camera's state.** Everything else in osmo-sync only reads.
-
-```text
-osmo-sync shutter           what the camera's button does now: a photo in photo mode,
-                            else start a recording, or stop the running one
-osmo-sync record start      start a recording
-osmo-sync record stop       stop it
-osmo-sync photo             take a photo (photo mode only)
-osmo-sync mode photo        switch the shooting mode
-osmo-sync mode --list       the modes osmo-sync can select
-```
-
-The UI's **Camera control** screen does the same with the status live: `space` is the shutter and
-`m` picks the mode. They work like
-`status`: Bluetooth only, as a remote, confirmed on the camera screen the first time. Each
-reads the camera's status first and **sends nothing** if the command does not fit: `record start`
-while recording, `record stop` while not recording, `photo` outside photo mode or while capturing, a
-recording in photo mode, no space left, too hot, asleep (`shutter` makes the same checks for what it
-does). Then it waits for the camera to accept the
-command and for its status to show the result (`--timeout D` is how long to look for the camera).
-
-**A recording goes on after osmo-sync exits**, also after Ctrl-C or an error: nothing stops it but
-`osmo-sync record stop` or the camera itself. osmo-sync says so whenever it leaves a recording running.
-
-Modes: `video`, `photo`, `slow_motion`, `timelapse`, `hyperlapse`, `supernight` (low-light video). Live
-streaming and webcam (UVC) are not selectable.
+| command                          | flag          | default |                                                       |
+| -------------------------------- | ------------- | ------- | ----------------------------------------------------- |
+| all                              | `--timeout D` | `15s`   | how long to look for the camera                       |
+| `status`                         | `--watch`     | off     | keep printing the status as it changes, until Ctrl-C  |
+| `mode`                           | `--list`      | off     | list the modes osmo-sync can select; no camera needed |
 
 ### `probe` and `session`
 
@@ -399,6 +480,9 @@ Durations (`D`) are written like `8s`, `90s` or `2m`.
 5. **Download.** Files come over plain HTTP from the camera, with `Range` resume.
 6. **Cleanup.** It leaves playback mode, drops the camera network and restores your Wi-Fi.
 
+[Camera control](#camera-control) takes another path: a Bluetooth link of its own on which osmo-sync
+speaks the camera's remote protocol, never alongside the Wi-Fi steps above.
+
 The details, frame formats and constants are in [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
 
 ## Using it as a Go library
@@ -408,7 +492,8 @@ The CLI and the terminal UI are thin front ends over [`pkg/osmo`](pkg/osmo):
 - a `Client` with `Scan`, `Pair`, `Connect`/`Disconnect`, `Battery`, `List`, `Pull`, `Sync` and
   `Probe`, all cancellable through a `context.Context`;
 - over Bluetooth only: `Status`/`WatchStatus`, and `OpenControl` for a control link that reports the
-  status live and takes `Record`, `Photo` and `SetMode` (also on `Client`, one link per command);
+  status live and takes `Shutter`, `Record`, `Photo` and `SetMode` (also on `Client`, one link per
+  command);
 - progress as typed events on a channel (the same ones `--json` prints, see
   [`docs/EVENTS.md`](docs/EVENTS.md));
 - errors that match sentinels such as `osmo.ErrWiFiJoin` with `errors.Is`, plus `osmo.ErrorKind` (a
@@ -480,16 +565,14 @@ To use it in your module: `go get github.com/Padomart/osmo-sync/pkg/osmo`.
 
 ## Security and data
 
-- **Read-only.** Every frame goes through an allowlist (`internal/safety`) right before it is sent.
-  Delete, format, shoot and settings commands are blocked in code, even if one were built by mistake.
-  `status` uses the camera's remote protocol under a profile of its own that allows only the
-  connection and the status subscription. Only `shutter`, `record`, `photo` and `mode` use the control profile,
-  which adds exactly two frame templates: start or stop a recording, and switch to one of the listed
-  modes. Nothing on either list deletes, formats, resets, updates firmware or touches Wi-Fi or network
-  settings. `scan`, `pair`, `list`, `pull` and `sync` cannot send remote-protocol frames at all
-  (`docs/PROTOCOL.md` §8.1).
+- **Read-only, except Camera control.** Every frame goes through an allowlist (`internal/safety`)
+  right before it is sent, under a profile fixed by the command: see the [safety model](#safety-model).
+  Delete, format, settings and network commands are blocked in code, even if one were built by mistake.
   The HTTP client can only send `GET`/`HEAD` to `/v2`. Files on the camera are **never deleted** after
   downloading.
+- **One at a time.** While an osmo-sync talks to the camera it holds `camera.lock` in the config
+  directory (an OS file lock holding its PID; the OS drops it when the process ends, also on a crash).
+  Another osmo-sync gets `camera is busy: another osmo-sync (PID …) is using the camera`.
 - **Config.** `osmo-sync/config.json` in the user config directory, mode `0600`, directory `0700`:
   - macOS: `~/Library/Application Support/osmo-sync/`
   - Linux: `$XDG_CONFIG_HOME/osmo-sync/` (usually `~/.config/osmo-sync/`)
@@ -555,6 +638,9 @@ To use it in your module: `go get github.com/Padomart/osmo-sync/pkg/osmo`.
 | `automatic Wi-Fi switching is not implemented on this OS` | only macOS, Linux (NetworkManager) and Windows are supported                                                                                                                                                                                  |
 | a download did not finish                                 | run `osmo-sync pull` again: it resumes from the `.part` file                                                                                                                                                                                  |
 | `the camera did not answer the list request`              | run it again. If it keeps happening, turn the camera off and on                                                                                                                                                                               |
+| `camera is busy: another osmo-sync (PID …)`               | another osmo-sync (the UI, or a command in another window) is using the camera: let it finish or quit it                                                                                                                                     |
+| `camera did not answer the remote connection`             | disconnect DJI Mimo or any other remote from the camera, wake the camera, try again                                                                                                                                                           |
+| the camera asks to confirm a remote again                     | it forgot this one (see [Known risks](#known-risks)); confirm it                                                                                                                                                                              |
 
 When reporting a problem, run with `--debug` and attach the log: its path is printed when the command
 ends (in the UI, on Home and when it quits).

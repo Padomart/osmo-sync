@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -271,6 +272,20 @@ func TestConnectFailures(t *testing.T) {
 
 // R-SDK starts a recording with 0x00 and stops it with 0x01, the other way round
 // from DUML: the names carry it.
+// The worked example in docs/PROTOCOL.md §10.1.
+func TestDocExample(t *testing.T) {
+	b, err := Frame{CmdType: CmdNoResponse, Seq: 1, CmdSet: SetCamera, CmdID: IDSubscribe, Payload: Subscribe()}.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := fmt.Sprintf("% x", b), "aa 18 00 00 00 00 00 00 01 00 51 1e 1d 05 03 14 00 00 00 00 5a ed 8f a5"; got != want {
+		t.Errorf("frame\n got %s\nwant %s", got, want)
+	}
+	if CRC16(b[:10]) != 0x1E51 || CRC32(b[:20]) != 0xA58FED5A {
+		t.Errorf("CRCs %04x %08x", CRC16(b[:10]), CRC32(b[:20]))
+	}
+}
+
 func TestControlEncoding(t *testing.T) {
 	id := Identity{DeviceID: 0x0A0B0C0D}
 	if got := hex.EncodeToString(Record(id, RecordCtrlStart)); got != "0d0c0b0a0000000000" {

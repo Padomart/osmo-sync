@@ -54,3 +54,10 @@ func ShortenResumeWaits(playback, pause time.Duration) (restore func()) {
 	playbackWait, reopenPause = playback, pause
 	return func() { playbackWait, reopenPause = p, r }
 }
+
+// ShortenCacheStat makes State look at the status cache files at once.
+func ShortenCacheStat() (restore func()) {
+	s := cacheStat
+	cacheStat = 0
+	return func() { cacheStat = s }
+}

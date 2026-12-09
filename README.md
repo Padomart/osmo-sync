@@ -588,7 +588,10 @@ To use it in your module: `go get github.com/Padomart/osmo-sync/pkg/osmo`.
   ended, and the random identity `status` uses as a remote (a device id and a made-up MAC; masked in
   debug logs). `OSMO_SYNC_CONFIG_DIR`
   overrides the directory. A config from an older version in `~/.config/osmo-sync/` is moved to the new
-  location on first run, so the camera keeps recognising this computer.
+  location on first run, so the camera keeps recognising this computer. Next to it, `status/<camera
+  id>.json` (also `0600`) keeps each camera's last status (mode, recording, battery, space, when it was
+  seen), so the UI can show it while no link is open and a sync is refused while a recording seen in
+  the last minute may still run.
 
 - **Wi-Fi password.** Never written to the output or the debug log: frames that carry it are masked in
   the hex dumps.

@@ -140,8 +140,9 @@ type Client struct {
 	emitMu  sync.Mutex
 	stmu    sync.Mutex
 	state   State
-	ctlOp   *Operation // the control link's operation, while it is open
-	mediaOp *Operation // the running operation's, in State
+	cache   *statusCache // each camera's last status, on disk
+	ctlOp   *Operation   // the control link's operation, while it is open
+	mediaOp *Operation   // the running operation's, in State
 
 	mu   sync.Mutex // guards conn and writes to cfg
 	conn *connection
@@ -179,6 +180,7 @@ func New(opts Options) (*Client, error) {
 	}
 	c := &Client{opts: opts, t: t, cfg: cfg, log: opts.DebugLog}
 	c.state = State{Link: LinkNone, WiFi: WiFiStateUsual, Control: ControlClosed}
+	c.cache = newStatusCache(filepath.Dir(cfg.Path()))
 	return c, nil
 }
 
@@ -271,7 +273,18 @@ func (c *Client) emit(e Event) {
 	before := c.state.clone()
 	c.state.reduce(e, time.Now())
 	snap, changed := c.settle(before)
+	var cam string
+	var ks KnownStatus
+	if _, ok := e.(StatusReport); ok && c.state.Camera != nil && c.state.Status != nil {
+		cam, ks = c.state.Camera.ID, *c.state.Status
+	}
 	c.stmu.Unlock()
+	switch e.(type) {
+	case StatusReport:
+		c.cache.put(cam, ks)
+	case RemoteDisconnected:
+		c.cache.flush()
+	}
 	c.send(e)
 	if changed {
 		c.send(StateChanged{State: snap})
@@ -346,6 +359,9 @@ func (c *Client) snapshot() State {
 	}
 	if s.Camera == nil {
 		s.Camera = &CameraInfo{ID: id}
+	}
+	if ks, ok := c.cache.get(id); ok && (s.Status == nil || !s.Status.Live && ks.Seen.After(s.Status.Seen)) {
+		s.Status = &ks // seen earlier, maybe by another process
 	}
 	if cc := c.cfg.Cameras[id]; cc != nil {
 		if s.Camera.Name == "" {
@@ -484,12 +500,12 @@ func (c *Client) begin(kind OpKind, err *error) (func(), error) {
 	return end, nil
 }
 
-// recentStatus is the camera's last known status if it is live or at most maxAge
-// old.
+// recentStatus is the camera's last known status (live, or seen by this or another
+// process) if it is live or at most maxAge old.
 func (c *Client) recentStatus(maxAge time.Duration) (CameraStatus, bool) {
 	c.stmu.Lock()
-	defer c.stmu.Unlock()
-	ks := c.state.Status
+	ks := c.snapshot().Status
+	c.stmu.Unlock()
 	if ks == nil || !ks.Live && time.Since(ks.Seen) > maxAge {
 		return CameraStatus{}, false
 	}

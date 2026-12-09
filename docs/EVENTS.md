@@ -39,7 +39,8 @@ come.
 - **`busy`** now means only another operation of the same process; another osmo-sync process is
   `in_use`, as before.
 - **A media operation is refused while the camera records** (its last status, live or seen in the last
-  minute, says so): kind `camera_busy`, nothing joins. With no recent status it goes ahead as before.
+  minute, by this or another osmo-sync, says so): kind `camera_busy`, nothing joins. With no recent
+  status it goes ahead as before.
 - `error.op` may be `control` (opening or reopening a control link) and `disconnect` (an idle session
   ended by `IdleDisconnect`).
 - **`pull_planned` comes after the skips** and counts what will be downloaded: new `to_download`
@@ -129,7 +130,7 @@ What a consumer written against the earlier events must know:
 | `wifi` | string | `usual`, `joining` (leaving it for the camera's), `camera` (no internet), `restoring`, `unknown` (restoring failed) |
 | `control` | string | the control link: `closed`, `opening`, `live`, `suspended` |
 | `op` | object | omitted when idle: the running operation, else the open control link. `id` (also in every event's `op`, see below), `kind` (`scan`, `pair`, `connect`, `list`, `pull`, `sync`, `status`, `control`, `probe`, `battery`, `disconnect`), `phase` (`starting`, `finding`, `pairing`, `joining_wifi`, `opening_datalink`, `connected`, `listing`, `downloading`, `restoring_wifi`, `suspending_control`, `resuming_control`, `connecting_remote`, `live`, `command`), `started`, `progress` (omitted: `list_page`, `files_done`, `files_total`, `bytes_done`, `bytes_total`, `file`, `file_done`, `file_size`, `bytes_per_sec`), `approval` (omitted: `code`, `until`: the camera waits for confirmation on its screen) |
-| `status` | object | omitted if never seen: the camera's last known CameraStatus, plus `seen` (time) and `live` (bool: from an open control link right now) |
+| `status` | object | omitted if never seen: the camera's last known CameraStatus, plus `seen` (time) and `live` (bool: from an open control link right now). When not live it may come from an earlier run or another osmo-sync (kept per camera in the config directory); its age is the time since `seen`. A status another process saw changes `Client.State()` without a `state_changed` |
 
 **PullSummary**: `saved` (int), `saved_bytes` (int), `skipped` (int, already downloaded), `no_proxy`
 (int, videos without a proxy), `failed` (array of file names, omitted).

@@ -188,7 +188,19 @@ func (m *Model) Cleanup(w io.Writer) {
 
 // Init starts listening to the core, and asks the terminal for its background so
 // that the key help picks readable colours.
-func (m *Model) Init() tea.Cmd { return tea.Batch(m.listen(), tea.RequestBackgroundColor) }
+func (m *Model) Init() tea.Cmd {
+	return tea.Batch(m.listen(), tea.RequestBackgroundColor, refresh())
+}
+
+// refreshEvery: how often the screen is redrawn without events, so what another
+// osmo-sync saw and the age of the last status stay current.
+var refreshEvery = 10 * time.Second
+
+type refreshMsg struct{}
+
+func refresh() tea.Cmd {
+	return tea.Tick(refreshEvery, func(time.Time) tea.Msg { return refreshMsg{} })
+}
 
 func (m *Model) listen() tea.Cmd {
 	ch := m.events
@@ -277,6 +289,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var cmd tea.Cmd
 		m.spinner, cmd = m.spinner.Update(msg)
 		return m, cmd
+	case refreshMsg:
+		m.known = m.client.Known()
+		return m, refresh()
 	case eventMsg:
 		m.event(msg.e)
 		return m, tea.Batch(m.listen(), m.routeEvent(msg.e))
@@ -473,6 +488,12 @@ func (m *Model) statusBar() string {
 		} else {
 			left += " · last sync " + k.History.LastSync.Local().Format("2006-01-02 15:04")
 		}
+		if st := m.client.State(); st.Status != nil && st.Camera != nil && st.Camera.ID == k.ID {
+			left += fmt.Sprintf(" · battery %d%%", st.Status.Battery)
+			if !st.Status.Live {
+				left += dimStyle.Render(" (" + ago(time.Since(st.Status.Seen)) + ")")
+			}
+		}
 	}
 	right := "Wi-Fi: usual"
 	if m.onCamera() {
@@ -486,6 +507,19 @@ func (m *Model) statusBar() string {
 		return ansi.Truncate(left, max(m.width-lipgloss.Width(right)-1, 0), "…") + " " + right
 	}
 	return left + strings.Repeat(" ", gap) + right
+}
+
+// ago is a rough age: "just now", "5 min ago", "3 h ago", "2 d ago".
+func ago(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%d min ago", int(d/time.Minute))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%d h ago", int(d/time.Hour))
+	}
+	return fmt.Sprintf("%d d ago", int(d/(24*time.Hour)))
 }
 
 // errorView explains the error and how to fix it.

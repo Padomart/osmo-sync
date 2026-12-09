@@ -147,7 +147,9 @@ type Progress struct {
 type KnownStatus struct {
 	CameraStatus
 	Seen time.Time `json:"seen"`
-	// Live: from the open control link right now; false for a status seen earlier.
+	// Live: from the open control link right now; false for a status seen earlier,
+	// by this process or another (each camera's last status is kept in the config
+	// directory). How old it is: time.Since(Seen).
 	Live bool `json:"live"`
 }
 
@@ -327,6 +329,9 @@ func (s *State) reduce(e Event, now time.Time) {
 		if s.Link == LinkControl {
 			s.Link = LinkNone
 		}
+		if s.Status != nil {
+			s.Status.Live = false
+		}
 	case StatusReport:
 		s.Status = &KnownStatus{CameraStatus: e.Status, Seen: now, Live: true}
 	case Failure:
@@ -340,6 +345,9 @@ func (s *State) useCamera(cam Camera) {
 		return
 	}
 	if s.Camera == nil || s.Camera.ID != cam.ID {
+		if s.Camera != nil {
+			s.Status = nil // another camera's
+		}
 		s.Camera = &CameraInfo{ID: cam.ID}
 	}
 	if cam.Name != "" {

@@ -84,10 +84,21 @@ for Bluetooth LE, and [Bubble Tea](https://github.com/charmbracelet/bubbletea), 
 
 ## Install
 
-Prebuilt binaries for macOS, Linux and Windows are attached to each
-[release](https://github.com/Padomart/osmo-sync/releases). The macOS binaries are not signed: after
-unpacking, clear the download quarantine with `xattr -d com.apple.quarantine osmo-sync`, or build
-from source. With Go installed:
+Each [release](https://github.com/Padomart/osmo-sync/releases) has prebuilt binaries for macOS
+(`darwin`), Linux and Windows, on `amd64` and `arm64`, in two forms; `checksums.txt` covers both:
+
+- **An archive**, `osmo-sync_<version>_<os>_<arch>.tar.gz` (`.zip` on Windows): the binary with the
+  README and the license files.
+- **The bare binary**, `osmo-sync_<version>_<os>_<arch>` (`.exe` on Windows). It carries the license
+  texts itself: `osmo-sync licenses`. On macOS and Linux, make it executable after downloading:
+
+  ```bash
+  mv osmo-sync_*_darwin_arm64 osmo-sync && chmod +x osmo-sync   # e.g. on an Apple silicon Mac
+  ```
+
+The macOS binaries are not signed: clear the download quarantine with
+`xattr -d com.apple.quarantine osmo-sync` (after unpacking the archive, or on the bare binary), or
+build from source. With Go installed:
 
 ```bash
 go install github.com/Padomart/osmo-sync/cmd/osmo-sync@latest

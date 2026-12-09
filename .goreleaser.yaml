@@ -27,12 +27,19 @@ builds:
     ldflags: [-s -w]
 
 archives:
-  - name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+  - id: archives
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     formats: [tar.gz]
     format_overrides:
       - goos: windows
         formats: [zip]
     files: [README.md, LICENSE, THIRD_PARTY_LICENSES, THIRD_PARTY_LICENSES_GO]
+
+  # The bare binaries as well, for a direct download: osmo-sync_<version>_<os>_<arch>[.exe].
+  # They carry the license texts themselves (osmo-sync licenses).
+  - id: binaries
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats: [binary]
 
 checksum:
   name_template: checksums.txt

@@ -253,8 +253,8 @@ type ControlAcked struct {
 }
 
 // ControlDone: a control command is over. Confirmed: the camera's status shows it
-// took effect (a photo may leave no trace in the status: then a warning precedes
-// this event and Confirmed is false). Status is the camera's status at that point.
+// took effect (a photo may leave no trace in the status: then Confirmed is false
+// and a warning follows). Status is the camera's status at that point.
 type ControlDone struct {
 	Command   string       `json:"command"`
 	Mode      string       `json:"mode,omitempty"`

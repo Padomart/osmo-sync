@@ -64,8 +64,9 @@ type Remote interface {
 	// returns ctx.Err()) or the link drops. It may run while a command is sent.
 	Watch(ctx context.Context, fn func(CameraStatus)) error
 	// Record sends the record command (in photo mode, RecordStart takes a photo) and
-	// waits for the camera's answer: nil if it accepted it, ErrNotAcked otherwise.
-	// It does not wait for the status to change. Control links only.
+	// waits for the camera's answer: nil if it accepted it, ErrNotAcked if it refused
+	// it, ErrNoAnswer (also an ErrNotAcked) if no answer came in time. It does not
+	// wait for the status to change. Control links only.
 	Record(ctx context.Context, action RecordAction) error
 	// SetMode sends a mode switch and waits for the camera's answer, like Record.
 	SetMode(ctx context.Context, mode CameraMode) error

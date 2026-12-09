@@ -191,7 +191,7 @@ func (k *Control) shut() {
 // exits: nothing stops it but Record(ctx, RecordStop) or the camera itself.
 func (k *Control) Record(ctx context.Context, action RecordAction) (CameraStatus, error) {
 	name := "record_" + action.String()
-	return k.command(ctx, name, func(st CameraStatus, await awaitFunc) (CameraStatus, error) {
+	return k.command(ctx, name, func(st CameraStatus, exec execFunc) (CameraStatus, error) {
 		switch action {
 		case RecordStart:
 			switch {
@@ -213,19 +213,15 @@ func (k *Control) Record(ctx context.Context, action RecordAction) (CameraStatus
 		default:
 			return st, fmt.Errorf("unknown record action %d", int(action))
 		}
-		if err := k.r.Record(ctx, action); err != nil {
-			return st, err
-		}
-		k.c.emit(ControlAcked{Command: name})
-		got, ok, err := await(recordConfirm, func(s CameraStatus) bool { return s.Recording == (action == RecordStart) })
+		res, err := exec(name, "", func(ctx context.Context) error { return k.r.Record(ctx, action) }, recordConfirm,
+			func(s CameraStatus) bool { return s.Recording == (action == RecordStart) })
 		if err != nil {
-			return got, err
+			return res.st, err
 		}
-		k.c.emit(ControlDone{Command: name, Confirmed: ok, Status: got})
-		if !ok {
-			return got, withKind(ErrNotConfirmed, fmt.Errorf("the camera accepted record %s, but its status still says %s after %s", action, got.State, recordConfirm))
+		if !res.confirmed {
+			return res.st, res.unconfirmed(fmt.Errorf("record %s: the camera's status still says %s after %s", action, res.st.State, recordConfirm))
 		}
-		return got, nil
+		return res.st, nil
 	})
 }
 
@@ -235,7 +231,7 @@ func (k *Control) Record(ctx context.Context, action RecordAction) (CameraStatus
 // trace in the camera's status: if none is seen, a Warning is emitted and
 // ControlDone says Confirmed false, but Photo does not fail.
 func (k *Control) Photo(ctx context.Context) (CameraStatus, error) {
-	return k.command(ctx, "photo", func(st CameraStatus, await awaitFunc) (CameraStatus, error) {
+	return k.command(ctx, "photo", func(st CameraStatus, exec execFunc) (CameraStatus, error) {
 		switch {
 		case st.Mode != ModePhoto:
 			return st, withKind(ErrWrongMode, fmt.Errorf("camera is not in photo mode (it is in %s mode)", st.Mode))
@@ -244,22 +240,19 @@ func (k *Control) Photo(ctx context.Context) (CameraStatus, error) {
 		case st.StorageFreeMB == 0 || st.PhotosLeft == 0:
 			return st, withKind(ErrNoStorage, errors.New("no space left for a photo"))
 		}
-		if err := k.r.Record(ctx, RecordStart); err != nil {
-			return st, err
-		}
-		k.c.emit(ControlAcked{Command: "photo"})
 		before := st.PhotosLeft
-		got, ok, err := await(photoConfirm, func(s CameraStatus) bool {
-			return s.State == StateCapturing || s.PhotosLeft != before
-		})
+		res, err := exec("photo", "", func(ctx context.Context) error { return k.r.Record(ctx, RecordStart) }, photoConfirm,
+			func(s CameraStatus) bool { return s.State == StateCapturing || s.PhotosLeft != before })
 		if err != nil {
-			return got, err
+			return res.st, err
 		}
-		if !ok {
+		if !res.confirmed {
+			if !res.acked {
+				return res.st, res.unconfirmed(errors.New("photo: the camera's status did not show a capture"))
+			}
 			k.c.warn("the camera accepted the photo command, but its status did not show a capture; check the camera")
 		}
-		k.c.emit(ControlDone{Command: "photo", Confirmed: ok, Status: got})
-		return got, nil
+		return res.st, nil
 	})
 }
 
@@ -268,7 +261,7 @@ func (k *Control) Photo(ctx context.Context) (CameraStatus, error) {
 // or asleep (ErrCameraAsleep). It waits for the camera to accept the switch
 // (ErrNotAcked) and for its status to show the mode (ErrNotConfirmed).
 func (k *Control) SetMode(ctx context.Context, mode CameraMode) (CameraStatus, error) {
-	return k.command(ctx, "mode", func(st CameraStatus, await awaitFunc) (CameraStatus, error) {
+	return k.command(ctx, "mode", func(st CameraStatus, exec execFunc) (CameraStatus, error) {
 		if !rsdk.Switchable(uint8(mode)) {
 			return st, fmt.Errorf("mode %s cannot be selected by osmo-sync", mode)
 		}
@@ -280,29 +273,45 @@ func (k *Control) SetMode(ctx context.Context, mode CameraMode) (CameraStatus, e
 		if st.Busy() {
 			return st, withKind(ErrCameraBusy, errors.New("the camera is capturing; stop the recording first"))
 		}
-		if err := k.r.SetMode(ctx, mode); err != nil {
-			return st, err
-		}
-		k.c.emit(ControlAcked{Command: "mode", Mode: mode.String()})
-		got, ok, err := await(modeConfirm, func(s CameraStatus) bool { return s.Mode == mode })
+		res, err := exec("mode", mode.String(), func(ctx context.Context) error { return k.r.SetMode(ctx, mode) }, modeConfirm,
+			func(s CameraStatus) bool { return s.Mode == mode })
 		if err != nil {
-			return got, err
+			return res.st, err
 		}
-		k.c.emit(ControlDone{Command: "mode", Mode: mode.String(), Confirmed: ok, Status: got})
-		if !ok {
-			return got, withKind(ErrNotConfirmed, fmt.Errorf("the camera accepted the switch, but is still in %s mode after %s", got.Mode, modeConfirm))
+		if !res.confirmed {
+			return res.st, res.unconfirmed(fmt.Errorf("mode %s: the camera is still in %s mode after %s", mode, res.st.Mode, modeConfirm))
 		}
-		return got, nil
+		return res.st, nil
 	})
 }
 
-// awaitFunc returns the first status from now on for which want holds (ok), or the
-// last one seen when timeout passes first (not ok).
-type awaitFunc func(timeout time.Duration, want func(CameraStatus) bool) (CameraStatus, bool, error)
+// execFunc sends a command (send) and follows the camera's answer and status, until
+// the status shows the command took effect (want) or timeout passes. See exec.
+type execFunc func(name, mode string, send func(context.Context) error, timeout time.Duration, want func(CameraStatus) bool) (execResult, error)
+
+// execResult: the status at the end; whether the camera answered that it accepted
+// the command; whether its status showed the command took effect.
+type execResult struct {
+	st               CameraStatus
+	acked, confirmed bool
+}
+
+// unconfirmed is the error for a command the status did not confirm: not acked
+// if the camera never answered either, else not confirmed.
+func (r execResult) unconfirmed(err error) error {
+	if !r.acked {
+		return withKind(ErrNotAcked, fmt.Errorf("%w; no answer from the camera either", err))
+	}
+	return withKind(ErrNotConfirmed, fmt.Errorf("the camera accepted the command, but %w", err))
+}
+
+// ackGrace is how long an answer is still waited for once the status confirmed the
+// command.
+const ackGrace = 700 * time.Millisecond
 
 // command runs one command against the latest status; failures are classified and
 // reported as Failure events with op.
-func (k *Control) command(ctx context.Context, op string, fn func(CameraStatus, awaitFunc) (CameraStatus, error)) (st CameraStatus, err error) {
+func (k *Control) command(ctx context.Context, op string, fn func(CameraStatus, execFunc) (CameraStatus, error)) (st CameraStatus, err error) {
 	defer func() {
 		if err != nil {
 			err = classify(err)
@@ -334,27 +343,59 @@ func (k *Control) command(ctx context.Context, op string, fn func(CameraStatus, 
 	if st.Asleep {
 		return st, withKind(ErrCameraAsleep, errors.New("the camera is asleep; wake it first"))
 	}
-	await := func(timeout time.Duration, want func(CameraStatus) bool) (last CameraStatus, ok bool, err error) {
-		last = st
-		t := time.NewTimer(timeout)
-		defer t.Stop()
+	exec := func(name, mode string, send func(context.Context) error, timeout time.Duration, want func(CameraStatus) bool) (res execResult, err error) {
+		res.st = st
+		actx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		ackc := make(chan error, 1)
+		go func() { ackc <- send(actx) }()
+		deadline := time.NewTimer(timeout)
+		defer deadline.Stop()
+		var grace <-chan time.Time
+		finish := func() (execResult, error) {
+			if res.confirmed && !res.acked {
+				k.c.note("the camera did not answer the command, but its status shows it took effect")
+			}
+			k.c.emit(ControlDone{Command: name, Mode: mode, Confirmed: res.confirmed, Status: res.st})
+			return res, nil
+		}
 		for {
 			select {
-			case s := <-sub:
-				last = s
-				if want(s) {
-					return s, true, nil
+			case err := <-ackc:
+				ackc = nil
+				switch {
+				case err == nil:
+					res.acked = true
+					k.c.emit(ControlAcked{Command: name, Mode: mode})
+				case errors.Is(err, ErrNoAnswer):
+					// The status decides (the A5P switches modes without answering).
+				default:
+					return res, err // refused, or the link dropped
 				}
-			case <-t.C:
-				return last, false, nil
+				if res.confirmed {
+					return finish()
+				}
+			case s := <-sub:
+				res.st = s
+				if !res.confirmed && want(s) {
+					res.confirmed = true
+					if ackc == nil {
+						return finish()
+					}
+					grace = time.After(ackGrace)
+				}
+			case <-grace:
+				return finish()
+			case <-deadline.C:
+				return finish()
 			case <-k.done:
-				return last, false, k.err
+				return res, k.err
 			case <-ctx.Done():
-				return last, false, ctx.Err()
+				return res, ctx.Err()
 			}
 		}
 	}
-	return fn(st, await)
+	return fn(st, exec)
 }
 
 // Record opens a control link, starts or stops a recording (Control.Record) and

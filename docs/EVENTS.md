@@ -98,7 +98,7 @@ Consumers should ignore unknown types and fields: new ones may be added.
 | `camera_status` [StatusReport] | `status` (CameraStatus) | the status was read; with `status --watch`, at the start and on every change |
 | `remote_disconnected` [RemoteDisconnected] | | the remote link is closed |
 | `control_acked` [ControlAcked] | `command` (`record_start`, `record_stop`, `photo`, `mode`), `mode` (omitted; for `mode`) | the camera accepted a control command |
-| `control_done` [ControlDone] | `command`, `mode` (omitted), `confirmed` (bool: the status shows it took effect), `status` (CameraStatus) | the command is over; for a photo, `confirmed` may be false after a `warning` |
+| `control_done` [ControlDone] | `command`, `mode` (omitted), `confirmed` (bool: the status shows it took effect), `status` (CameraStatus) | the command is over; for a photo, `confirmed` may be false, followed by a `warning` |
 
 `record`, `photo` and `mode` (and the UI's Camera control screen) report the camera's status as
 `camera_status` while their control link is open: the status they start from, before anything is sent,

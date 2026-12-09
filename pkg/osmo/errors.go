@@ -66,6 +66,10 @@ var (
 
 	// ErrNotAcked: the camera did not answer the command, or refused it.
 	ErrNotAcked = errors.New("camera did not accept the command")
+	// ErrNoAnswer: Remote.Record or Remote.SetMode got no answer in time (an
+	// ErrNotAcked). The command may still have taken effect: the A5P switches modes
+	// without answering. Control then goes by the camera's status.
+	ErrNoAnswer = errors.New("no answer from the camera")
 	// ErrNotConfirmed: the camera accepted the command but its status did not
 	// change as expected.
 	ErrNotConfirmed = errors.New("camera status did not confirm the command")

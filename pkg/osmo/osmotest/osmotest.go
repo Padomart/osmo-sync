@@ -68,11 +68,12 @@ type Camera struct {
 	// accepts them and its status follows: a recording starts or stops, a photo
 	// shows as capturing for PhotoTime (default 3 status pushes) and takes one off
 	// PhotosLeft, a mode switch takes ModeSwitchTime (default 0).
-	ControlRefuse  uint8 // non-zero: the camera answers with this error code
-	ControlSilent  bool  // the camera does not answer at all
-	ControlIgnored bool  // the camera accepts, but its status does not change
-	PhotoTime      time.Duration
-	ModeSwitchTime time.Duration
+	ControlRefuse     uint8 // non-zero: the camera answers with this error code
+	ControlSilent     bool  // the camera neither answers nor acts
+	ControlUnanswered bool  // the camera acts but does not answer (the A5P's mode switch)
+	ControlIgnored    bool  // the camera accepts, but its status does not change
+	PhotoTime         time.Duration
+	ModeSwitchTime    time.Duration
 }
 
 // Transport is a fake osmo.Transport. Close it when done.
@@ -544,7 +545,10 @@ func (r *remote) command(ctx context.Context, cmd string, apply func()) error {
 	r.t.mu.Unlock()
 	switch {
 	case r.t.cam.ControlSilent:
-		return fmt.Errorf("fake camera: %w", osmo.ErrNotAcked)
+		return noAnswer(ctx)
+	case r.t.cam.ControlUnanswered:
+		apply()
+		return noAnswer(ctx)
 	case r.t.cam.ControlRefuse != 0:
 		return fmt.Errorf("fake camera: code %d: %w", r.t.cam.ControlRefuse, osmo.ErrNotAcked)
 	}
@@ -552,6 +556,16 @@ func (r *remote) command(ctx context.Context, cmd string, apply func()) error {
 		apply()
 	}
 	return ctx.Err()
+}
+
+// noAnswer waits as long as a real link waits for an answer (or until the caller
+// stops waiting), then says none came.
+func noAnswer(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+	case <-time.After(2 * time.Second):
+	}
+	return fmt.Errorf("fake camera: %w", osmo.ErrNoAnswer)
 }
 
 func (r *remote) Record(ctx context.Context, action osmo.RecordAction) error {

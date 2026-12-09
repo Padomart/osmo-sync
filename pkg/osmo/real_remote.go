@@ -199,7 +199,7 @@ func (r *realRemote) command(ctx context.Context, id uint8, payload []byte) erro
 			}
 			return nil
 		case <-timeout.C:
-			return withKind(ErrNotAcked, fmt.Errorf("no answer from the camera within %s", ackWait))
+			return withKind(ErrNotAcked, fmt.Errorf("%w within %s", ErrNoAnswer, ackWait))
 		case <-r.done:
 			return rsdk.ErrLinkLost
 		case <-ctx.Done():

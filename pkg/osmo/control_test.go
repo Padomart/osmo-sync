@@ -151,6 +151,7 @@ func TestControlFailures(t *testing.T) {
 	}{
 		{"refused", osmotest.Camera{ControlRefuse: 1}, nil, startRec, osmo.ErrNotAcked, 1},
 		{"no answer", osmotest.Camera{ControlSilent: true}, nil, startRec, osmo.ErrNotAcked, 1},
+		{"no answer, mode", osmotest.Camera{ControlSilent: true}, nil, func(c *osmo.Client) error { _, err := c.SetMode(ctx, osmo.ModePhoto); return err }, osmo.ErrNotAcked, 1},
 		{"record not confirmed", osmotest.Camera{ControlIgnored: true}, nil, startRec, osmo.ErrNotConfirmed, 1},
 		{"mode not confirmed", osmotest.Camera{ControlIgnored: true}, nil, func(c *osmo.Client) error { _, err := c.SetMode(ctx, osmo.ModePhoto); return err }, osmo.ErrNotConfirmed, 1},
 		{"asleep", osmotest.Camera{}, func(ft *osmotest.Transport) { st := ft.CameraStatus(); st.Asleep = true; ft.SetStatus(st) }, startRec, osmo.ErrCameraAsleep, 0},
@@ -200,7 +201,7 @@ func TestPhotoUnconfirmedWarns(t *testing.T) {
 		t.Fatal(err)
 	}
 	types := strings.Join(rec.stop(), " ")
-	if !strings.Contains(types, "control_acked warning control_done") {
+	if !strings.Contains(types, "control_acked control_done warning") {
 		t.Errorf("events %s", types)
 	}
 }
@@ -256,5 +257,31 @@ func TestOpenControl(t *testing.T) {
 	}
 	if n := len(ft.RemoteConnections()); n != 2 || ft.RemotesOpen() != 0 {
 		t.Errorf("%d remote connections, %d open", n, ft.RemotesOpen())
+	}
+}
+
+// The A5P switches modes without answering: the status decides, quickly.
+func TestCommandsWithoutAnswer(t *testing.T) {
+	c, ft, rec := newClient(t, fast(osmotest.Camera{ControlUnanswered: true, ModeSwitchTime: 20 * time.Millisecond}), nil)
+	start := time.Now()
+	st, err := c.SetMode(ctx, osmo.ModePhoto)
+	if err != nil || st.Mode != osmo.ModePhoto {
+		t.Fatalf("mode: %+v %v", st, err)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("took %s: waited for the missing answer", d)
+	}
+	if _, err := c.SetMode(ctx, osmo.ModeVideo); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := c.Record(ctx, osmo.RecordStart); err != nil || !st.Recording {
+		t.Fatalf("record: %+v %v", st, err)
+	}
+	types := strings.Join(rec.stop(), " ")
+	if strings.Contains(types, "control_acked") || strings.Contains(types, "error") || !strings.Contains(types, "note control_done") {
+		t.Errorf("events %s", types)
+	}
+	if got := ft.Commands(); !slices.Equal(got, []string{"mode photo", "mode video", "record start"}) {
+		t.Errorf("commands %v", got)
 	}
 }

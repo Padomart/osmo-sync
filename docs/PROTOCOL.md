@@ -767,7 +767,11 @@ fit:
 | photo | not in photo mode (`05`); capturing; no free space or no photos left; asleep |
 | mode | capturing; asleep; a mode not on the list (nothing sent, no error, if the camera is already in it) |
 
-After the answer it waits for the status to show the result: recording or not (6 s), the new mode
-(8 s). A photo is confirmed by state `03` or a change in photos left within 5 s; a photo may leave no
-trace in a 2 Hz status, so an unconfirmed photo is a warning, not an error. Nothing ever stops a
+Then it waits for both the answer (up to 5 s) and the status showing the result: recording or not
+(6 s), the new mode (8 s), a photo by state `03` or a change in photos left (5 s). The status decides:
+**the A5P switches modes without answering `1D/04`** (verified), so a command the status confirms
+succeeds without an answer; a non-zero ret code fails at once; no answer and no change is `not_acked`,
+an answer without the change `not_confirmed`. A photo may leave no trace in a 2 Hz status, so an
+answered but unconfirmed photo is a warning, not an error. The A5P answers `1D/03` with ret `00`
+(verified). Nothing ever stops a
 recording on its own: when osmo-sync exits, the camera keeps recording.

@@ -377,3 +377,24 @@ func TestControlCommands(t *testing.T) {
 		t.Errorf("mode --list: %s", out)
 	}
 }
+
+// shutter does what the camera's button does in the current mode.
+func TestShutterCommand(t *testing.T) {
+	ft := fakeCamera(t)
+	for _, want := range []string{"recording (", "stopped: "} {
+		out, errOut, code := runCLI(t, ft, "shutter")
+		if code != 0 || !strings.Contains(out, want) {
+			t.Fatalf("want %q: exit %d\n%s\n%s", want, code, out, errOut)
+		}
+	}
+	if _, _, code := runCLI(t, ft, "mode", "photo"); code != 0 {
+		t.Fatal("mode photo")
+	}
+	out, errOut, code := runCLI(t, ft, "--json", "shutter")
+	if code != 0 || !strings.Contains(out, `"command":"shutter"`) || !strings.Contains(out, `"action":"take_photo"`) {
+		t.Fatalf("photo: exit %d\n%s\n%s", code, out, errOut)
+	}
+	if got := strings.Join(ft.Commands(), ", "); got != "record start, record stop, mode photo, record start" {
+		t.Errorf("commands sent: %s", got)
+	}
+}

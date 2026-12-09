@@ -100,7 +100,7 @@ Consumers should ignore unknown types and fields: new ones may be added.
 | `control_acked` [ControlAcked] | `command` (`record_start`, `record_stop`, `photo`, `mode`), `mode` (omitted; for `mode`) | the camera accepted a control command |
 | `control_done` [ControlDone] | `command`, `mode` (omitted), `confirmed` (bool: the status shows it took effect), `status` (CameraStatus) | the command is over; for a photo, `confirmed` may be false, followed by a `warning` |
 
-`record`, `photo` and `mode` (and the UI's Camera control screen) report the camera's status as
+`shutter`, `record`, `photo` and `mode` (and the UI's Camera control screen) report the camera's status as
 `camera_status` while their control link is open: the status they start from, before anything is sent,
 then every change. A recording started with `record start` goes on after osmo-sync exits.
 
@@ -164,6 +164,7 @@ that is not a core event:
 | `probe` | `received`, `replies`, `invalid`, `session_reply`, `session_opened` |
 | `status` | CameraStatus (`status --watch` ends with no result: its output is the `camera_status` events) |
 | `record`, `photo`, `mode` | CameraStatus after the command |
+| `shutter` | `action` (`take_photo`, `start_recording`, `stop_recording`: what it did), `status` (CameraStatus after it) |
 | `mode` (`--list`) | `modes` (array of mode names) |
 | `session` (every 5 s) | `playback_known`, `playback`, `storage_total`, `storage_free`, `battery` (omitted) |
 

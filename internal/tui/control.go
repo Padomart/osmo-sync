@@ -12,13 +12,14 @@ import (
 )
 
 // keepsRecording is said whenever the UI leaves a recording running.
-const keepsRecording = "The camera keeps recording: stop it here with r, with osmo-sync record stop, or on the camera."
+const keepsRecording = "The camera keeps recording: stop it here with space, with osmo-sync record stop, or on the camera."
 
 // controlWarning heads the Control screen.
-const controlWarning = "r, p and m change what the camera is doing. Leaving this screen never stops a recording."
+const controlWarning = "space (the shutter) and m change what the camera is doing. Leaving this screen never stops a recording."
 
 // controlModel is the Control screen: the camera's live status over Bluetooth, and
-// record, photo and mode on keys. It holds one control link (osmo.Control) for as
+// the shutter (space: a photo in photo mode, else start or stop a recording, like
+// the camera's button) and the mode on keys. It holds one control link (osmo.Control) for as
 // long as the screen is open, as the operation "control".
 type controlModel struct {
 	k       *osmo.Control
@@ -36,18 +37,17 @@ type controlModel struct {
 type (
 	controlReadyMsg struct{ k *osmo.Control }
 	controlDoneMsg  struct {
-		name string
+		name string             // "shutter" or "mode"
+		act  osmo.ShutterAction // for "shutter": what it did
 		st   osmo.CameraStatus
 		err  error
 	}
 )
 
 var (
-	keyRecord = key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "record"))
-	keyStop   = key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "stop recording"))
-	keyPhoto  = key.NewBinding(key.WithKeys("p"), key.WithHelp("p", "photo"))
-	keyMode   = key.NewBinding(key.WithKeys("m"), key.WithHelp("m", "mode"))
-	keySwitch = key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "switch"))
+	keyShutter = key.NewBinding(key.WithKeys("space"))
+	keyMode    = key.NewBinding(key.WithKeys("m"), key.WithHelp("m", "mode"))
+	keySwitch  = key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "switch"))
 )
 
 // open shows the screen and opens the control link.
@@ -111,11 +111,10 @@ func (c *controlModel) keys(m *Model) []key.Binding {
 	case c.pending != "":
 		return []key.Binding{keyBack}
 	}
-	rec := keyRecord
-	if c.st.Recording {
-		rec = keyStop
-	}
-	return []key.Binding{rec, keyPhoto, keyMode, keyBack}
+	// The shutter's help says what a press does now, like the camera's button.
+	shutter := keyShutter
+	shutter.SetHelp("space", c.st.ShutterAction().String())
+	return []key.Binding{shutter, keyMode, keyBack}
 }
 
 func (c *controlModel) update(m *Model, msg tea.Msg) tea.Cmd {
@@ -134,7 +133,7 @@ func (c *controlModel) update(m *Model, msg tea.Msg) tea.Cmd {
 			m.err = msg.err
 			return nil
 		}
-		c.result = doneMark + " " + c.outcome(msg.name, msg.st)
+		c.result = doneMark + " " + c.outcome(msg)
 		return nil
 	case tea.KeyPressMsg:
 		return c.key(m, msg)
@@ -142,19 +141,20 @@ func (c *controlModel) update(m *Model, msg tea.Msg) tea.Cmd {
 	return nil
 }
 
-func (c *controlModel) outcome(name string, st osmo.CameraStatus) string {
-	switch name {
-	case "record start":
-		return "Recording. " + keepsRecording
-	case "record stop":
-		return "Recording stopped."
-	case "photo":
-		if c.warning != "" {
-			return "Photo command sent; the status did not show it: check the camera."
-		}
-		return "Photo taken."
+func (c *controlModel) outcome(msg controlDoneMsg) string {
+	if msg.name == "mode" {
+		return "Mode: " + msg.st.ModeLabel() + "."
 	}
-	return "Mode: " + st.ModeLabel() + "."
+	switch msg.act {
+	case osmo.ShutterStartRecording:
+		return "Recording. " + keepsRecording
+	case osmo.ShutterStopRecording:
+		return "Recording stopped."
+	}
+	if c.warning != "" {
+		return "Photo command sent; the status did not show it: check the camera."
+	}
+	return "Photo taken."
 }
 
 func (c *controlModel) key(m *Model, k tea.KeyPressMsg) tea.Cmd {
@@ -175,7 +175,10 @@ func (c *controlModel) key(m *Model, k tea.KeyPressMsg) tea.Cmd {
 		case key.Matches(k, keySwitch):
 			c.picking = false
 			mode := c.modes[c.cursor]
-			return c.send(m, "mode", func(ctx context.Context) (osmo.CameraStatus, error) { return c.k.SetMode(ctx, mode) })
+			return c.send(m, "mode", "switching to "+mode.String(), func(ctx context.Context) (osmo.ShutterAction, osmo.CameraStatus, error) {
+				st, err := c.k.SetMode(ctx, mode)
+				return 0, st, err
+			})
 		}
 		return nil
 	}
@@ -189,13 +192,8 @@ func (c *controlModel) key(m *Model, k tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	switch {
-	case key.Matches(k, keyRecord):
-		if c.st.Recording {
-			return c.send(m, "record stop", func(ctx context.Context) (osmo.CameraStatus, error) { return c.k.Record(ctx, osmo.RecordStop) })
-		}
-		return c.send(m, "record start", func(ctx context.Context) (osmo.CameraStatus, error) { return c.k.Record(ctx, osmo.RecordStart) })
-	case key.Matches(k, keyPhoto):
-		return c.send(m, "photo", func(ctx context.Context) (osmo.CameraStatus, error) { return c.k.Photo(ctx) })
+	case key.Matches(k, keyShutter):
+		return c.send(m, "shutter", c.st.ShutterAction().String(), c.k.Shutter)
 	case key.Matches(k, keyMode):
 		c.picking = true
 		c.cursor = 0
@@ -209,12 +207,13 @@ func (c *controlModel) key(m *Model, k tea.KeyPressMsg) tea.Cmd {
 }
 
 // send runs one command beside the open link; its result comes back as
-// controlDoneMsg. Closing the link (Esc, q) ends a command that is still waiting.
-func (c *controlModel) send(m *Model, name string, fn func(context.Context) (osmo.CameraStatus, error)) tea.Cmd {
-	c.pending, c.result, c.warning, m.err, m.notice = name, "", "", nil, ""
+// controlDoneMsg. doing describes it while it runs. Closing the link (Esc, q) ends a
+// command that is still waiting.
+func (c *controlModel) send(m *Model, name, doing string, fn func(context.Context) (osmo.ShutterAction, osmo.CameraStatus, error)) tea.Cmd {
+	c.pending, c.result, c.warning, m.err, m.notice = doing, "", "", nil, ""
 	return tea.Batch(m.spinner.Tick, func() tea.Msg {
-		st, err := fn(context.Background())
-		return controlDoneMsg{name: name, st: st, err: err}
+		act, st, err := fn(context.Background())
+		return controlDoneMsg{name: name, act: act, st: st, err: err}
 	})
 }
 
@@ -260,7 +259,7 @@ func (c *controlModel) view(m *Model) string {
 			b.WriteString(line + "\n")
 		}
 	case c.pending != "":
-		b.WriteString(m.spinner.View() + " Sending " + c.pending + "…")
+		b.WriteString(m.spinner.View() + " " + strings.ToUpper(c.pending[:1]) + c.pending[1:] + "…")
 		if c.result != "" {
 			b.WriteString("\n" + dimStyle.Render(c.result))
 		}

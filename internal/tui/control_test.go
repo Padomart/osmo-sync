@@ -6,31 +6,30 @@ import (
 
 	"github.com/charmbracelet/x/exp/teatest/v2"
 
+	"github.com/Padomart/osmo-sync/pkg/osmo"
 	"github.com/Padomart/osmo-sync/pkg/osmo/osmotest"
 )
 
-// The Control screen shows the live status; r, p and m record, take a photo and
-// switch the mode; refused commands send nothing.
+// The Control screen shows the live status; space is the shutter (start or stop a
+// recording, or a photo in photo mode) and says what it will do; m switches the
+// mode.
 func TestControlScreen(t *testing.T) {
 	f := newFixture(t, osmotest.Camera{})
 	tm := f.start(t)
 	press(tm, "3")
-	waitFor(t, tm, "Camera control", "Changes the camera's state", "never stops a recording", "video (4K 60fps)", "idle", "87%")
+	waitFor(t, tm, "Camera control", "Changes the camera's state", "never stops a recording", "video (4K 60fps)", "idle", "87%",
+		"space start recording")
 
-	press(tm, "p") // video mode: refused, nothing sent
-	waitFor(t, tm, "camera is not in photo mode", "Hint:")
-	press(tm, "r")
-	waitFor(t, tm, "● REC", "Recording.", "stop recording")
-	press(tm, "r")
-	waitFor(t, tm, "Recording stopped.", "r record")
+	press(tm, "space")
+	waitFor(t, tm, "● REC", "Recording.", "space stop recording")
+	press(tm, "space")
+	waitFor(t, tm, "Recording stopped.", "space start recording")
 	press(tm, "m")
 	waitFor(t, tm, "Switch to:", "(current)")
 	press(tm, "down", "enter")
-	waitFor(t, tm, "Mode: photo.")
-	press(tm, "p")
+	waitFor(t, tm, "Mode: photo.", "space take photo")
+	press(tm, "space")
 	waitFor(t, tm, "Photo taken.")
-	press(tm, "r") // photo mode: refused, nothing sent
-	waitFor(t, tm, "the camera is in photo mode")
 	press(tm, "esc")
 	waitFor(t, tm, "Sync new files")
 	press(tm, "q")
@@ -43,6 +42,25 @@ func TestControlScreen(t *testing.T) {
 	}
 }
 
+// The checks still apply to the shutter: a photo while the camera is capturing is
+// refused and nothing is sent.
+func TestControlShutterChecks(t *testing.T) {
+	f := newFixture(t, osmotest.Camera{})
+	st := f.ft.CameraStatus()
+	st.Mode, st.ModeCode, st.State, st.ModeName, st.ModeParams = osmo.ModePhoto, uint8(osmo.ModePhoto), osmo.StateCapturing, "", ""
+	f.ft.SetStatus(st)
+	tm := f.start(t)
+	press(tm, "3")
+	waitFor(t, tm, "space take photo", "taking a photo")
+	press(tm, "space")
+	waitFor(t, tm, "the camera is busy capturing", "Hint:")
+	press(tm, "q")
+	finish(t, tm)
+	if got := f.ft.Commands(); len(got) != 0 {
+		t.Errorf("commands %v", got)
+	}
+}
+
 // Leaving the screen, or quitting, while recording closes the link and says the
 // camera keeps recording; nothing stops it.
 func TestControlLeaveWhileRecording(t *testing.T) {
@@ -50,7 +68,7 @@ func TestControlLeaveWhileRecording(t *testing.T) {
 	tm := f.start(t)
 	press(tm, "3")
 	waitFor(t, tm, "idle")
-	press(tm, "r")
+	press(tm, "space")
 	waitFor(t, tm, "● REC")
 	press(tm, "esc")
 	waitFor(t, tm, "Sync new files", "The camera keeps recording")
@@ -72,7 +90,7 @@ func TestControlApproval(t *testing.T) {
 	tm := f.start(t)
 	press(tm, "3")
 	waitFor(t, tm, "Confirm the pairing request on the camera screen: it shows the code")
-	waitFor(t, tm, "idle", "r record")
+	waitFor(t, tm, "idle", "space start recording")
 	press(tm, "esc")
 	waitFor(t, tm, "Sync new files")
 	press(tm, "q")
@@ -85,9 +103,9 @@ func TestControlDemo(t *testing.T) {
 	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(80, 24))
 	press(tm, "3")
 	waitFor(t, tm, "Camera control", "idle")
-	press(tm, "r")
+	press(tm, "space")
 	waitFor(t, tm, "● REC")
-	press(tm, "r")
+	press(tm, "space")
 	waitFor(t, tm, "Recording stopped.")
 	press(tm, "q")
 	finish(t, tm)

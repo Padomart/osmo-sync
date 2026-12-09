@@ -398,6 +398,78 @@ func (k *Control) command(ctx context.Context, op string, fn func(CameraStatus, 
 	return fn(st, exec)
 }
 
+// ShutterAction is what the shutter does: what the camera's own button does in the
+// current state.
+type ShutterAction int
+
+const (
+	ShutterTakePhoto      ShutterAction = iota + 1 // photo mode
+	ShutterStartRecording                          // other modes, not recording
+	ShutterStopRecording                           // recording
+)
+
+func (a ShutterAction) String() string {
+	switch a {
+	case ShutterTakePhoto:
+		return "take photo"
+	case ShutterStartRecording:
+		return "start recording"
+	case ShutterStopRecording:
+		return "stop recording"
+	}
+	return fmt.Sprintf("ShutterAction(%d)", int(a))
+}
+
+// MarshalText makes the JSON form "take_photo", "start_recording", "stop_recording".
+func (a ShutterAction) MarshalText() ([]byte, error) {
+	return []byte(strings.ReplaceAll(a.String(), " ", "_")), nil
+}
+
+// ShutterAction is what the shutter would do now: take a photo in photo mode, else
+// stop a running recording or start one.
+func (s CameraStatus) ShutterAction() ShutterAction {
+	switch {
+	case s.Mode == ModePhoto:
+		return ShutterTakePhoto
+	case s.Recording:
+		return ShutterStopRecording
+	}
+	return ShutterStartRecording
+}
+
+// Shutter does what the camera's shutter button does in the current state (the
+// latest status's ShutterAction): Photo in photo mode, else Record stop while
+// recording or Record start. The checks are those of Photo and Record. It returns
+// what it did.
+func (k *Control) Shutter(ctx context.Context) (ShutterAction, CameraStatus, error) {
+	act := k.Status().ShutterAction()
+	var (
+		st  CameraStatus
+		err error
+	)
+	switch act {
+	case ShutterTakePhoto:
+		st, err = k.Photo(ctx)
+	case ShutterStopRecording:
+		st, err = k.Record(ctx, RecordStop)
+	default:
+		st, err = k.Record(ctx, RecordStart)
+	}
+	return act, st, err
+}
+
+// Shutter opens a control link, presses the shutter (Control.Shutter) and closes
+// the link. A recording it starts goes on.
+func (c *Client) Shutter(ctx context.Context) (act ShutterAction, st CameraStatus, err error) {
+	st, err = c.once(ctx, func(k *Control) (CameraStatus, error) {
+		var s CameraStatus
+		var e error
+		act, s, e = k.Shutter(ctx)
+		return s, e
+	})
+	return act, st, err
+}
+
 // Record opens a control link, starts or stops a recording (Control.Record) and
 // closes the link. The recording goes on.
 func (c *Client) Record(ctx context.Context, action RecordAction) (CameraStatus, error) {

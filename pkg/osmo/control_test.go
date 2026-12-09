@@ -285,3 +285,40 @@ func TestCommandsWithoutAnswer(t *testing.T) {
 		t.Errorf("commands %v", got)
 	}
 }
+
+// The shutter does what the camera's button does: photo in photo mode, else start
+// or stop a recording; the checks still apply.
+func TestShutter(t *testing.T) {
+	c, ft, rec := newClient(t, fast(osmotest.Camera{}), nil)
+	want := []osmo.ShutterAction{osmo.ShutterStartRecording, osmo.ShutterStopRecording}
+	for _, w := range want {
+		act, _, err := c.Shutter(ctx)
+		if err != nil || act != w {
+			t.Fatalf("got %s %v, want %s", act, err, w)
+		}
+	}
+	photoMode(ft, osmo.StateIdle)
+	if act, _, err := c.Shutter(ctx); err != nil || act != osmo.ShutterTakePhoto {
+		t.Fatalf("photo mode: %s %v", act, err)
+	}
+	photoMode(ft, osmo.StateCapturing) // busy: refused, nothing sent
+	if act, _, err := c.Shutter(ctx); act != osmo.ShutterTakePhoto || !errors.Is(err, osmo.ErrCameraBusy) {
+		t.Errorf("capturing: %s %v", act, err)
+	}
+	rec.stop()
+	if got := ft.Commands(); !slices.Equal(got, []string{"record start", "record stop", "record start"}) {
+		t.Errorf("commands %v", got)
+	}
+	for st, w := range map[osmo.CameraStatus]string{
+		{Mode: osmo.ModePhoto}:                                                  "take photo",
+		{Mode: osmo.ModeVideo, State: osmo.StateIdle}:                           "start recording",
+		{Mode: osmo.ModeTimelapse, State: osmo.StateCapturing, Recording: true}: "stop recording",
+	} {
+		if got := st.ShutterAction().String(); got != w {
+			t.Errorf("%+v: %s, want %s", st, got, w)
+		}
+	}
+	if b, _ := osmo.ShutterTakePhoto.MarshalText(); string(b) != "take_photo" {
+		t.Errorf("json %s", b)
+	}
+}

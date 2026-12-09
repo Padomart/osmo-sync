@@ -74,6 +74,38 @@ func init() {
 			return nil
 		},
 	})
+	commands = append(commands, &command{
+		name:    "shutter",
+		summary: "press the shutter over Bluetooth: a photo in photo mode, else start or stop a recording (changes the camera's state)",
+		setup:   scanFlag,
+		run: func(ctx context.Context, a *app, args []string) error {
+			if len(args) != 0 {
+				return errors.New("shutter takes no arguments")
+			}
+			c, err := a.client(ctlScan)
+			if err != nil {
+				return err
+			}
+			a.out.control = true
+			act, st, err := c.Shutter(ctx)
+			if st.Recording {
+				defer a.say("%s", keepsRecording)
+			}
+			if err != nil {
+				return err
+			}
+			a.result("shutter", map[string]any{"action": act, "status": st})
+			switch act {
+			case osmo.ShutterTakePhoto:
+				a.say("photo taken: %s", st.Summary())
+			case osmo.ShutterStartRecording:
+				a.say("recording (%s): %s", osmo.Clock(st.RecordTime), st.Summary())
+			default:
+				a.say("stopped: %s", st.Summary())
+			}
+			return nil
+		},
+	})
 	var list bool
 	commands = append(commands, &command{
 		name:    "mode",

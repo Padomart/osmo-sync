@@ -605,9 +605,10 @@ For Offshoot (the MyGo GUI), nothing has to be built now; these are the seams to
 
 ## Appendix A: capturing DJI Mimo's live view on Android (no root)
 
-This produces the ground truth for Q1 if Step 1 is not enough: how Mimo starts and stops the
-preview, what framing `0x02` has, and Mimo's latency. You run it; nothing here makes osmo-sync send
-anything. We may not need it at all if Step 1 works.
+Written first for the live-view framing (settled by Step 1 without it), it now serves
+[option B](#option-b-control-over-the-wi-fi-datalink): which link DJI Mimo uses to control the
+camera while the preview runs, with which frames and answers. You run it; nothing here makes
+osmo-sync send anything.
 
 ### What you need
 
@@ -656,6 +657,11 @@ routed into PCAPdroid**, but PCAPdroid may **not manage to pass it on**:
   `192.168.2.1` may then fail and Mimo may show no live view at all while capturing (inferred).
 - Mitigation: turn **mobile data off** (and forget other saved Wi-Fi networks for the test) so the
   camera's Wi-Fi is the only network; accept "stay connected" if Android warns that it has no internet.
+  On Samsung also turn off "Switch to mobile data" (Wi-Fi → Intelligent Wi-Fi), elsewhere "Adaptive
+  connectivity" or "Wi-Fi assistant" if present.
+- **Without PCAPdroid, Mimo does not need mobile data off**: it binds its own sockets to the camera's
+  network. Mobile data off is needed only for the capture. Open Mimo once beforehand with internet
+  (login, updates), since it may want the account at start.
 - How to tell: in PCAPdroid's Connections tab, look for `192.168.2.1:9004` (UDP) from DJI Mimo with
   traffic flowing in both directions while Mimo shows the picture. If it is missing, marked as an
   error, or the live view breaks only while PCAPdroid runs, use the fallback below.
@@ -683,29 +689,32 @@ started by the phone, so that is not a limit here.
 ### Recording
 
 1. Start the Wi-Fi capture (PCAPdroid, or the Mac sniffer). Check that the HCI snoop log is enabled.
-2. Keep notes with the wall-clock time of each action (`date +%T` on the Mac, or the phone clock;
-   note the offset between the two once). The timestamps line actions up with packets.
-3. The script (camera on, in video mode, idle, not connected to anything):
+2. Keep the actions **at least 10 s apart**: then they can be matched to the packets by their order
+   and the pauses, and the clocks of phone and Mac need not agree. Note each action with the time
+   from the phone's clock (minutes are enough).
+3. The script for option B (camera on, in video mode, idle, not connected to anything):
 
-   | t | action |
-   |---|---|
-   | 0 | open Mimo, let it connect to the camera over Bluetooth; wait until it shows the camera |
-   | 1 | open the camera view (live view); wait until the picture appears (Mimo joins the camera's Wi-Fi) |
-   | 2 | wait **10 s** without touching anything |
-   | 3 | point the camera at a millisecond stopwatch on the Mac screen; photograph the Mac screen and the phone screen together with another phone (latency); 3 times |
-   | 4 | switch the mode in Mimo: video → photo, wait 5 s; → slow motion, wait 5 s; → back to video, wait 5 s |
-   | 5 | change the resolution or aspect ratio once (e.g. 4K 16:9 → 4K 4:3), wait 5 s |
-   | 6 | open the album (playback) in Mimo, wait 5 s, go back to the camera view, wait 5 s |
-   | 7 | optional: start a 5-s recording in Mimo and stop it (this creates a file on the card) |
-   | 8 | leave the camera view (live view off), wait 5 s |
-   | 9 | disconnect the camera in Mimo, wait 5 s |
+   | # | action | then wait |
+   |---|---|---|
+   | 1 | open Mimo, let it connect to the camera; open the camera view until the picture appears | 15 s |
+   | 2 | tap record | 10 s |
+   | 3 | tap stop | 10 s |
+   | 4 | switch the mode to photo | 10 s |
+   | 5 | tap the shutter (one photo) | 10 s |
+   | 6 | switch the mode back to video | 10 s |
+   | 7 | optional: switch to slow motion, wait 10 s, back to video | 10 s |
+   | 8 | leave the camera view (preview off) | 10 s |
+   | 9 | disconnect the camera in Mimo | 5 s |
 
-4. Stop the Wi-Fi capture (PCAPdroid: stop, then share or copy the `.pcap` to the Mac, e.g.
-   `adb pull` from the folder it shows; Mac sniffer: Stop).
-5. Bluetooth log: `adb bugreport ~/osmo-captures/bugreport.zip` (takes a few minutes). The snoop log
-   is inside, usually `FS/data/misc/bluetooth/logs/btsnoop_hci.log` (vendors differ; Samsung:
-   `FS/data/log/bt/`). Unzip only that file if you prefer handing over less:
-   `unzip -j ~/osmo-captures/bugreport.zip '*btsnoop_hci.log*' -d ~/osmo-captures/`.
+   This leaves one short video and one photo on the camera. Mimo connecting may make the camera
+   forget osmo-sync's remote (not known, `docs/PROTOCOL.md` §10.2); if so, osmo-sync asks for
+   approval on the camera screen again next time.
+4. Stop the Wi-Fi capture (PCAPdroid: stop; the file is where you chose when starting, typically
+   `Download/`: `adb pull /sdcard/Download/<name>.pcap ~/osmo-captures/mimo1/`; Mac sniffer: Stop).
+5. Bluetooth log: `adb bugreport ~/osmo-captures/mimo1/bugreport.zip` (takes a few minutes). The
+   snoop log is inside, usually `FS/data/misc/bluetooth/logs/btsnoop_hci.log` (vendors differ;
+   Samsung: `FS/data/log/bt/`). Unzip only that file if you prefer handing over less:
+   `unzip -j ~/osmo-captures/mimo1/bugreport.zip '*btsnoop_hci*' -d ~/osmo-captures/mimo1/`.
 6. Turn the HCI snoop log off again in Developer options.
 
 ### Handing the files over

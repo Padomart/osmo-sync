@@ -13,6 +13,10 @@ osmo-sync does and *not* entering playback, the A5P streams its preview as **H.2
 ≈ 30 fps, ≈ 4 Mbit/s**, an IDR every second, no B-frames. 303 of 303 frames arrived complete in 10 s and
 decode with stock ffmpeg. See [Step 1 results](#step-1-results-2026-12-10).
 
+**Step 3 result (2026-12-10): glass-to-glass latency ≈ 115 ms** (median of four readings, 116–174 ms)
+with ffplay on the Mac, and an even 30.00 fps over the run with no lost frame. See
+[Step 3 results](#step-3-results-2026-12-10).
+
 Confidence tags used throughout:
 
 - **known**: verified on hardware by us, or stated plainly in a source we read;
@@ -27,7 +31,7 @@ our own words; no code was copied.
 
 | option | verdict | latency (end to end) | blocker |
 |---|---|---|---|
-| **A. Wi-Fi live view over the datalink (what DJI Mimo shows)** | **works (Step 1, known)**: 720p30 H.264, ≈ 4 Mbit/s | not measured yet (Step 3) | none found; latency and robustness still to measure |
+| **A. Wi-Fi live view over the datalink (what DJI Mimo shows)** | **works (Steps 1 and 3, known)**: 720p30 H.264, ≈ 4 Mbit/s | **≈ 115 ms** measured (ffplay, 1 m) | none found; robustness at distance still to measure |
 | B. Camera pushes RTMP to a server inside our app | feasible on paper, **conflicts with our rules; dropped** | 0.5–2 s (guess) | joining a router Wi-Fi (`0x07/0x47`) is a network-settings write; the camera's own AP goes away |
 | C. USB webcam (UVC) | works today with any UVC client; not our product | 100–250 ms (guess) | cable; the camera is a webcam, no BLE/Wi-Fi features meanwhile (unknown) |
 
@@ -288,7 +292,7 @@ All latency numbers in this table are estimates, not measurements.
 
 | option | glass to glass (guess) | main risks |
 |---|---|---|
-| A. datalink live view, OS decoder | **100–250 ms** | unknown framing; possibly HEVC (Windows extension); B-frames or reorder delay in the stream; packet loss on 2.4 GHz; DJI could change the format in a firmware update; the preview may be low resolution (fine for framing, not for focus) |
+| A. datalink live view, OS decoder | **100–250 ms** (measured with ffplay: ≈ 115 ms, see Step 3 results) | unknown framing; possibly HEVC (Windows extension); B-frames or reorder delay in the stream; packet loss on 2.4 GHz; DJI could change the format in a firmware update; the preview may be low resolution (fine for framing, not for focus) |
 | A. datalink live view, ffmpeg process | 150–300 ms | same, plus ffmpeg tuning and a user-installed dependency |
 | B. RTMP, own receiver | 0.5–1 s | policy change (network-settings write, `0x02/0x8E`); needs a router or hotspot; no media access while live; A5P bytes unverified |
 | B. RTMP, any player | 1–3 s | as above |
@@ -444,6 +448,37 @@ the ffplay window next to it and take a few screenshots (⇧⌘3). In each, the 
 stopwatch-inside-the-preview is the glass-to-glass latency including ffplay's own decode and display.
 The same with DJI Mimo on the phone, photographed together with the stopwatch, gives the baseline to
 beat. `frames.csv` of the run also shows whether arrival stayed even over a minute.
+
+### Step 3 results (2026-12-10)
+
+One run of `liverecv --pipe | ffplay … -vf setpts=0` (34 s, Ctrl-C), camera about a metre from a
+MacBook showing estopwatch.net, the ffplay window beside the stopwatch, four screenshots:
+
+| screenshot | stopwatch | in the preview | latency |
+|---|---|---|---|
+| 1 | 02.339 | 02.223 | 116 ms |
+| 2 | 05.089 | 04.973 | 116 ms |
+| 3 | 06.955 | 06.781 | 174 ms |
+| 4 | 08.124 | 08.007 | 117 ms |
+
+**Glass-to-glass ≈ 115 ms (median; known)**, one reading at 174 ms. Each reading includes the
+browser drawing the stopwatch, the camera's exposure and encoding, Wi-Fi, reassembly, ffplay's
+decode and the display; it is quantised by the camera's 33 ms frame period and the display refresh,
+which is enough to explain the 174 ms outlier (about two frame periods more, **inferred**). ffplay's
+status line showed no queued audio/video (`aq=0KB vq=0KB`) and a constant 31–32 dropped frames
+(`fd`), all from the backlog at start, so it was not falling behind.
+
+`frames.csv` of the same run: 1020 frames in 34.0 s = **30.00 fps**, frame ids without a gap (**no
+lost frame**), inter-arrival median 33.2 ms, p99 44.7 ms, max 52.3 ms; 34 IDRs (one a second). Rate
+3.7–3.9 Mbit/s.
+
+The run also showed ffmpeg complaining about two things on every frame: the SEI's buffering period
+(names SPS 32) and the DJI metadata NAL (`0xff`, "Failed to parse header of NALU (type 0)"). Removing
+both NAL kinds silences ffmpeg and decodes the same 1013 frames (**known**, replayed offline).
+`liverecv --pipe` now sends frames that way and starts at the first IDR; `--pipe-raw` restores the
+old behaviour, and `stream.h264` is always kept as received.
+
+Not done yet: the DJI Mimo baseline on the phone, and a run at distance or through a wall.
 
 Out of scope for the spike: the GUI, Windows and Linux decoding, packaging.
 
@@ -642,14 +677,15 @@ never talks to a camera.
 
 `docs/research/live-view/liverecv` is described in [Step 1](#spike-plan). Flags: `--for` (recording
 time, default 10 s), `--out` (folder), `--skip` (bytes dropped per `0x02` datagram in `stream.bin`,
-default 8), `--pipe` (complete H.264 frames to stdout), `--ack` (receive slice between ACKs, default
+default 8), `--pipe` (complete H.264 frames to stdout, from the first IDR on, without SEI and the `0xff` NAL),
+`--pipe-raw` (with `--pipe`: frames exactly as received), `--ack` (receive slice between ACKs, default
 30 ms), `--camera`, `--debug` (the osmo-sync hex-dump log; large, since every `0x02` datagram is
 dumped) and `--replay <capture.pcap>` (no camera: rerun a capture through the recorder). Output:
 `capture.pcap`, `stream.bin` (raw payloads), `stream.h264` (reassembled frames), `frames.csv` (per
 frame: id, fragments, bytes, first and last arrival in ms, IDR) and `rate.csv`. It takes the camera
 lock like any osmo-sync command, so it cannot run alongside the CLI or the TUI. Its tests
 (`go test ./docs/research/live-view/liverecv`) check the recorder's files and the reassembly (a lost
-fragment, fragments out of order) on synthetic datagrams.
+fragment, fragments out of order) and the cleaning of access units on synthetic data.
 
 ## Sources
 

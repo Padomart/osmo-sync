@@ -100,3 +100,17 @@ func TestReassembly(t *testing.T) {
 		t.Fatalf("frames.csv:\n%s", csv)
 	}
 }
+
+func TestCleanAU(t *testing.T) {
+	au := []byte{
+		0, 0, 0, 1, 0x06, 0x00, 0x19, 0, 0, 0, 0x80, // SEI
+		0, 0, 0, 1, 0x09, 0x10, // AUD
+		0, 0, 0, 1, 0xff, 0x84, 0x43, 0, 0, 0x90, // DJI metadata
+		0, 0, 1, 0x41, 0xee, 0x27, 0x00, // slice (3-byte start code), then a trailing zero byte
+		0, 0, 0, 1, 0x41, 0x9a,
+	}
+	want := []byte{0, 0, 0, 1, 0x09, 0x10, 0, 0, 0, 1, 0x41, 0xee, 0x27, 0, 0, 0, 1, 0x41, 0x9a}
+	if got := cleanAU(au); string(got) != string(want) {
+		t.Fatalf("got  % x\nwant % x", got, want)
+	}
+}

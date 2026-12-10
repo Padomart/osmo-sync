@@ -36,8 +36,10 @@
 //	19      constant within a frame, meaning unknown
 //
 // With --pipe the complete frames also go to stdout, for example into ffplay, to
-// watch the stream live and measure latency (LIVE_VIEW.md, step 3). The pipe never
-// holds up the receive loop: frames it cannot take at once are dropped and counted.
+// watch the stream live and measure latency (LIVE_VIEW.md, step 3): from the first
+// IDR on, and without the DJI metadata NAL (header byte 0xff) and the SEI, which
+// only make decoders complain (--pipe-raw keeps them). The pipe never holds up the
+// receive loop: frames it cannot take at once are dropped and counted.
 package main
 
 import (
@@ -73,12 +75,14 @@ func main() {
 		out     = flag.String("out", "", "output folder (default: ./liverecv-<time>)")
 		skip    = flag.Int("skip", datalink.HeaderLen, "bytes to drop from each 0x02 datagram in stream.bin / --pipe")
 		pipe    = flag.Bool("pipe", false, "also write the reassembled H.264 frames to stdout (for ffplay)")
+		pipeRaw = flag.Bool("pipe-raw", false, "with --pipe: send frames as received (keep the 0xff NAL and SEI, do not wait for an IDR)")
 		camera  = flag.String("camera", "", "camera to use: part of its BLE name, or its ID (default: the Action 5 Pro)")
 		ack     = flag.Duration("ack", 30*time.Millisecond, "receive slice; an ACK goes out after each")
 		debug   = flag.Bool("debug", false, "also write the osmo-sync hex-dump debug log (large: every 0x02 datagram)")
 		replay  = flag.String("replay", "", "no camera: run a capture.pcap written earlier through the recorder into --out")
 	)
 	flag.Parse()
+	pipeClean = !*pipeRaw
 	if *replay != "" {
 		if err := replayPcap(*replay, *out, *skip, *pipe); err != nil {
 			fmt.Fprintln(os.Stderr, "liverecv:", err)
@@ -345,6 +349,7 @@ type recorder struct {
 	pcap, bin, csv *os.File
 	h264, frames   *os.File
 	pipeCh         chan []byte // complete frames for --pipe
+	pipeStarted    bool        // an IDR went to the pipe (clean mode)
 	pipeDone       chan struct{}
 	skip           int
 	local          net.IP
@@ -530,9 +535,14 @@ func (r *recorder) reassemble(dg datalink.Datagram) {
 	fmt.Fprintf(r.frames, "%d,%d,%d,%d,%.3f,%.3f,%v\n", r.nFrames, a.id, a.count, len(frame), ms(a.first), ms(a.last), idr)
 	r.h264.Write(frame)
 	r.nFrames++
-	if r.pipeCh != nil {
+	if r.pipeCh != nil && (!pipeClean || r.pipeStarted || idr) {
+		out := frame
+		if pipeClean {
+			r.pipeStarted = true
+			out = cleanAU(frame)
+		}
 		select {
-		case r.pipeCh <- frame:
+		case r.pipeCh <- out:
 		default:
 			r.nPipeDrop++
 		}
@@ -694,4 +704,36 @@ func replayPcap(path, out string, skip int, pipe bool) error {
 	}
 	rec.summary(out)
 	return nil
+}
+
+// pipeClean: --pipe sends cleaned frames from the first IDR on (not --pipe-raw).
+var pipeClean = true
+
+// cleanAU returns an Annex B access unit without its SEI NAL units and without NAL
+// units whose forbidden bit is set (the DJI metadata NAL, header byte 0xff). Every
+// NAL unit kept gets a 4-byte start code.
+func cleanAU(b []byte) []byte {
+	var starts []int // index of the first byte after each 00 00 01
+	for i := 0; i+2 < len(b); i++ {
+		if b[i] == 0 && b[i+1] == 0 && b[i+2] == 1 {
+			starts = append(starts, i+3)
+			i += 2
+		}
+	}
+	out := make([]byte, 0, len(b))
+	for k, s := range starts {
+		e := len(b)
+		if k+1 < len(starts) {
+			e = starts[k+1] - 3
+			for e > s && b[e-1] == 0 { // trailing zeros belong to the next start code
+				e--
+			}
+		}
+		if s >= e || b[s]&0x80 != 0 || b[s]&0x1f == 6 {
+			continue
+		}
+		out = append(out, 0, 0, 0, 1)
+		out = append(out, b[s:e]...)
+	}
+	return out
 }

@@ -5,7 +5,14 @@ Status: research, December 2026. Nothing here is in the product. Branch `researc
 **Paused (2026-12-10)** until the DJI Mimo capture (Appendix A): live view works (720p30 H.264, ≈ 115
 ms), but control during it cannot use a separate Bluetooth link on the A5P, so it points to option B,
 control over the datalink ([Control during live view](#control-during-live-view-2026-12-10)). The
-wrap-up (PROTOCOL.md §4.10, done; "Proposed API"; the PR into main) resumes after the capture.
+wrap-up (PROTOCOL.md §4.10, done; "Proposed API", drafted; the PR into main) resumes after the
+capture: **no PR before it** (decision of 2026-12-10).
+
+Before merging into main (decision of 2026-12-10): the names of other protocol projects and their
+file references are taken out of this document, as the repository's self-contained rule requires;
+the full sources stay on the `research/live-view` branch. Anything taken from djictl into code or test
+data (for example the `RMVT` bytes, if ever used) gets its entry in `THIRD_PARTY_LICENSES`, like the
+other third-party material.
 
 Decisions (2026-12-10): Step 0 and Step 1 of the [spike](#spike-plan) are approved; Step 1's receiver
 may send only frames from the current allowlist and never enters playback. Step 2 (`RMVT`) is
@@ -639,6 +646,114 @@ For Offshoot (the MyGo GUI), nothing has to be built now; these are the seams to
    cross builds and avoids LGPL relinking duties.
 7. **Battery and heat** become visible concerns: show the battery level and an overheat state while
    live (both already in `State`).
+8. **No internet while live (product consequence, decision of 2026-12-10).** During live view the
+   computer is on the camera's Wi-Fi access point, which has no internet; unlike a phone, a laptop
+   usually has no mobile data to fall back on, so mail, chat, sync and calls stop for as long as the
+   preview runs. Live view is therefore an **explicit mode the user enters** (a button, never
+   started because a tab or window opened), shown with a clear notice for its whole duration
+   ("connected to the camera's Wi-Fi, no internet until you leave live view"), and left
+   **automatically** on exit, on idle and on errors, always returning to the usual network (the same
+   restore as after a sync).
+
+## Proposed API (design only, 2026-12-10)
+
+A sketch for `pkg/osmo`, to be settled after the DJI Mimo capture (control). Nothing is implemented.
+
+**An explicit operation.** Live view is a scheduler operation like `pull`: `OpLiveView`, holding the
+camera lock, the Wi-Fi connection and the datalink (out of playback) for its duration.
+
+```go
+// StartLiveView joins the camera's Wi-Fi and starts the preview. Front ends call it
+// only on an explicit user action; it emits LiveViewStarted with NoInternet set.
+func (c *Client) StartLiveView(ctx context.Context, opt LiveViewOptions) (*LiveView, error)
+
+type LiveViewOptions struct {
+	// IdleTimeout ends the live view when the front end has not called Touch for
+	// this long (default 2 min; 0 means the default, never "forever").
+	IdleTimeout time.Duration
+	// MaxDuration ends it in any case (default 30 min), so a forgotten window
+	// cannot keep the computer off the internet.
+	MaxDuration time.Duration
+}
+
+type LiveView struct{ /* … */ }
+
+// Frames delivers complete access units, latest wins: the channel holds a few
+// frames and drops the oldest when the reader is slow. Closed when the live view ends.
+func (v *LiveView) Frames() <-chan Frame
+// Touch tells the live view the user is still watching (window visible, input).
+func (v *LiveView) Touch()
+// Stop ends it (reason "user") and restores Wi-Fi; Done/Reason report the end.
+func (v *LiveView) Stop() error
+func (v *LiveView) Done() <-chan struct{}
+func (v *LiveView) Reason() EndReason
+
+type Frame struct {
+	AU       []byte    // H.264 Annex B, SEI and the DJI metadata NAL stripped (§4.10)
+	Keyframe bool      // IDR, with SPS and PPS in AU
+	Width    int       // from the SPS last seen
+	Height   int
+	Arrived  time.Time // the only clock the stream has
+	Seq      uint64    // frames delivered, gaps mean frames dropped
+}
+```
+
+**Exit reasons** (`EndReason`, also in the `live_view_ended` event): `user` (Stop), `idle` (no
+Touch within IdleTimeout), `max_duration`, `canceled` (the caller's ctx, e.g. the app quits),
+`camera_lost` (no complete frame for 3 s, or the datalink stops answering), `wifi_lost` (the computer
+left the camera's network), `media_operation` (see below), `error`. Every reason ends the same way:
+datalink closed, Wi-Fi restored, `wifi_restored` emitted; a failed restore is reported as today
+(`wifi_restore_failed`).
+
+**Events** (`docs/EVENTS.md`, JSON form): `live_view_started` (`ssid`, `interface`, `no_internet:
+true`, `idle_timeout`, `max_duration`), `live_view_state` (`waiting_keyframe`, `live`, `stalled`),
+`live_view_ended` (`reason`, `error`). **Frames never travel as events** and have no JSON form; the
+`osmo-sync` CLI could offer `osmo-sync live --pipe` (H.264 on stdout for ffplay), itself an explicit
+command that prints the no-internet notice to stderr.
+
+**State.** `State` gains `LiveView` (`off`, `starting`, `waiting_keyframe`, `live`, `stalled`,
+`ending`) next to `WiFi` (which shows the camera network, as during a sync). Media operations and
+live view exclude each other: `List`, `Pull`, `Sync` while live fail with a new `ErrLiveViewActive`
+(`live_view_active`, nothing sent), and the front end asks the user whether to leave live view
+first; `media_operation` is the reason when it does.
+
+**Control while live: pending option B.** If the Mimo capture confirms DUML control over the
+datalink, `LiveView` gets `Record`, `Photo`, `SetMode` and a status derived from the datalink, under a
+new, narrow `safety` profile approved byte for byte; `OpenControl` (R-SDK over Bluetooth) stays
+unavailable while live, since the camera offers no Bluetooth connection then. Until that is settled,
+front ends must not show control buttons during live view.
+
+**Decoding: a per-OS interface in a public package.** Front ends talk only to `pkg/osmo`, so the
+decoder lives under it, for example `pkg/osmo/video`:
+
+```go
+// Decoder turns Frames into pictures; NewDecoder picks the platform's.
+type Decoder interface {
+	Decode(f osmo.Frame) (Picture, error) // may return no picture until a keyframe
+	Close() error
+}
+
+// Picture is 4:2:0 YUV as decoded, for a YUV-capable surface (MyGo Bitmap.UpdateYUV).
+type Picture struct {
+	Width, Height int
+	Format        Format // NV12 or I420
+	Planes        [3][]byte
+	Strides       [3]int
+}
+```
+
+Implementations: VideoToolbox (macOS, cgo, which the macOS build already needs for Bluetooth), Media
+Foundation (Windows, through `golang.org/x/sys/windows` COM calls, no cgo), and an `ffmpeg` process
+or VA-API (Linux). No FFmpeg linked into the binary.
+
+**The CLAUDE.md rule change it needs:**
+
+- "OS-independent protocol code" names the places allowed to hold OS-specific code; it would add
+  the decoder package (`pkg/osmo/video/decode_*.go`), including cgo on macOS there.
+- A new rule: live view starts only on an explicit user action, with the no-internet notice, and ends
+  on idle and on exit with Wi-Fi restored; front ends never start it implicitly.
+- When control over the datalink lands: the DUML control profile joins the R-SDK profiles in the
+  "Read-only" / "R-SDK profiles" rules, with the same narrow-template discipline.
 
 ## Appendix A: capturing DJI Mimo's live view on Android (no root)
 

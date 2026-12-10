@@ -83,8 +83,8 @@ func TestStateMidSync(t *testing.T) {
 	if _, err := c.Sync(ctx, osmo.SyncOptions{Dest: t.TempDir(), Since: since}); err != nil {
 		t.Fatal(err)
 	}
+	rec.stop() // every event is recorded
 	states := rec.states()
-	rec.stop()
 	if mid == nil {
 		t.Fatal("no progress seen")
 	}
@@ -138,6 +138,20 @@ func TestSyncSuspendsControl(t *testing.T) {
 		t.Fatalf("%+v %v", sum, err)
 	}
 	waitControl(t, k, osmo.ControlLive)
+	if s := c.State(); s.Op == nil || s.Op.ID != ctlID || s.Op.Phase != osmo.PhaseLive || s.Link != osmo.LinkControl {
+		t.Errorf("after: %+v", s)
+	}
+	if st, err := k.Record(ctx, osmo.RecordStart); err != nil || !st.Recording {
+		t.Errorf("command after the sync: %+v %v", st, err)
+	}
+	if len(ft.Commands()) != 1 {
+		t.Errorf("commands %v", ft.Commands())
+	}
+	if got := ft.RemoteConnections(); !slices.Equal(got, []bool{true, false}) || ft.Joins() != 1 {
+		t.Errorf("remote connections %v, joins %d", got, ft.Joins())
+	}
+	k.Close()
+	rec.stop() // every event is recorded
 	states := rec.states()
 	for _, s := range states {
 		if s.Op != nil && s.Op.Kind == osmo.OpSync {
@@ -148,15 +162,12 @@ func TestSyncSuspendsControl(t *testing.T) {
 		t.Errorf("op ids: control %d, sync %d", ctlID, syncID)
 	}
 	ctl := sequence(states, func(s osmo.State) osmo.ControlState { return s.Control })
-	if !slices.Equal(ctl, []osmo.ControlState{osmo.ControlOpening, osmo.ControlLive, osmo.ControlSuspended, osmo.ControlOpening, osmo.ControlLive}) {
+	if !slices.Equal(ctl, []osmo.ControlState{osmo.ControlOpening, osmo.ControlLive, osmo.ControlSuspended, osmo.ControlOpening, osmo.ControlLive, osmo.ControlClosed}) {
 		t.Errorf("control %v", ctl)
 	}
 	links := sequence(states, func(s osmo.State) osmo.Link { return s.Link })
-	if !slices.Equal(links, []osmo.Link{osmo.LinkNone, osmo.LinkControl, osmo.LinkNone, osmo.LinkMedia, osmo.LinkNone, osmo.LinkControl}) {
+	if !slices.Equal(links, []osmo.Link{osmo.LinkNone, osmo.LinkControl, osmo.LinkNone, osmo.LinkMedia, osmo.LinkNone, osmo.LinkControl, osmo.LinkNone}) {
 		t.Errorf("links %v", links)
-	}
-	if got := ft.RemoteConnections(); !slices.Equal(got, []bool{true, false}) || ft.Joins() != 1 {
-		t.Errorf("remote connections %v, joins %d", got, ft.Joins())
 	}
 	ctlPhases := sequence(states, func(s osmo.State) osmo.Phase {
 		if s.Op == nil || s.Op.ID != ctlID {
@@ -168,17 +179,6 @@ func TestSyncSuspendsControl(t *testing.T) {
 		slices.Contains(ctlPhases[slices.Index(ctlPhases, osmo.PhaseResumingControl)+1:], osmo.PhaseConnectingRemote) {
 		t.Errorf("control phases %v", ctlPhases)
 	}
-	if s := c.State(); s.Op == nil || s.Op.ID != ctlID || s.Op.Phase != osmo.PhaseLive || s.Link != osmo.LinkControl {
-		t.Errorf("after: %+v", s)
-	}
-	if st, err := k.Record(ctx, osmo.RecordStart); err != nil || !st.Recording {
-		t.Errorf("command after the sync: %+v %v", st, err)
-	}
-	if len(ft.Commands()) != 1 {
-		t.Errorf("commands %v", ft.Commands())
-	}
-	k.Close()
-	rec.stop()
 }
 
 // The GUI flow: List, pick, Pull on one held session (one Wi-Fi join). The control
@@ -559,5 +559,34 @@ func TestRefusedStartHasNoOperation(t *testing.T) {
 		if r := osmo.OriginOf(e); r.OpID != 0 && r.OpKind != osmo.OpList {
 			t.Errorf("%s from %s", e.Type(), r.OpKind)
 		}
+	}
+}
+
+// OpenControl while a session is still being undone (Wi-Fi restore) waits for it,
+// suspended, then connects; it never talks to the camera during the teardown.
+func TestOpenControlDuringDisconnect(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		c, ft, rec := newClient(t, fast(osmotest.Camera{RestoreDelay: time.Duration(i%4) * 10 * time.Millisecond}), nil)
+		if err := c.Connect(ctx); err != nil {
+			t.Fatal(err)
+		}
+		errc := make(chan error, 1)
+		go func() { errc <- c.Disconnect() }()
+		for i%4 != 0 && ft.OnCameraNetwork() && c.State().WiFi != osmo.WiFiStateRestoring {
+			time.Sleep(time.Millisecond)
+		}
+		k, err := c.OpenControl(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := <-errc; err != nil {
+			t.Fatal(err)
+		}
+		waitControl(t, k, osmo.ControlLive)
+		if ft.OnCameraNetwork() {
+			t.Error("connected during the teardown")
+		}
+		k.Close()
+		rec.stop()
 	}
 }

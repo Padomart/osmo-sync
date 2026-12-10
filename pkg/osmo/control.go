@@ -81,6 +81,7 @@ type Control struct {
 
 	mu         sync.Mutex
 	state      ControlState
+	unlisted   bool               // returned suspended, not in State yet: resume waits for it
 	suspending bool               // a suspension waits for the running command
 	r          Remote             // the link, while it is up
 	wcancel    context.CancelFunc // stops the current watch
@@ -124,14 +125,28 @@ func (c *Client) OpenControl(ctx context.Context) (k *Control, err error) {
 	}
 	c.nextID++
 	k = &Control{c: c, id: c.nextID, state: ControlOpening, done: make(chan struct{})}
+	// A media operation or session (also one still being undone) has the camera:
+	// the link waits, suspended, for it to end.
+	deferred := c.op != nil || c.Connected() || c.tearing > 0
+	if deferred {
+		k.state, k.unlisted = ControlSuspended, true
+	}
 	c.ctl = k
-	deferred := c.op != nil || c.Connected()
 	c.smu.Unlock()
 
 	op := &Operation{ID: k.id, Kind: OpControl, Phase: PhaseStarting, Started: time.Now()}
 	if deferred {
-		k.state = ControlSuspended
 		c.mutate(func(s *State) { c.ctlOp, s.Control = op, ControlSuspended; c.foreground(s) })
+		k.mu.Lock()
+		k.unlisted = false
+		k.mu.Unlock()
+		// What it waited for may have ended meanwhile, its resume skipped.
+		c.smu.Lock()
+		free := c.op == nil && !c.Connected() && c.tearing == 0
+		c.smu.Unlock()
+		if free {
+			k.resume()
+		}
 		return k, nil
 	}
 	c.mutate(func(s *State) { c.ctlOp, s.Control = op, ControlOpening; c.foreground(s) })
@@ -213,14 +228,14 @@ func (k *Control) connect(ctx context.Context) error {
 		sub := k.sub
 		k.mu.Unlock()
 		readyOnce.Do(func() { close(ready) })
+		if changed { // before a command waiting for it returns, so State agrees with it
+			k.emit(StatusReport{Status: s})
+		}
 		if sub != nil {
 			select {
 			case sub <- s:
 			default:
 			}
-		}
-		if changed {
-			k.emit(StatusReport{Status: s})
 		}
 	}
 	var gate sync.Mutex
@@ -362,7 +377,7 @@ func (k *Control) suspend() {
 // control link is closed for good (Done, Err) with a Warning.
 func (k *Control) resume() {
 	k.mu.Lock()
-	if k.state != ControlSuspended || k.rcancel != nil {
+	if k.state != ControlSuspended || k.rcancel != nil || k.unlisted {
 		k.mu.Unlock()
 		return
 	}

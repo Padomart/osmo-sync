@@ -8,6 +8,11 @@ deferred until Step 1 shows no usable stream, and then needs approval with exact
 dropped. The Mimo capture guide targets Android without root. R-SDK control alongside live view is an
 [open question](#open-questions-after-step-1) for after Step 1.
 
+**Step 1 result (2026-12-10): the live view works with no new command.** Opening the datalink as
+osmo-sync does and *not* entering playback, the A5P streams its preview as **H.264 High, 1280×720,
+≈ 30 fps, ≈ 4 Mbit/s**, an IDR every second, no B-frames. 303 of 303 frames arrived complete in 10 s and
+decode with stock ffmpeg. See [Step 1 results](#step-1-results-2026-12-10).
+
 Confidence tags used throughout:
 
 - **known**: verified on hardware by us, or stated plainly in a source we read;
@@ -22,11 +27,12 @@ our own words; no code was copied.
 
 | option | verdict | latency (end to end) | blocker |
 |---|---|---|---|
-| **A. Wi-Fi live view over the datalink (what DJI Mimo shows)** | **likely feasible, unproven** | 100–250 ms (guess) | the framing of `pktType 0x02` is unknown; needs one capture |
+| **A. Wi-Fi live view over the datalink (what DJI Mimo shows)** | **works (Step 1, known)**: 720p30 H.264, ≈ 4 Mbit/s | not measured yet (Step 3) | none found; latency and robustness still to measure |
 | B. Camera pushes RTMP to a server inside our app | feasible on paper, **conflicts with our rules; dropped** | 0.5–2 s (guess) | joining a router Wi-Fi (`0x07/0x47`) is a network-settings write; the camera's own AP goes away |
 | C. USB webcam (UVC) | works today with any UVC client; not our product | 100–250 ms (guess) | cable; the camera is a webcam, no BLE/Wi-Fi features meanwhile (unknown) |
 
-**Recommended path: option A.** The A5P already streams `pktType 0x02` (1472-byte, high-entropy
+**Recommended path: option A** (confirmed by Step 1, see the note above; the paragraph below is the
+plan as written before it). The A5P already streams `pktType 0x02` (1472-byte, high-entropy
 datagrams) to us on the datalink we open today, as long as we do not put it into playback mode. One
 public project names that packet type "video, H.264/H.265". The smallest experiment that settles the
 question needs **no new command**: open the datalink as `osmo-sync` does now, skip the playback
@@ -301,7 +307,8 @@ Cross-cutting risks:
 
 ## 8. Feasibility verdicts
 
-- **A. Wi-Fi live view over the datalink: feasible with high probability (≈ 70 %, inferred).** The
+- **A. Wi-Fi live view over the datalink: works (known, Step 1 on 2026-12-10).** The estimate before
+  Step 1 follows for the record. **Feasible with high probability (≈ 70 %, inferred).** The
   bytes already arrive at our socket. What remains is reverse engineering the `0x02` framing, which a
   single capture should settle; no evidence suggests encryption (high entropy is expected from
   compressed video either way, see risk below). Main residual risks: an encrypted or obfuscated
@@ -370,21 +377,73 @@ playback mode), and writes `capture.pcap` (all received datagrams, readable by W
 `ffprobe` or `ffplay` shows a picture of what the lens sees. If an inner header shows up, rerun with
 `--skip N` (or I adapt the reassembly once the framing is known).
 
-**Step 2 (only if Step 1 gets no usable stream): the `RMVT` trigger.** Deferred; it needs your
-approval with exact bytes first (see below).
+### Step 1 results (2026-12-10)
+
+One run of `liverecv --for 10s`, camera in video mode with its screen on, Mac about a metre away,
+macOS 26. All **known** (measured), except where marked.
+
+| what | value |
+|---|---|
+| playback mode reported by the camera | false throughout |
+| `0x02` datagrams | 3526 in 9.99 s: **353 packets/s, 3.99 Mbit/s** (per full second: min 3.71, median 3.99, max 4.08) |
+| datagram sizes | 1472 bytes (3224 of 3526); the last fragment of a frame is shorter |
+| header seq | +8 per datagram, no gaps |
+| longest gap between datagrams | 47 ms |
+| other traffic | 942 `0x01` (status/ACK window), 6 `0x03` |
+| codec | **H.264 High, level 3.2, 1280×720, yuv420p, BT.709, limited range, progressive** |
+| frames | 303 complete, **0 incomplete** (no loss at 1 m), **30.3 fps**; inter-arrival median 33.2 ms (p10 28.1, p90 38.9, max 47.8) |
+| GOP | IDR every 30 frames (1 s), I and P only (`has_b_frames=0`): no reorder delay |
+| frame size | P ≈ 16 KB mean; IDR 17–36 KB; at most 25 fragments per frame |
+| fragment spread | first to last datagram of a frame: median 1.8 ms, max 5.2 ms |
+| start | the first three frames arrived within 2 ms (a small backlog), then at frame rate; the first IDR came 10 frames in |
+| decode | `ffprobe`/`ffmpeg -f h264` on the reassembled stream: 293 frames decoded (all from the first IDR on); a picture of the room |
+
+**The framing of a `0x02` datagram** (known from this capture, field meanings partly guesses):
+
+```
+0..7    datalink header (pktType 0x02, seq +8 per datagram)
+8..9    varies, meaning unknown
+10..11  the datalink seq again
+12..15  zero
+16      frame id, u8, +1 per frame
+17..18  u16 LE: bits 0-6 fragment count, bits 7-12 fragment index (0-based),
+        bits 13-15 constant within a frame (meaning unknown: guess, frame flags)
+19      constant within a frame, mostly 0 (meaning unknown)
+20..    up to 1452 bytes of the frame
+```
+
+Concatenating the fragments of a frame by index gives one access unit in Annex B form: SEI (with a
+buffering period that names SPS 32, which ffmpeg warns about and ignores), access-unit delimiter, a
+17-byte NAL with header byte `0xff` (type 31, forbidden bit set: DJI per-frame metadata, guess), the
+slice(s); SPS and PPS precede each IDR. Strict decoders (VideoToolbox) will likely need the `0xff` NAL
+and the odd SEI removed when we build their samples (**inferred**, to try). The stream has no VUI
+timing (ffprobe reports a meaningless frame rate), so a player must clock frames by arrival time.
+
+`liverecv` now does this reassembly (`stream.h264`, `frames.csv`, and complete frames on `--pipe`);
+`--replay capture.pcap` reruns an earlier capture through it, without the camera. Replaying this
+capture gives a `stream.h264` identical to an independent reassembly in Python.
+
+**Step 2 (only if Step 1 gets no usable stream): the `RMVT` trigger.** Not needed: Step 1 got a usable
+stream. Still deferred; it would need your approval with exact bytes first (see below).
 
 **Step 3: latency (once Step 1 decodes).** Watch the stream live and compare against a stopwatch:
 
 ```bash
-~/osmo-captures/liverecv --for 60s --pipe --skip <N> --out ~/osmo-captures/step3 \
-  | ffplay -hide_banner -fflags nobuffer -flags low_delay -framedrop -probesize 32 -analyzeduration 0 -f h264 -
+go build -o ~/osmo-captures/liverecv ./docs/research/live-view/liverecv
+~/osmo-captures/liverecv --for 60s --pipe --out ~/osmo-captures/step3 \
+  | ffplay -hide_banner -fflags nobuffer -flags low_delay -framedrop \
+      -probesize 32 -analyzeduration 0 -vf setpts=0 -f h264 -
 ```
+
+`--pipe` writes only complete frames; `-vf setpts=0` makes ffplay show each frame as soon as it is
+decoded (the stream carries no timing, so without it ffplay paces at its default 25 fps and falls
+further behind every second). The picture starts at the first IDR, within a second.
 
 Open a millisecond stopwatch on the Mac screen (a browser page is fine), point the camera at it, put
 the ffplay window next to it and take a few screenshots (⇧⌘3). In each, the stopwatch minus the
 stopwatch-inside-the-preview is the glass-to-glass latency including ffplay's own decode and display.
-(`-f hevc` if Step 1 showed HEVC.) The same with DJI Mimo on the phone, photographed together with the
-stopwatch, gives the baseline to beat.
+The same with DJI Mimo on the phone, photographed together with the stopwatch, gives the baseline to
+beat. `frames.csv` of the run also shows whether arrival stayed even over a minute.
 
 Out of scope for the spike: the GUI, Windows and Linux decoding, packaging.
 
@@ -394,7 +453,11 @@ Out of scope for the spike: the GUI, Windows and Linux decoding, packaging.
   flows): not tested by decision; to be looked at once Step 1 works. Today osmo-sync never has R-SDK and
   the DUML/Wi-Fi path open together (`docs/PROTOCOL.md` §10.6).
 - How the preview reacts to mode and resolution changes (new SPS, aspect ratio).
-- Whether the `0x02` window is reliable (retransmissions) or lossy.
+- Whether the `0x02` window is reliable (retransmissions) or lossy: no frame was lost at 1 m, so this
+  needs a run at distance or through a wall.
+- The unknown fragment-header fields (bytes 8–9, bits 13–15 of 17–18, byte 19) and the `0xff` NAL:
+  harmless for decoding, possibly timestamps or exposure metadata.
+- Whether the preview resolution or bit rate changes with the recording mode (4K, slow motion, photo).
 
 ## New frames that would need approval
 
@@ -578,11 +641,15 @@ never talks to a camera.
 ## Appendix C: `liverecv`
 
 `docs/research/live-view/liverecv` is described in [Step 1](#spike-plan). Flags: `--for` (recording
-time, default 10 s), `--out` (folder), `--skip` (bytes dropped per `0x02` datagram, default 8),
-`--pipe` (payloads to stdout), `--ack` (receive slice between ACKs, default 30 ms), `--camera`, and
-`--debug` (the osmo-sync hex-dump log; large, since every `0x02` datagram is dumped). It takes the
-camera lock like any osmo-sync command, so it cannot run alongside the CLI or the TUI. Its test
-(`go test ./docs/research/live-view/liverecv`) checks the recorder's files on synthetic datagrams.
+time, default 10 s), `--out` (folder), `--skip` (bytes dropped per `0x02` datagram in `stream.bin`,
+default 8), `--pipe` (complete H.264 frames to stdout), `--ack` (receive slice between ACKs, default
+30 ms), `--camera`, `--debug` (the osmo-sync hex-dump log; large, since every `0x02` datagram is
+dumped) and `--replay <capture.pcap>` (no camera: rerun a capture through the recorder). Output:
+`capture.pcap`, `stream.bin` (raw payloads), `stream.h264` (reassembled frames), `frames.csv` (per
+frame: id, fragments, bytes, first and last arrival in ms, IDR) and `rate.csv`. It takes the camera
+lock like any osmo-sync command, so it cannot run alongside the CLI or the TUI. Its tests
+(`go test ./docs/research/live-view/liverecv`) check the recorder's files and the reassembly (a lost
+fragment, fragments out of order) on synthetic datagrams.
 
 ## Sources
 

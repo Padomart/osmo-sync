@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,5 +54,49 @@ func TestRecorder(t *testing.T) {
 	pc, _ := os.ReadFile(filepath.Join(dir, "capture.pcap"))
 	if binary.LittleEndian.Uint32(pc) != 0xa1b2c3d4 || len(pc) != 24+301*16+300*(42+1472)+(42+34) {
 		t.Fatalf("capture.pcap: %d bytes", len(pc))
+	}
+}
+
+// frag builds a 0x02 datagram carrying fragment index/count of frame id.
+func frag(seq uint16, id uint8, index, count int, data []byte) []byte {
+	fh := make([]byte, 12)
+	binary.LittleEndian.PutUint16(fh[2:], seq)
+	fh[8] = id
+	binary.LittleEndian.PutUint16(fh[9:], uint16(count)|uint16(index)<<7|3<<13)
+	raw := datalink.UDPHeader(typeStream, len(fh)+len(data), 0x4242, seq)
+	return append(append(raw, fh...), data...)
+}
+
+// TestReassembly: a complete frame, one missing a fragment (dropped when the next
+// frame starts), and one whose fragments arrive out of order.
+func TestReassembly(t *testing.T) {
+	dir := t.TempDir()
+	r, err := newRecorder(dir, datalink.HeaderLen, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Now()
+	idr := []byte{0, 0, 0, 1, 0x67, 0x64, 0, 0, 0, 1, 0x65, 0x88}
+	p := []byte{0, 0, 0, 1, 0x41, 0x9a}
+	for i, raw := range [][]byte{
+		frag(0, 5, 0, 3, idr), frag(8, 5, 1, 3, []byte{1, 2}), frag(16, 5, 2, 3, []byte{3}),
+		frag(24, 6, 0, 2, p), // index 1 lost
+		frag(40, 7, 1, 2, []byte{9}), frag(32, 7, 0, 2, p),
+	} {
+		r.datagram(datalink.Datagram{At: t0.Add(time.Duration(i) * time.Millisecond), Raw: raw})
+	}
+	r.summary(dir)
+	r.close()
+	if r.nFrames != 2 || r.nDropped != 1 || r.nIDR != 1 {
+		t.Fatalf("frames %d, dropped %d, idr %d", r.nFrames, r.nDropped, r.nIDR)
+	}
+	es, _ := os.ReadFile(filepath.Join(dir, "stream.h264"))
+	want := append(append(append(append([]byte{}, idr...), 1, 2, 3), p...), 9)
+	if string(es) != string(want) {
+		t.Fatalf("stream.h264 % x, want % x", es, want)
+	}
+	csv, _ := os.ReadFile(filepath.Join(dir, "frames.csv"))
+	if n := len(strings.Split(strings.TrimSpace(string(csv)), "\n")); n != 3 || !strings.Contains(string(csv), ",5,3,15,") {
+		t.Fatalf("frames.csv:\n%s", csv)
 	}
 }

@@ -17,10 +17,27 @@
 //	capture.pcap  every datagram received, wrapped in Ethernet/IPv4/UDP headers so
 //	              Wireshark and stream_probe.py read it
 //	stream.bin    the 0x02 payloads in arrival order, --skip bytes dropped from each
+//	stream.h264   the H.264 elementary stream (Annex B): the 0x02 datagrams put back
+//	              together into frames by their fragment header; incomplete frames
+//	              are dropped
+//	frames.csv    one line per frame: id, fragments, bytes, arrival of its first and
+//	              last datagram, whether it carries an IDR slice
 //	rate.csv      per-second packets and bytes of the 0x02 stream
 //
-// With --pipe the same bytes as stream.bin also go to stdout, for example into
-// ffplay, to watch the stream live and measure latency (LIVE_VIEW.md, step 3).
+// Each 0x02 datagram is the 8-byte datalink header, a 12-byte fragment header and
+// up to 1452 bytes of the frame (LIVE_VIEW.md, "Step 1 results"):
+//
+//	8..9    varies, meaning unknown
+//	10..11  the datalink seq again
+//	12..15  zero
+//	16      frame id (u8, +1 per frame)
+//	17..18  u16 LE: bits 0-6 fragment count, bits 7-12 fragment index, bits 13-15
+//	        constant within a frame, meaning unknown
+//	19      constant within a frame, meaning unknown
+//
+// With --pipe the complete frames also go to stdout, for example into ffplay, to
+// watch the stream live and measure latency (LIVE_VIEW.md, step 3). The pipe never
+// holds up the receive loop: frames it cannot take at once are dropped and counted.
 package main
 
 import (
@@ -29,7 +46,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
@@ -56,12 +72,20 @@ func main() {
 		seconds = flag.Duration("for", 10*time.Second, "how long to record once the datalink is up")
 		out     = flag.String("out", "", "output folder (default: ./liverecv-<time>)")
 		skip    = flag.Int("skip", datalink.HeaderLen, "bytes to drop from each 0x02 datagram in stream.bin / --pipe")
-		pipe    = flag.Bool("pipe", false, "also write the 0x02 payloads to stdout (for ffplay)")
+		pipe    = flag.Bool("pipe", false, "also write the reassembled H.264 frames to stdout (for ffplay)")
 		camera  = flag.String("camera", "", "camera to use: part of its BLE name, or its ID (default: the Action 5 Pro)")
 		ack     = flag.Duration("ack", 30*time.Millisecond, "receive slice; an ACK goes out after each")
 		debug   = flag.Bool("debug", false, "also write the osmo-sync hex-dump debug log (large: every 0x02 datagram)")
+		replay  = flag.String("replay", "", "no camera: run a capture.pcap written earlier through the recorder into --out")
 	)
 	flag.Parse()
+	if *replay != "" {
+		if err := replayPcap(*replay, *out, *skip, *pipe); err != nil {
+			fmt.Fprintln(os.Stderr, "liverecv:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(*seconds, *out, *skip, *pipe, *camera, *ack, *debug); err != nil {
 		fmt.Fprintln(os.Stderr, "liverecv:", err)
 		os.Exit(1)
@@ -319,7 +343,9 @@ func (r *session) Close() error {
 // recorder writes what the loop receives and keeps the statistics.
 type recorder struct {
 	pcap, bin, csv *os.File
-	pipe           io.Writer
+	h264, frames   *os.File
+	pipeCh         chan []byte // complete frames for --pipe
+	pipeDone       chan struct{}
 	skip           int
 	local          net.IP
 	port           int
@@ -340,6 +366,45 @@ type recorder struct {
 	prevSeq  uint16
 	sizes    map[int]int
 	playback *bool
+
+	asm       assembly // the frame being put together
+	nFrames   int      // complete frames written
+	nDropped  int      // incomplete frames dropped
+	nIDR      int
+	nPipeDrop int
+	frameSize map[int]int // fragment count -> frames
+	maxFrame  int
+}
+
+// assembly collects the fragments of one frame.
+type assembly struct {
+	active      bool
+	id          uint8
+	count       int
+	have        int
+	parts       [][]byte
+	first, last time.Time
+}
+
+// fragment parses the 12-byte fragment header after the datalink header.
+func fragment(raw []byte) (id uint8, count, index int, ok bool) {
+	const h = datalink.HeaderLen
+	if len(raw) < h+12 {
+		return 0, 0, 0, false
+	}
+	v := binary.LittleEndian.Uint16(raw[h+9:])
+	count, index = int(v&0x7f), int(v>>7&0x3f)
+	return raw[h+8], count, index, count > 0 && index < count
+}
+
+// hasIDR reports whether an Annex B frame contains an IDR slice (NAL type 5).
+func hasIDR(b []byte) bool {
+	for i := 0; i+3 < len(b); i++ {
+		if b[i] == 0 && b[i+1] == 0 && b[i+2] == 1 && b[i+3]&0x1f == 5 {
+			return true
+		}
+	}
+	return false
 }
 
 func newRecorder(dir string, skip int, pipe bool) (*recorder, error) {
@@ -354,11 +419,20 @@ func newRecorder(dir string, skip int, pipe bool) (*recorder, error) {
 		return f
 	}
 	r.pcap, r.bin, r.csv = open("capture.pcap"), open("stream.bin"), open("rate.csv")
+	r.h264, r.frames = open("stream.h264"), open("frames.csv")
 	if err != nil {
 		return nil, err
 	}
+	r.frameSize = map[int]int{}
+	fmt.Fprintln(r.frames, "frame,id,fragments,bytes,first_ms,last_ms,idr")
 	if pipe {
-		r.pipe = os.Stdout
+		r.pipeCh, r.pipeDone = make(chan []byte, 64), make(chan struct{})
+		go func() {
+			defer close(r.pipeDone)
+			for f := range r.pipeCh {
+				os.Stdout.Write(f)
+			}
+		}()
 	}
 	gh := make([]byte, 24) // classic pcap, microseconds, Ethernet
 	binary.LittleEndian.PutUint32(gh[0:], 0xa1b2c3d4)
@@ -413,12 +487,57 @@ func (r *recorder) datagram(dg datalink.Datagram) {
 	r.secN++
 	r.secBytes += len(dg.Raw)
 	if len(dg.Raw) > r.skip {
-		p := dg.Raw[r.skip:]
-		r.bin.Write(p)
-		if r.pipe != nil {
-			r.pipe.Write(p)
+		r.bin.Write(dg.Raw[r.skip:])
+	}
+	r.reassemble(dg)
+}
+
+// reassemble adds a 0x02 datagram to the frame being put together and writes the
+// frame once all its fragments are in. A datagram of another frame ends the current
+// one: complete or not, it is never continued.
+func (r *recorder) reassemble(dg datalink.Datagram) {
+	id, count, index, ok := fragment(dg.Raw)
+	if !ok {
+		return
+	}
+	a := &r.asm
+	if a.active && (id != a.id || count != a.count) {
+		r.nDropped++
+		a.active = false
+	}
+	if !a.active {
+		*a = assembly{active: true, id: id, count: count, parts: make([][]byte, count), first: dg.At}
+	}
+	if a.parts[index] == nil {
+		a.parts[index] = dg.Raw[datalink.HeaderLen+12:]
+		a.have++
+	}
+	a.last = dg.At
+	if a.have < a.count {
+		return
+	}
+	var frame []byte
+	for _, p := range a.parts {
+		frame = append(frame, p...)
+	}
+	idr := hasIDR(frame)
+	if idr {
+		r.nIDR++
+	}
+	r.frameSize[a.count]++
+	r.maxFrame = max(r.maxFrame, len(frame))
+	ms := func(t time.Time) float64 { return float64(t.Sub(r.first).Microseconds()) / 1000 }
+	fmt.Fprintf(r.frames, "%d,%d,%d,%d,%.3f,%.3f,%v\n", r.nFrames, a.id, a.count, len(frame), ms(a.first), ms(a.last), idr)
+	r.h264.Write(frame)
+	r.nFrames++
+	if r.pipeCh != nil {
+		select {
+		case r.pipeCh <- frame:
+		default:
+			r.nPipeDrop++
 		}
 	}
+	a.active = false
 }
 
 func (r *recorder) flushSecond() {
@@ -493,19 +612,29 @@ func (r *recorder) summary(dir string) {
 				mbit(s[0]), mbit(s[len(s)/2]), mbit(s[len(s)-1]))
 		}
 		say("0x02 sizes: %v; seq steps: %v", top(r.sizes, 5), top(r.seqs, 5))
+		say("frames: %d complete (%.1f/s), %d incomplete dropped, %d with an IDR slice; largest %d bytes; fragments per frame: %v",
+			r.nFrames, float64(r.nFrames)/max(span, 1e-9), r.nDropped, r.nIDR, r.maxFrame, top(r.frameSize, 5))
+		if r.pipeCh != nil {
+			say("--pipe: %d frames dropped because the reader was slow", r.nPipeDrop)
+		}
 	}
 	r.flushFiles()
-	say("wrote %s/{capture.pcap,stream.bin,rate.csv}", dir)
+	say("wrote %s/{capture.pcap,stream.bin,stream.h264,frames.csv,rate.csv}", dir)
 }
 
 func (r *recorder) flushFiles() {
-	for _, f := range []*os.File{r.pcap, r.bin, r.csv} {
+	for _, f := range []*os.File{r.pcap, r.bin, r.csv, r.h264, r.frames} {
 		f.Sync()
 	}
 }
 
 func (r *recorder) close() {
-	for _, f := range []*os.File{r.pcap, r.bin, r.csv} {
+	if r.pipeCh != nil {
+		close(r.pipeCh)
+		<-r.pipeDone
+		r.pipeCh = nil
+	}
+	for _, f := range []*os.File{r.pcap, r.bin, r.csv, r.h264, r.frames} {
 		f.Close()
 	}
 }
@@ -527,4 +656,42 @@ func top(m map[int]int, n int) []string {
 		out = append(out, fmt.Sprintf("%d×%d", k, m[k]))
 	}
 	return out
+}
+
+// replayPcap feeds the datagrams of a capture.pcap written by liverecv (classic
+// pcap, Ethernet + IPv4 + UDP) through a new recorder in out.
+func replayPcap(path, out string, skip int, pipe bool) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if len(b) < 24 || binary.LittleEndian.Uint32(b) != 0xa1b2c3d4 {
+		return fmt.Errorf("%s: not a little-endian classic pcap", path)
+	}
+	if out == "" {
+		out = "liverecv-replay-" + time.Now().Format("20060102-150405")
+	}
+	if err := os.MkdirAll(out, 0o700); err != nil {
+		return err
+	}
+	rec, err := newRecorder(out, skip, pipe)
+	if err != nil {
+		return err
+	}
+	defer rec.close()
+	const hl = 14 + 20 + 8
+	for off := 24; off+16 <= len(b); {
+		sec, usec := binary.LittleEndian.Uint32(b[off:]), binary.LittleEndian.Uint32(b[off+4:])
+		n := int(binary.LittleEndian.Uint32(b[off+8:]))
+		off += 16
+		if off+n > len(b) {
+			break
+		}
+		if n > hl {
+			rec.datagram(datalink.Datagram{At: time.Unix(int64(sec), int64(usec)*1000), Raw: b[off+hl : off+n]})
+		}
+		off += n
+	}
+	rec.summary(out)
+	return nil
 }

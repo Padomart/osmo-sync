@@ -1,7 +1,12 @@
 # Live view from the Osmo Action 5 Pro: feasibility study
 
-Status: research only, December 2026. Nothing here is implemented, and nothing was sent to the camera
-for this study. Branch `research/live-view`.
+Status: research, December 2026. Nothing here is in the product. Branch `research/live-view`.
+
+Decisions (2026-12-10): Step 0 and Step 1 of the [spike](#spike-plan) are approved; Step 1's receiver
+may send only frames from the current allowlist and never enters playback. Step 2 (`RMVT`) is
+deferred until Step 1 shows no usable stream, and then needs approval with exact bytes. RTMP is
+dropped. The Mimo capture guide targets Android without root. R-SDK control alongside live view is an
+[open question](#open-questions-after-step-1) for after Step 1.
 
 Confidence tags used throughout:
 
@@ -18,7 +23,7 @@ our own words; no code was copied.
 | option | verdict | latency (end to end) | blocker |
 |---|---|---|---|
 | **A. Wi-Fi live view over the datalink (what DJI Mimo shows)** | **likely feasible, unproven** | 100–250 ms (guess) | the framing of `pktType 0x02` is unknown; needs one capture |
-| B. Camera pushes RTMP to a server inside our app | feasible on paper, **conflicts with our rules** | 0.5–2 s (guess) | joining a router Wi-Fi (`0x07/0x47`) is a network-settings write; the camera's own AP goes away |
+| B. Camera pushes RTMP to a server inside our app | feasible on paper, **conflicts with our rules; dropped** | 0.5–2 s (guess) | joining a router Wi-Fi (`0x07/0x47`) is a network-settings write; the camera's own AP goes away |
 | C. USB webcam (UVC) | works today with any UVC client; not our product | 100–250 ms (guess) | cable; the camera is a webcam, no BLE/Wi-Fi features meanwhile (unknown) |
 
 **Recommended path: option A.** The A5P already streams `pktType 0x02` (1472-byte, high-entropy
@@ -26,7 +31,8 @@ datagrams) to us on the datalink we open today, as long as we do not put it into
 public project names that packet type "video, H.264/H.265". The smallest experiment that settles the
 question needs **no new command**: open the datalink as `osmo-sync` does now, skip the playback
 request, record `0x02` for 10 s, and look for an H.264/H.265 bitstream offline
-(`docs/research/live-view/stream_probe.py`). See [Spike plan](#spike-plan).
+(`docs/research/live-view/liverecv` records, `docs/research/live-view/stream_probe.py` analyses).
+See [Spike plan](#spike-plan).
 
 ## 1. What we already know from our own work
 
@@ -195,7 +201,7 @@ makes it a standard UVC device (R-SDK mode code `0x23` "UVC live stream",
 |---|---|---|
 | live view (`0x02`) + media session (list / download) on one datalink | **No**, in practice: listing and downloads need playback mode, which stops the preview. The datalink itself carries both (separate windows), so a quick list *outside* playback is possible but returns only the newest 45 records (`docs/PROTOCOL.md` §4.6). | inferred, medium |
 | live view + HTTP download | Same answer: downloads run inside the playback hold loop (§4.6, §6). | inferred, medium |
-| live view + R-SDK BLE control (record, photo, mode) | Unknown. The datalink needs the camera's Wi-Fi up, which osmo-sync gets through a BLE DUML session; R-SDK and DUML are never open together on one connection (§10.6). R-SDK on its *own* BLE connection while the datalink runs is untested. Mimo itself controls the camera with DUML over the datalink while previewing (guess: commands we do not have in the allowlist). | unknown |
+| live view + R-SDK BLE control (record, photo, mode) | Unknown. The datalink needs the camera's Wi-Fi up, which osmo-sync gets through a BLE DUML session; R-SDK and DUML are never open together on one connection (§10.6). R-SDK on its *own* BLE connection while the datalink runs is untested. Mimo itself controls the camera with DUML over the datalink while previewing (guess: commands we do not have in the allowlist). **Not tested by decision; an [open question](#open-questions-after-step-1) for after Step 1.** | unknown |
 | RTMP + BLE DUML | Yes (battery pushes and stop over BLE). | known (Action 4) |
 | RTMP + live view / media | No: the AP is gone. | known |
 | UVC + anything | Unknown. | — |
@@ -301,7 +307,7 @@ Cross-cutting risks:
   compressed video either way, see risk below). Main residual risks: an encrypted or obfuscated
   payload (low likelihood: nothing else on this link is encrypted), or a start condition we do not
   meet (then the `RMVT` candidate).
-- **B. RTMP: feasible, not recommended.** Works on the Action 4; needs a router/hotspot, gives up the
+- **B. RTMP: feasible, not recommended; dropped (2026-12-10).** Works on the Action 4; needs a router/hotspot, gives up the
   camera's AP and our read-only stance (Wi-Fi network write). Seconds of latency. Revisit only if the
   product ever wants streaming to YouTube and the like, as an explicit, opt-in mode.
 - **C. UVC: feasible today with no work from us; out of scope** except as documentation.
@@ -313,52 +319,90 @@ Cross-cutting risks:
    `LiveView`-style operation in `pkg/osmo` that opens the datalink without entering playback,
    reassembles access units and hands them to the front end; decode with VideoToolbox on macOS first,
    an `ffmpeg` process elsewhere; Media Foundation and VA-API later if the feature proves out.
-3. Keep RTMP and UVC out of the product.
+3. Keep RTMP (dropped) and UVC out of the product.
 
 ## Spike plan
 
 Goal: prove that frames can be received and decoded, with the least risk. Each step stops if the
 previous one already answers the question.
 
-**Step 0: look at what we already receive (no code change, no new command).**
+**Step 0: look at what we already receive (no code change, no new command).** Run it once, with the
+camera on, its screen showing the live view (video mode), and the Mac within a few metres:
 
 ```bash
-# Terminal 1 (optional, gives a pcap with exact timing):
-sudo tcpdump -i en0 -s 0 -w ~/osmo-captures/session.pcap 'host 192.168.2.1'
-# Terminal 2:
+mkdir -p ~/osmo-captures
+# Terminal 1, the Mac's own traffic with the camera (optional, but gives exact timing):
+sudo tcpdump -i en0 -s 0 -w ~/osmo-captures/step0.pcap 'host 192.168.2.1'
+# Terminal 2, once tcpdump says "listening":
 osmo-sync --debug session --hold 5s
+# then Ctrl-C terminal 1, and:
+python3 docs/research/live-view/stream_probe.py <the debug log path osmo-sync printed>
+python3 docs/research/live-view/stream_probe.py ~/osmo-captures/step0.pcap
 ```
 
-Then `python3 docs/research/live-view/stream_probe.py <debug-log or session.pcap>`. The `session`
-command sends only allowlisted frames (handshake, ACK, registration, playback enter/leave). `0x02`
-arrives only in the seconds before playback (≈ 200 packets in a healthy session), so this may or may
-not contain a keyframe, but it shows the inner header and whether start codes are present. `en0`
-captures the Mac's own traffic only; the debug log has the same datagrams.
+The `session` command sends only allowlisted frames (handshake, ACK, registration, playback enter and
+leave). `0x02` arrives only in the seconds before playback (≈ 200 packets in a healthy session), so
+this may or may not contain a keyframe, but it shows the inner header and whether start codes are
+there. `en0` sees only the Mac's own traffic, filtered to the camera.
 
-**Step 1: a research-only receiver that does not enter playback (needs a small tool, no new
-command).** A throwaway program under `docs/research/live-view/` (never part of the product) that
-reuses `internal/datalink`: handshake, registration (`0x00/0x81`, `0x00/0x88`, `0x03/0xDA`), then
-only receive + ACK (with the video cursor echoed, as now) for 10 s, writing every `0x02` payload to a
-file; then close. Every frame it sends is already in `internal/safety`'s allowlist and already sent by
-`osmo-sync session`; it simply never sends `0x02/0x0c`. The camera should stay in live view and keep
-streaming, as in the deaf session. Run `stream_probe.py`, then `ffprobe -f h264` / `-f hevc`, then
-`ffplay -fflags nobuffer -flags low_delay` on the reassembled file. Success: one decoded frame showing
-what the lens sees.
+**Step 1: `liverecv`, a research-only receiver that never enters playback (approved 2026-12-10).**
+`docs/research/live-view/liverecv` (Go, in this module because it reuses `internal/`). It uses
+`pkg/osmo`'s client for the Bluetooth wake, the Wi-Fi join and restore, the pairing identity and the
+camera lock, through a `Transport` of its own whose `Open` brings the datalink up and registers exactly
+as osmo-sync does, then only receives. Every frame it sends is already sent by osmo-sync and allowed by
+`internal/safety` (which checks each one again): TCP 7001 poke, handshake, ACK, `0x00/0x81`,
+`0x00/0x88`, `0x03/0xDA`, and the `0x00/0x88` presence beat every 1.5 s. It **never sends `0x02/0x0c`**
+(playback), and closing never sends "leave playback" because it never entered it. One difference from
+osmo-sync's hold loop: it ACKs every 30 ms instead of every ~500 ms, so a video window of 100 packets
+is not starved at a few Mbit/s (`--ack` changes it).
 
-**Step 2 (only if Step 1 gets no stream): the `RMVT` trigger, after your approval.** See below.
+```bash
+go build -o liverecv ./docs/research/live-view/liverecv
+./liverecv --for 10s --out ~/osmo-captures/step1
+python3 docs/research/live-view/stream_probe.py ~/osmo-captures/step1/capture.pcap --out ~/osmo-captures/step1/probe
+ffprobe -f h264 ~/osmo-captures/step1/stream.bin ; ffprobe -f hevc ~/osmo-captures/step1/stream.bin
+```
 
-**Step 3: latency.** Point the camera at a millisecond stopwatch on the Mac screen, show the decoded
-preview next to it, photograph both with a phone; the difference is glass-to-glass latency. Repeat
-with Mimo on the iPhone for a baseline.
+It prints the `0x02` rate every second and a summary (datagrams, bytes, Mbit/s, packets/s, the
+per-second min/median/max, longest gap, sizes, header-seq steps, and whether the camera reports
+playback mode), and writes `capture.pcap` (all received datagrams, readable by Wireshark),
+`stream.bin` (the `0x02` payloads with `--skip` bytes dropped, 8 by default) and `rate.csv`. Success:
+`ffprobe` or `ffplay` shows a picture of what the lens sees. If an inner header shows up, rerun with
+`--skip N` (or I adapt the reassembly once the framing is known).
+
+**Step 2 (only if Step 1 gets no usable stream): the `RMVT` trigger.** Deferred; it needs your
+approval with exact bytes first (see below).
+
+**Step 3: latency (once Step 1 decodes).** Watch the stream live and compare against a stopwatch:
+
+```bash
+./liverecv --for 60s --pipe --skip <N> --out ~/osmo-captures/step3 \
+  | ffplay -hide_banner -fflags nobuffer -flags low_delay -framedrop -probesize 32 -analyzeduration 0 -f h264 -
+```
+
+Open a millisecond stopwatch on the Mac screen (a browser page is fine), point the camera at it, put
+the ffplay window next to it and take a few screenshots (⇧⌘3). In each, the stopwatch minus the
+stopwatch-inside-the-preview is the glass-to-glass latency including ffplay's own decode and display.
+(`-f hevc` if Step 1 showed HEVC.) The same with DJI Mimo on the phone, photographed together with the
+stopwatch, gives the baseline to beat.
 
 Out of scope for the spike: the GUI, Windows and Linux decoding, packaging.
 
+## Open questions after Step 1
+
+- **R-SDK control alongside live view** (record, mode switch from our remote link while `0x02`
+  flows): not tested by decision; to be looked at once Step 1 works. Today osmo-sync never has R-SDK and
+  the DUML/Wi-Fi path open together (`docs/PROTOCOL.md` §10.6).
+- How the preview reacts to mode and resolution changes (new SPS, aspect ratio).
+- Whether the `0x02` window is reliable (retransmissions) or lossy.
+
 ## New frames that would need approval
 
-None of these has been sent. Each needs your explicit go-ahead first.
+None of these has been sent, and none is planned now.
 
-1. **`RMVT` video handshake** (only for Step 2). A datalink packet of type `0x00` (the handshake
-   type) whose 16-byte payload is the ASCII `RMVT` followed by `01 01` and ten zero bytes:
+1. **`RMVT` video handshake** (Step 2, only if Step 1 shows no usable stream). A datalink packet of
+   type `0x00` (the handshake type) whose 16-byte payload is the ASCII `RMVT` followed by `01 01` and
+   ten zero bytes:
 
    ```
    payload: 52 4d 56 54 01 01 00 00 00 00 00 00 00 00 00 00
@@ -366,15 +410,12 @@ None of these has been sent. Each needs your explicit go-ahead first.
    ```
 
    Why: djictl sends it to "trigger video streaming" (`pkg/djiwifi/constants.go`, `controller.go`,
-   CC0). Not verified on any model by its author as far as the README says. Risk: unknown semantics at
-   the transport layer; worst plausible case is that the camera resets the datalink session, which
-   osmo-sync already recovers from. It is not a DUML command, so `internal/safety` would need a
-   separate datalink-level rule.
-2. **RTMP sequence** (not recommended, listed for completeness). Payloads as documented by Osmosis
-   (`MEDIA_PROTOCOL.md:1326-1388`): `0x02/0xE1` `1a`; `0x02/0x8E` `00 01 1c 00`; `0x07/0x47`
-   PackString(ssid)+PackString(passphrase); `0x08/0x78` with the layout in Osmosis §33; `0x02/0x8E`
-   `01 01 1a 00 01 01` (start) and `... 01 02` (stop). It writes network settings and uses `0x02/0x8E`;
-   both are outside our rules today, so this needs a policy decision, not only an allowlist change.
+   CC0). Its README does not say it was verified on any model. Risk: unknown semantics at the transport
+   layer; the worst plausible case is that the camera resets the datalink session, which osmo-sync
+   already recovers from. It is not a DUML command, so `internal/safety` would need a separate
+   datalink-level rule. I will ask again with the final bytes before sending it.
+
+RTMP is dropped (decision of 2026-12-10); its frames are listed in §3 for reference only.
 
 ## What this means for the GUI architecture now
 
@@ -402,91 +443,128 @@ For Offshoot (the MyGo GUI), nothing has to be built now; these are the seams to
 7. **Battery and heat** become visible concerns: show the battery level and an overheat state while
    live (both already in `State`).
 
-## Appendix A: capturing DJI Mimo's live view yourself
+## Appendix A: capturing DJI Mimo's live view on Android (no root)
 
-This produces the ground truth for Q1: how Mimo starts and stops the preview, what framing `0x02`
-has, and Mimo's latency. You run it; nothing here makes osmo-sync send anything.
+This produces the ground truth for Q1 if Step 1 is not enough: how Mimo starts and stops the
+preview, what framing `0x02` has, and Mimo's latency. You run it; nothing here makes osmo-sync send
+anything. We may not need it at all if Step 1 works.
 
 ### What you need
 
-- A Mac with Xcode installed (for `rvictl`), Wireshark (it includes `tshark`), and PacketLogger
-  (from "Additional Tools for Xcode" at https://developer.apple.com/download/all/).
-- The iPhone with DJI Mimo, connected to the Mac by **USB**, unlocked and trusting the Mac.
+- The Android phone with DJI Mimo, a USB cable, and on the Mac: `adb` (`brew install --cask
+  android-platform-tools`) and Wireshark (it includes `tshark`).
+- For Wi-Fi: PCAPdroid on the phone (Google Play or F-Droid), or, as the fallback, the Mac sniffing
+  the camera's Wi-Fi (below).
 - A folder outside the repository, for example `~/osmo-captures/` (or `reference/captures/`, which is
   git-ignored).
 
 ### Privacy before you start
 
-- `rvi0` sees **all** of the iPhone's traffic. Turn on Airplane mode, then turn Wi-Fi and Bluetooth
-  back on, and close other apps.
-- The BLE trace will contain the **camera's Wi-Fi password** (Mimo reads it over DUML). Keep the files
-  local. Do not upload them anywhere; I will not commit them.
+- The Bluetooth log records **all** Bluetooth traffic of the phone while it is on: unpair or turn off
+  other devices (watch, earbuds, car) for the recording.
+- A bug report (`adb bugreport`) contains a lot of personal data besides the Bluetooth log (system
+  logs, app names, accounts). Keep it local; I will only extract the Bluetooth log from it.
+- Both captures will contain the **camera's Wi-Fi password** (Mimo reads it over BLE, and the Wi-Fi
+  fallback needs it). Keep the files local; nothing is uploaded, nothing is committed.
 
-### One-time setup
+### One-time setup on the phone
 
-1. **iPhone UDID:** `xcrun xctrace list devices` (the id in parentheses after the iPhone's name; it
-   looks like `00008xxx-xxxxxxxxxxxxxxxx`).
-2. **Bluetooth logging profile:** on the iPhone, open
-   https://developer.apple.com/bug-reporting/profiles-and-logs/ , find "Bluetooth" for iOS, download
-   it, install it in Settings → General → VPN & Device Management (it may say "Profile Downloaded" at
-   the top of Settings), and restart the iPhone if asked. The profile expires after a few days.
+1. Developer options: Settings → About phone → tap "Build number" seven times.
+2. Settings → System → Developer options (the path varies by vendor):
+   - turn on **USB debugging**; connect the cable, accept the Mac's key on the phone; `adb devices`
+     on the Mac must list the phone;
+   - set **Enable Bluetooth HCI snoop log** to "Enabled" (some phones offer
+     Disabled / Filtered / Enabled: choose Enabled, not Filtered, which drops payloads);
+   - turn Bluetooth off and on again so the log starts.
+
+### Wi-Fi with PCAPdroid, and whether it can see the camera traffic
+
+PCAPdroid captures without root by acting as a local VPN. Set it up: Target app → DJI Mimo; Dump mode
+→ "PCAP file" (saved on the phone); turn on "Full payload" if offered; start the capture and accept
+the VPN prompt.
+
+Can it see traffic to `192.168.2.1` when Mimo uses the camera's network? Most likely **yes, it is
+routed into PCAPdroid**, but PCAPdroid may **not manage to pass it on**:
+
+- PCAPdroid's VPN routes all IPv4 (`0.0.0.0/1` and `128.0.0.0/1`) and, as far as we can read its
+  source (`CaptureService.java`), does not call `allowBypass()`. Android's documentation says that
+  without `allowBypass()` "it is not possible for apps to side-step the VPN", even with
+  `bindProcessToNetwork`. So Mimo's packets to the camera enter PCAPdroid (stated in the Android docs;
+  inferred for PCAPdroid, whose docs say nothing about this case).
+- PCAPdroid then forwards them through its own sockets on the phone's *default* network. A camera
+  access point has no internet, so Android usually keeps mobile data as the default; the connection to
+  `192.168.2.1` may then fail and Mimo may show no live view at all while capturing (inferred).
+- Mitigation: turn **mobile data off** (and forget other saved Wi-Fi networks for the test) so the
+  camera's Wi-Fi is the only network; accept "stay connected" if Android warns that it has no internet.
+- How to tell: in PCAPdroid's Connections tab, look for `192.168.2.1:9004` (UDP) from DJI Mimo with
+  traffic flowing in both directions while Mimo shows the picture. If it is missing, marked as an
+  error, or the live view breaks only while PCAPdroid runs, use the fallback below.
+
+Its docs also say non-root mode captures only connections started by the phone; the datalink is
+started by the phone, so that is not a limit here.
+
+### Fallback: sniff the camera's Wi-Fi from the Mac (monitor mode)
+
+1. Find the camera AP's channel: join the camera's Wi-Fi with the Mac once (osmo-sync does that), then
+   Option-click the Wi-Fi menu: it shows the channel. Leave the camera network again.
+2. Option-click the Wi-Fi menu → Open Wireless Diagnostics → menu Window → Sniffer; pick that channel
+   and the widest bandwidth offered, Start. The Mac leaves its own network while sniffing; the file
+   lands in `/var/tmp` (`*.pcap`).
+3. **Start sniffing before the phone joins the camera's Wi-Fi**: Wireshark needs the WPA2 four-way
+   handshake of the phone's connection to decrypt it. If Mimo is already connected, turn the phone's
+   Wi-Fi off and on after sniffing has started.
+4. After the recording, decrypt it yourself so the password never has to leave your hands: in
+   Wireshark, Preferences → Protocols → IEEE 802.11 → enable decryption → Decryption keys → Edit → add
+   a `wpa-pwd` key `password:SSID` (the camera's: the SSID shows in the Mac's Wi-Fi menu while osmo-sync is
+   connected, the password is in osmo-sync's config file). Check that EAPOL frames 1–4 are present (filter `eapol`); without them nothing
+   decrypts. Then export the camera's UDP as in "Handing the files over" below, with the extra `-o`
+   options shown there.
 
 ### Recording
 
-1. Start the virtual interface: `rvictl -s <UDID>`; check it exists with `ifconfig rvi0`.
-2. Start the network capture (no filter, so we see every port):
-   `sudo tcpdump -i rvi0 -s 0 -w ~/osmo-captures/mimo-liveview.pcap`
-3. Start PacketLogger → File → New iOS Trace, pick the iPhone. (If live tracing is not offered, the
-   profile still logs; after recording, trigger a sysdiagnose on the iPhone: press both volume buttons
-   and the side button for about a second, wait about 10 minutes, then Settings → Privacy & Security →
-   Analytics & Improvements → Analytics Data → `sysdiagnose_...`; AirDrop it to the Mac. The
-   Bluetooth trace is a `.pklg` inside it.)
-4. Open a notes file and a terminal; before each action below, run `date +%T` (or write the time
-   down). The timestamps are what let me line actions up with packets.
-5. The script (camera in video mode, on and idle, not connected to anything):
+1. Start the Wi-Fi capture (PCAPdroid, or the Mac sniffer). Check that the HCI snoop log is enabled.
+2. Keep notes with the wall-clock time of each action (`date +%T` on the Mac, or the phone clock;
+   note the offset between the two once). The timestamps line actions up with packets.
+3. The script (camera on, in video mode, idle, not connected to anything):
 
    | t | action |
    |---|---|
    | 0 | open Mimo, let it connect to the camera over Bluetooth; wait until it shows the camera |
    | 1 | open the camera view (live view); wait until the picture appears (Mimo joins the camera's Wi-Fi) |
    | 2 | wait **10 s** without touching anything |
-   | 3 | point the camera at a millisecond stopwatch on the Mac screen; take a photo with another phone showing both the Mac screen and the iPhone screen (latency); repeat 3 times |
+   | 3 | point the camera at a millisecond stopwatch on the Mac screen; photograph the Mac screen and the phone screen together with another phone (latency); 3 times |
    | 4 | switch the mode in Mimo: video → photo, wait 5 s; → slow motion, wait 5 s; → back to video, wait 5 s |
    | 5 | change the resolution or aspect ratio once (e.g. 4K 16:9 → 4K 4:3), wait 5 s |
    | 6 | open the album (playback) in Mimo, wait 5 s, go back to the camera view, wait 5 s |
-   | 7 | optional: start a 5-s recording in Mimo and stop it (this does create a file on the card) |
+   | 7 | optional: start a 5-s recording in Mimo and stop it (this creates a file on the card) |
    | 8 | leave the camera view (live view off), wait 5 s |
    | 9 | disconnect the camera in Mimo, wait 5 s |
 
-6. Stop: Ctrl-C the `tcpdump`; in PacketLogger, File → Save (`mimo-liveview.pklg`); then
-   `rvictl -x <UDID>`.
-
-### Optional second capture from osmo-sync (only allowlisted frames)
-
-`sudo tcpdump -i en0 -s 0 -w ~/osmo-captures/osmo-session.pcap 'host 192.168.2.1'` in one
-terminal, `osmo-sync --debug session --hold 5s` in another. This gives the same datalink from our side
-to compare against Mimo's.
+4. Stop the Wi-Fi capture (PCAPdroid: stop, then share or copy the `.pcap` to the Mac, e.g.
+   `adb pull` from the folder it shows; Mac sniffer: Stop).
+5. Bluetooth log: `adb bugreport ~/osmo-captures/bugreport.zip` (takes a few minutes). The snoop log
+   is inside, usually `FS/data/misc/bluetooth/logs/btsnoop_hci.log` (vendors differ; Samsung:
+   `FS/data/log/bt/`). Unzip only that file if you prefer handing over less:
+   `unzip -j ~/osmo-captures/bugreport.zip '*btsnoop_hci.log*' -d ~/osmo-captures/`.
+6. Turn the HCI snoop log off again in Developer options.
 
 ### Handing the files over
 
-Leave in the folder: `mimo-liveview.pcap`, `mimo-liveview.pklg` (or the sysdiagnose archive), the
-notes with timestamps, the stopwatch photos, and optionally `osmo-session.pcap` with its debug log.
-Tell me the folder path; I will read the files locally. A first overview you can run yourself:
+Leave in `~/osmo-captures/`: the Wi-Fi pcap (for the Mac sniffer: the decrypted `udp.tsv` from the
+commands below; the raw sniffer file is not needed), `btsnoop_hci.log` (or the bug report), the notes
+with timestamps and the stopwatch photos. Do not write the password into the notes. Tell me the folder
+path; I read the files locally. A first look you can do yourself:
 
 ```bash
-tshark -r ~/osmo-captures/mimo-liveview.pcap -q -z conv,udp          # which ports carry the bulk
-tshark -r ~/osmo-captures/mimo-liveview.pcap -Y 'ip.addr==192.168.2.1 && udp' \
+tshark -r ~/osmo-captures/<wifi>.pcap -q -z conv,udp                 # which ports carry the bulk
+tshark -r ~/osmo-captures/<wifi>.pcap -Y 'ip.addr==192.168.2.1 && udp' \
        -T fields -e frame.time_relative -e ip.src -e udp.srcport -e udp.payload > ~/osmo-captures/udp.tsv
 python3 docs/research/live-view/stream_probe.py ~/osmo-captures/udp.tsv
 ```
 
-### If `rvictl` does not work
+(For the Mac-sniffer capture add `-o wlan.enable_decryption:TRUE -o 'uat:80211_keys:"wpa-pwd","<password>:<SSID>"'`
+to the `tshark` calls.)
 
-Sniff the camera's Wi-Fi from the Mac instead: hold Option and click the Wi-Fi menu → Open Wireless
-Diagnostics → Window → Sniffer, on the camera AP's channel. Start sniffing **before** the iPhone joins
-the camera's Wi-Fi (Wireshark needs the WPA2 handshake), then in Wireshark set the decryption key
-(`wpa-pwd`, camera password:camera SSID) under Preferences → Protocols → IEEE 802.11. The Mac drops
-off its own network while sniffing.
 
 ## Appendix B: `stream_probe.py`
 
@@ -496,6 +574,15 @@ sizes, bitrate, seq steps, entropy, the first bytes of each datagram side by sid
 header), offsets that never change, and Annex-B start codes with their H.264 and H.265 NAL types. It
 writes the concatenated payloads (with a chosen header length skipped) to a `.bin` for `ffprobe`. It
 never talks to a camera.
+
+## Appendix C: `liverecv`
+
+`docs/research/live-view/liverecv` is described in [Step 1](#spike-plan). Flags: `--for` (recording
+time, default 10 s), `--out` (folder), `--skip` (bytes dropped per `0x02` datagram, default 8),
+`--pipe` (payloads to stdout), `--ack` (receive slice between ACKs, default 30 ms), `--camera`, and
+`--debug` (the osmo-sync hex-dump log; large, since every `0x02` datagram is dumped). It takes the
+camera lock like any osmo-sync command, so it cannot run alongside the CLI or the TUI. Its test
+(`go test ./docs/research/live-view/liverecv`) checks the recorder's files on synthetic datagrams.
 
 ## Sources
 

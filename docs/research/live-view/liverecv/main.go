@@ -1,0 +1,530 @@
+// Command liverecv is a research tool, never shipped: it opens the camera's datalink
+// the way osmo-sync does, but never asks for playback mode, and records what the
+// camera streams (pktType 0x02, presumably the live view) for a while.
+//
+// See docs/research/LIVE_VIEW.md, "Spike plan", step 1.
+//
+// It sends only frames osmo-sync already sends and internal/safety already allows:
+// the TCP 7001 poke, the datalink handshake, ACKs, registration (0x00/0x81,
+// 0x00/0x88, 0x03/0xDA) and the 0x00/0x88 presence beat. It never sends 0x02/0x0c
+// (playback) or anything else. The Bluetooth wake, the Wi-Fi join and restore, the
+// pairing identity and the camera lock come from pkg/osmo, through a Transport of
+// its own; that Transport uses internal/ packages, which is why this lives in the
+// module and not as a separate program.
+//
+// Output (in --out, default ./liverecv-<time>):
+//
+//	capture.pcap  every datagram received, wrapped in Ethernet/IPv4/UDP headers so
+//	              Wireshark and stream_probe.py read it
+//	stream.bin    the 0x02 payloads in arrival order, --skip bytes dropped from each
+//	rate.csv      per-second packets and bytes of the 0x02 stream
+//
+// With --pipe the same bytes as stream.bin also go to stdout, for example into
+// ffplay, to watch the stream live and measure latency (LIVE_VIEW.md, step 3).
+package main
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"sort"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/Padomart/osmo-sync/internal/ble"
+	"github.com/Padomart/osmo-sync/internal/datalink"
+	"github.com/Padomart/osmo-sync/internal/debuglog"
+	"github.com/Padomart/osmo-sync/internal/duml"
+	"github.com/Padomart/osmo-sync/internal/safety"
+	"github.com/Padomart/osmo-sync/internal/wifi"
+	"github.com/Padomart/osmo-sync/pkg/osmo"
+)
+
+const typeStream = 0x02 // docs/PROTOCOL.md §4.2
+
+func main() {
+	var (
+		seconds = flag.Duration("for", 10*time.Second, "how long to record once the datalink is up")
+		out     = flag.String("out", "", "output folder (default: ./liverecv-<time>)")
+		skip    = flag.Int("skip", datalink.HeaderLen, "bytes to drop from each 0x02 datagram in stream.bin / --pipe")
+		pipe    = flag.Bool("pipe", false, "also write the 0x02 payloads to stdout (for ffplay)")
+		camera  = flag.String("camera", "", "camera to use: part of its BLE name, or its ID (default: the Action 5 Pro)")
+		ack     = flag.Duration("ack", 30*time.Millisecond, "receive slice; an ACK goes out after each")
+		debug   = flag.Bool("debug", false, "also write the osmo-sync hex-dump debug log (large: every 0x02 datagram)")
+	)
+	flag.Parse()
+	if err := run(*seconds, *out, *skip, *pipe, *camera, *ack, *debug); err != nil {
+		fmt.Fprintln(os.Stderr, "liverecv:", err)
+		os.Exit(1)
+	}
+}
+
+func say(format string, a ...any) {
+	fmt.Fprintf(os.Stderr, time.Now().Format("15:04:05.000")+"  "+format+"\n", a...)
+}
+
+func run(dur time.Duration, out string, skip int, pipe bool, camera string, ack time.Duration, debug bool) error {
+	if out == "" {
+		out = "liverecv-" + time.Now().Format("20060102-150405")
+	}
+	if err := os.MkdirAll(out, 0o700); err != nil {
+		return err
+	}
+	var log *debuglog.Logger
+	if debug {
+		l, err := debuglog.Open(filepath.Join(out, "debug.log"))
+		if err != nil {
+			return err
+		}
+		defer l.Close()
+		log = l
+	}
+	rec, err := newRecorder(out, skip, pipe)
+	if err != nil {
+		return err
+	}
+	defer rec.close()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	events := make(chan osmo.Event, 64)
+	go func() {
+		for e := range events {
+			switch e := e.(type) {
+			case osmo.Note:
+				say("%s", e.Message)
+			case osmo.Warning:
+				say("warning: %s", e.Message)
+			case osmo.StateChanged:
+			default:
+				say("%s", e.Type())
+			}
+		}
+	}()
+	t := &transport{log: log, rec: rec, ack: ack}
+	c, err := osmo.New(osmo.Options{Camera: camera, Events: events, Transport: t})
+	if err != nil {
+		return err
+	}
+	say("connecting (Bluetooth wake, camera Wi-Fi, datalink; no playback mode)...")
+	if err := c.Connect(ctx); err != nil {
+		return err
+	}
+	say("recording for %s (Ctrl-C to stop early)...", dur)
+	select {
+	case <-ctx.Done():
+	case <-time.After(dur):
+	}
+	derr := c.Disconnect() // stops the recorder, closes the datalink, restores Wi-Fi
+	rec.summary(out)
+	return derr
+}
+
+// transport is osmo.Transport with the real Bluetooth and Wi-Fi, and an Open that
+// records instead of entering playback. It mirrors pkg/osmo's real transport.
+type transport struct {
+	log *debuglog.Logger
+	rec *recorder
+	ack time.Duration
+
+	mu   sync.Mutex
+	seen map[string]ble.Found
+}
+
+var errUnsupported = errors.New("not supported by liverecv")
+
+func (t *transport) Scan(ctx context.Context, timeout time.Duration, stop func(osmo.Camera) bool) ([]osmo.Camera, int, error) {
+	cameraOf := func(f ble.Found) osmo.Camera {
+		return osmo.Camera{Name: f.Name, ID: f.ID(), RSSI: f.RSSI, ModelID: f.Advert.ModelID, Model: f.Advert.ModelName()}
+	}
+	var fn func(ble.Found) bool
+	if stop != nil {
+		fn = func(f ble.Found) bool { return stop(cameraOf(f)) }
+	}
+	found, others, err := ble.Scan(ctx, timeout, t.log, fn)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.seen == nil {
+		t.seen = map[string]ble.Found{}
+	}
+	var cams []osmo.Camera
+	for _, f := range found {
+		t.seen[f.ID()] = f
+		cams = append(cams, cameraOf(f))
+	}
+	return cams, others, err
+}
+
+func (t *transport) Wake(ctx context.Context, cam osmo.Camera, req osmo.WakeRequest) (osmo.WakeResult, error) {
+	t.mu.Lock()
+	f, ok := t.seen[cam.ID]
+	t.mu.Unlock()
+	if !ok {
+		return osmo.WakeResult{}, fmt.Errorf("camera %s not seen in a scan", cam.ID)
+	}
+	note := func(format string, a ...any) {
+		if req.Note != nil {
+			req.Note(fmt.Sprintf(format, a...))
+		}
+	}
+	link, err := ble.Connect(ctx, f, ble.Options{Policy: safety.Policy{}, Log: t.log, AutoReply: true, Status: note})
+	if err != nil {
+		return osmo.WakeResult{}, err
+	}
+	res, err := ble.Wake(ctx, link, ble.WakeOptions{
+		Identifier: req.Identifier, Log: t.log, Status: note,
+		ApprovalNeeded: func() {
+			if req.ApprovalNeeded != nil {
+				req.ApprovalNeeded(ble.DefaultTimings.Approval)
+			}
+		},
+	})
+	w := osmo.WakeResult{Pair: osmo.PairState(res.Pair), SSID: res.SSID, Password: res.Password}
+	if !req.KeepOpen {
+		link.Close()
+		return w, err
+	}
+	w.Close = link.Close
+	return w, err
+}
+
+func (t *transport) WiFi() (osmo.WiFi, error) {
+	b, err := wifi.New(t.log)
+	if err != nil {
+		return nil, err
+	}
+	return wifiAdapter{b}, nil
+}
+
+type wifiAdapter struct{ b wifi.Backend }
+
+func (w wifiAdapter) Prepare(ctx context.Context) error { return w.b.Prepare(ctx) }
+func (w wifiAdapter) Interface() string                 { return w.b.Interface() }
+func (w wifiAdapter) Connect(ctx context.Context, ssid, password string, timeout time.Duration, note func(string)) (string, error) {
+	return w.b.Connect(ctx, ssid, password, timeout, wifi.Say(func(f string, a ...any) { note(fmt.Sprintf(f, a...)) }))
+}
+func (w wifiAdapter) Restore(cameraSSID, homeSSID string, note func(string)) error {
+	return w.b.Restore(cameraSSID, homeSSID, wifi.Say(func(f string, a ...any) { note(fmt.Sprintf(f, a...)) }))
+}
+
+// Open brings the datalink up and registers, exactly as osmo-sync does, then starts
+// the receive loop. It never calls EnterPlayback.
+func (t *transport) Open(ctx context.Context, req osmo.OpenRequest) (osmo.Session, error) {
+	opts := datalink.Options{LocalIP: req.LocalAddr, Policy: safety.Policy{}, Log: t.log, Say: say}
+	s, err := datalink.Open(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	t.rec.local = net.ParseIP(req.LocalAddr).To4()
+	t.rec.port = s.T.Port()
+	answered, err := s.Register()
+	if err == nil && !answered {
+		say("the camera did not answer register: opening a fresh datalink session")
+		s.T.Close()
+		if s, err = datalink.Open(ctx, opts); err != nil {
+			return nil, err
+		}
+		answered, err = s.Register()
+		if err == nil && !answered {
+			say("the camera still does not answer; carrying on (the stream may still flow)")
+		}
+	}
+	if err != nil {
+		s.Close()
+		return nil, err
+	}
+	lctx, cancel := context.WithCancel(context.Background())
+	r := &session{s: s, cancel: cancel, done: make(chan struct{})}
+	go func() {
+		defer close(r.done)
+		if err := t.loop(lctx, s); err != nil && lctx.Err() == nil {
+			say("receive loop: %v", err)
+		}
+	}()
+	return r, nil
+}
+
+// presence is the 0x00/0x88 "APP" beat, byte for byte what datalink's hold loop sends.
+var presence = duml.Frame{
+	Receiver: duml.AddrDM368, Flags: duml.FlagRequest, CmdSet: 0x00, CmdID: 0x88,
+	Payload: []byte{0x17, 0x00, 0x46, 0x23, 0x7c, 0x41, 0x50, 0x50, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02},
+}
+
+// loop receives in short slices with an ACK after each (the camera streams only as
+// far as its video window is acknowledged), and sends the presence beat every
+// 1.5 s, as osmo-sync's hold loop does. Nothing else is sent.
+func (t *transport) loop(ctx context.Context, s *datalink.Session) error {
+	lastBeat := time.Now()
+	for ctx.Err() == nil {
+		for _, dg := range s.T.Recv(t.ack) {
+			t.rec.datagram(dg)
+		}
+		if err := s.T.Ack(); err != nil {
+			return err
+		}
+		if time.Since(lastBeat) >= 1500*time.Millisecond {
+			if err := s.T.SendDUML(presence); err != nil {
+				return err
+			}
+			lastBeat = time.Now()
+		}
+	}
+	return nil
+}
+
+func (t *transport) Battery(context.Context, osmo.Camera) (osmo.Battery, error) {
+	return osmo.Battery{}, errUnsupported
+}
+func (t *transport) Probe(context.Context, osmo.Camera, osmo.ProbeRequest) (osmo.ProbeStats, error) {
+	return osmo.ProbeStats{}, errUnsupported
+}
+func (t *transport) Remote(context.Context, osmo.Camera, osmo.RemoteRequest) (osmo.Remote, error) {
+	return nil, errUnsupported
+}
+
+// session is the osmo.Session the client holds while we record.
+type session struct {
+	s      *datalink.Session
+	cancel context.CancelFunc
+	done   chan struct{}
+	once   sync.Once
+}
+
+func (r *session) Playback() bool { return false }
+func (r *session) List(context.Context, osmo.ListRequest) ([]osmo.File, error) {
+	return nil, errUnsupported
+}
+func (r *session) HTTP() (string, *http.Client) { return "", nil }
+func (r *session) Status() osmo.SessionStatus   { return osmo.SessionStatus{} }
+func (r *session) Close() error {
+	var err error
+	r.once.Do(func() {
+		r.cancel()
+		<-r.done
+		err = r.s.Close() // never in playback, so this only closes the socket
+	})
+	return err
+}
+
+// recorder writes what the loop receives and keeps the statistics.
+type recorder struct {
+	pcap, bin, csv *os.File
+	pipe           io.Writer
+	skip           int
+	local          net.IP
+	port           int
+
+	mu       sync.Mutex
+	start    time.Time
+	types    map[uint8]int
+	n, bytes int
+	first    time.Time
+	last     time.Time
+	maxGap   time.Duration
+	sec      int // current second since first 0x02
+	secN     int
+	secBytes int
+	perSec   []int // bytes per full second
+	pktSec   []int
+	seqs     map[int]int // step between consecutive 0x02 header seqs
+	prevSeq  uint16
+	sizes    map[int]int
+	playback *bool
+}
+
+func newRecorder(dir string, skip int, pipe bool) (*recorder, error) {
+	r := &recorder{skip: skip, types: map[uint8]int{}, seqs: map[int]int{}, sizes: map[int]int{}, start: time.Now()}
+	var err error
+	open := func(name string) *os.File {
+		if err != nil {
+			return nil
+		}
+		var f *os.File
+		f, err = os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		return f
+	}
+	r.pcap, r.bin, r.csv = open("capture.pcap"), open("stream.bin"), open("rate.csv")
+	if err != nil {
+		return nil, err
+	}
+	if pipe {
+		r.pipe = os.Stdout
+	}
+	gh := make([]byte, 24) // classic pcap, microseconds, Ethernet
+	binary.LittleEndian.PutUint32(gh[0:], 0xa1b2c3d4)
+	binary.LittleEndian.PutUint16(gh[4:], 2)
+	binary.LittleEndian.PutUint16(gh[6:], 4)
+	binary.LittleEndian.PutUint32(gh[16:], 65535)
+	binary.LittleEndian.PutUint32(gh[20:], 1)
+	r.pcap.Write(gh)
+	fmt.Fprintln(r.csv, "second,packets,bytes,mbit_per_s")
+	return r, nil
+}
+
+func (r *recorder) datagram(dg datalink.Datagram) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.writePcap(dg)
+	if len(dg.Raw) < datalink.HeaderLen {
+		return
+	}
+	typ := dg.Raw[6]
+	r.types[typ]++
+	for _, f := range dg.Frames {
+		if f.CmdSet == 0x02 && f.CmdID == 0x80 && len(f.Payload) >= 4 {
+			in := binary.LittleEndian.Uint32(f.Payload)&0x40000000 != 0
+			if r.playback == nil || *r.playback != in {
+				say("camera reports playback mode: %v", in)
+			}
+			r.playback = &in
+		}
+	}
+	if typ != typeStream {
+		return
+	}
+	seq := binary.LittleEndian.Uint16(dg.Raw[4:6])
+	if r.n == 0 {
+		r.first = dg.At
+		say("first 0x02 datagram (%d bytes)", len(dg.Raw))
+	} else {
+		r.seqs[int(seq-r.prevSeq)]++
+		if g := dg.At.Sub(r.last); g > r.maxGap {
+			r.maxGap = g
+		}
+	}
+	r.prevSeq, r.last = seq, dg.At
+	r.n++
+	r.bytes += len(dg.Raw)
+	r.sizes[len(dg.Raw)]++
+	sec := int(dg.At.Sub(r.first) / time.Second)
+	for r.sec < sec {
+		r.flushSecond()
+	}
+	r.secN++
+	r.secBytes += len(dg.Raw)
+	if len(dg.Raw) > r.skip {
+		p := dg.Raw[r.skip:]
+		r.bin.Write(p)
+		if r.pipe != nil {
+			r.pipe.Write(p)
+		}
+	}
+}
+
+func (r *recorder) flushSecond() {
+	fmt.Fprintf(r.csv, "%d,%d,%d,%.3f\n", r.sec, r.secN, r.secBytes, float64(r.secBytes)*8/1e6)
+	say("0x02: second %d: %d packets, %d bytes = %.2f Mbit/s", r.sec, r.secN, r.secBytes, float64(r.secBytes)*8/1e6)
+	r.perSec = append(r.perSec, r.secBytes)
+	r.pktSec = append(r.pktSec, r.secN)
+	r.sec++
+	r.secN, r.secBytes = 0, 0
+}
+
+// writePcap wraps dg in Ethernet + IPv4 + UDP headers: camera:port -> us:port.
+func (r *recorder) writePcap(dg datalink.Datagram) {
+	const hl = 14 + 20 + 8
+	fr := make([]byte, hl+len(dg.Raw))
+	fr[12], fr[13] = 0x08, 0x00
+	ip := fr[14:34]
+	ip[0] = 0x45
+	binary.BigEndian.PutUint16(ip[2:], uint16(20+8+len(dg.Raw)))
+	ip[8], ip[9] = 64, 17
+	copy(ip[12:16], net.ParseIP(datalink.CameraIP).To4())
+	if r.local != nil {
+		copy(ip[16:20], r.local)
+	}
+	var sum uint32
+	for i := 0; i < 20; i += 2 {
+		sum += uint32(binary.BigEndian.Uint16(ip[i:]))
+	}
+	for sum > 0xffff {
+		sum = sum&0xffff + sum>>16
+	}
+	binary.BigEndian.PutUint16(ip[10:], ^uint16(sum))
+	udp := fr[34:42]
+	binary.BigEndian.PutUint16(udp[0:], uint16(r.port))
+	binary.BigEndian.PutUint16(udp[2:], uint16(r.port))
+	binary.BigEndian.PutUint16(udp[4:], uint16(8+len(dg.Raw)))
+	copy(fr[hl:], dg.Raw)
+	rh := make([]byte, 16)
+	binary.LittleEndian.PutUint32(rh[0:], uint32(dg.At.Unix()))
+	binary.LittleEndian.PutUint32(rh[4:], uint32(dg.At.Nanosecond()/1000))
+	binary.LittleEndian.PutUint32(rh[8:], uint32(len(fr)))
+	binary.LittleEndian.PutUint32(rh[12:], uint32(len(fr)))
+	r.pcap.Write(rh)
+	r.pcap.Write(fr)
+}
+
+func (r *recorder) summary(dir string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.secN > 0 {
+		r.flushSecond() // the last, partial second
+	}
+	say("datagrams by pktType: %v", r.types)
+	if r.n == 0 {
+		say("no 0x02 datagrams: the camera did not stream (see LIVE_VIEW.md, step 2)")
+	} else {
+		span := r.last.Sub(r.first).Seconds()
+		rate := 0.0
+		if span > 0 {
+			rate = float64(r.bytes) * 8 / span / 1e6
+		}
+		say("0x02: %d datagrams, %d bytes in %.2f s = %.2f Mbit/s, %.0f packets/s; longest gap %s",
+			r.n, r.bytes, span, rate, float64(r.n)/max(span, 1e-9), r.maxGap.Round(time.Millisecond))
+		full := r.perSec
+		if len(full) > 2 { // drop the first and last, partial, seconds
+			full = full[1 : len(full)-1]
+		}
+		if len(full) > 0 {
+			s := append([]int(nil), full...)
+			sort.Ints(s)
+			say("0x02 per full second: min %.2f, median %.2f, max %.2f Mbit/s",
+				mbit(s[0]), mbit(s[len(s)/2]), mbit(s[len(s)-1]))
+		}
+		say("0x02 sizes: %v; seq steps: %v", top(r.sizes, 5), top(r.seqs, 5))
+	}
+	r.flushFiles()
+	say("wrote %s/{capture.pcap,stream.bin,rate.csv}", dir)
+}
+
+func (r *recorder) flushFiles() {
+	for _, f := range []*os.File{r.pcap, r.bin, r.csv} {
+		f.Sync()
+	}
+}
+
+func (r *recorder) close() {
+	for _, f := range []*os.File{r.pcap, r.bin, r.csv} {
+		f.Close()
+	}
+}
+
+func mbit(b int) float64 { return float64(b) * 8 / 1e6 }
+
+// top formats the n most frequent keys of m as "key×count".
+func top(m map[int]int, n int) []string {
+	keys := make([]int, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool { return m[keys[i]] > m[keys[j]] })
+	var out []string
+	for i, k := range keys {
+		if i == n {
+			break
+		}
+		out = append(out, fmt.Sprintf("%d×%d", k, m[k]))
+	}
+	return out
+}

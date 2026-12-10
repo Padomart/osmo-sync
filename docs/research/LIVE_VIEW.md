@@ -482,11 +482,73 @@ Not done yet: the DJI Mimo baseline on the phone, and a run at distance or throu
 
 Out of scope for the spike: the GUI, Windows and Linux decoding, packaging.
 
+## Control during live view (2026-12-10)
+
+Camera control while previewing is a product requirement, so it was tested before wrapping up, with
+`liverecv --with-control` (it bypasses pkg/osmo's scheduler, which suspends control during a media
+session, and sends only what osmo-sync's control commands send, under `safety.ProfileControl`).
+
+**Run 1 (`~/osmo-captures/ctl1`): control did not connect; the stream was unaffected (known).**
+
+| phase | what happened | stream |
+|---|---|---|
+| preview-before (10 s) | preview only | 305 frames, 30.5 fps, max gap 48 ms, 1280×720 |
+| ble-handoff (1 s) | the wake's DUML Bluetooth link closed (one Bluetooth connection at a time, `docs/PROTOCOL.md` §10.6) | 30 frames, 29.9 fps |
+| control-connect (15 s) | CoreBluetooth connect to the camera: **"timeout on Connect" after 15 s**; no R-SDK frame was sent, no approval prompt | 451 frames, 30.0 fps, max gap 47 ms; `0x01`/`0x03` kept coming: the datalink was healthy |
+
+The script stopped there, as agreed, and Wi-Fi was restored. Nothing new was sent.
+
+What the timeout means (**inferred**): on macOS a Bluetooth connect does not fail on its own; it waits
+until the peripheral is connectable. For 15 s the camera never was. Either the A5P does not accept (or
+does not advertise for) a new Bluetooth connection while its Wi-Fi datalink session runs, or the
+peripheral handle from the scan at the start of the session had gone stale after the DUML link closed.
+Not yet distinguished.
+
+Diagnostics that would tell, none of which sends a camera command (each needs a go-ahead, since they
+change the experiment):
+
+1. **Passive scan during the session** (after the handoff, 10 s): does the camera still advertise, and
+   as connectable? If not, a second Bluetooth connection is impossible by design of the camera.
+2. **Fresh scan, then connect** (instead of reusing the scan from the start): rules out a stale handle.
+3. **Keep the wake's link and speak R-SDK on it** (no handoff). This is the combination §10.6 warns
+   about (reported to drop the connection and confuse the camera), but it is also what DJI Mimo
+   plausibly does, since Mimo keeps Bluetooth up during live view. Riskier; only with explicit approval.
+
+### Option B: control over the Wi-Fi datalink
+
+If the camera allows no Bluetooth control during a Wi-Fi session, the remaining path is DUML control
+frames on the datalink, as DJI Mimo most likely uses while it shows the live view.
+
+- **Candidates we already have** (captured DUML frames in `internal/duml/testdata/frames.txt`,
+  third-party test data, model not stated; the safety tests classify them as refused today):
+
+  | name | frame (hex) | reading |
+  |---|---|---|
+  | `record-start` | `55 0e 04 66 02 01 02 04 40 02 02 01 4e 61` | `0x02/0x02` → camera `0x01`, payload `01` |
+  | `record-stop` | `55 0e 04 66 02 01 02 04 40 02 02 00 c7 70` | `0x02/0x02`, payload `00` |
+  | `mode-video` | `55 0e 04 66 02 01 02 04 40 02 e1 01 bf a2` | `0x02/0xE1`, payload `01` |
+  | `mode-photo` | `55 0e 04 66 02 01 02 04 40 02 e1 05 9b e4` | `0x02/0xE1`, payload `05` |
+
+  Unknown: whether the A5P takes them as they are, how a photo is triggered (`0x02/0x01` "shoot" is
+  named in the refused list, payload unknown), what the camera answers, whether the preview keeps
+  flowing, and how status comes back (the `0x02/0x80` push at 10 Hz carries the playback bit; mode and
+  recording state over the datalink are not decoded yet).
+- **Capture needed to learn it** (Appendix A, Android): one DJI Mimo session with the live view on
+  screen, Wi-Fi traffic through PCAPdroid (or the Mac monitor-mode fallback) **and** the Bluetooth
+  HCI snoop log at the same time, while noting the wall-clock time of each action: record start, record
+  stop, switch to photo, take a photo, switch to video. Matching the two logs shows which link Mimo
+  uses for each command (settling also whether Mimo keeps R-SDK or DUML on Bluetooth during the
+  preview), the exact frames and their answers, and the status pushes that confirm them.
+- **What it would take in osmo-sync:** a new, narrow DUML control profile for the datalink in
+  `internal/safety` (today `0x02/0x02`, `0x02/0xE1`, `0x02/0x01` are refused in every direction),
+  with exact templates and tests, approved byte for byte before the first send.
+
 ## Open questions after Step 1
 
-- **R-SDK control alongside live view** (record, mode switch from our remote link while `0x02`
-  flows): not tested by decision; to be looked at once Step 1 works. Today osmo-sync never has R-SDK and
-  the DUML/Wi-Fi path open together (`docs/PROTOCOL.md` §10.6).
+- **Control during live view:** run 1 could not connect R-SDK over a second Bluetooth connection
+  (see [Control during live view](#control-during-live-view-2026-12-10)); open.
+- **DJI Mimo latency baseline** (skipped for now, decision of 2026-12-10).
+- **Behaviour at distance or through a wall** (skipped for now, decision of 2026-12-10).
 - How the preview reacts to mode and resolution changes (new SPS, aspect ratio).
 - Whether the `0x02` window is reliable (retransmissions) or lossy: no frame was lost at 1 m, so this
   needs a run at distance or through a wall.

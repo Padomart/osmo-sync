@@ -629,8 +629,9 @@ For Offshoot (the MyGo GUI), nothing has to be built now; these are the seams to
    show a live bitmap, with states: off, starting, waiting for keyframe, live, stalled, ended (why).
    Until live view exists it can show the last thumbnail or nothing.
 2. **Frames do not travel as events.** `pkg/osmo` events (and their JSON form, `docs/EVENTS.md`)
-   carry state; video goes through a separate, lossy, latest-wins path (a callback or channel of
-   encoded access units, or decoded frames). The CLI never sees it. Do not plan on funnelling frames
+   carry state; video goes through a separate path (a callback or channel of
+   encoded access units in order, dropped only up to the next keyframe, or decoded pictures, where
+   latest wins). The CLI never sees it. Do not plan on funnelling frames
    through the event channel.
 3. **Live view is an operation in the scheduler.** It holds the Wi-Fi datalink like a media session
    and is mutually exclusive with list/pull: the State model needs a `LiveView` op kind and a policy
@@ -678,8 +679,12 @@ type LiveViewOptions struct {
 
 type LiveView struct{ /* … */ }
 
-// Frames delivers complete access units, latest wins: the channel holds a few
-// frames and drops the oldest when the reader is slow. Closed when the live view ends.
+// Frames delivers complete access units in order. A P-frame depends on the one
+// before it, so frames are never skipped one by one: when the reader is slow and
+// the buffer fills, or a frame arrives incomplete, everything is dropped up to
+// the next IDR, which is delivered first (Frame.Seq shows the gap). The picture
+// then freezes for up to a second instead of corrupting. Closed when the live
+// view ends.
 func (v *LiveView) Frames() <-chan Frame
 // Touch tells the live view the user is still watching (window visible, input).
 func (v *LiveView) Touch()
@@ -694,9 +699,13 @@ type Frame struct {
 	Width    int       // from the SPS last seen
 	Height   int
 	Arrived  time.Time // the only clock the stream has
-	Seq      uint64    // frames delivered, gaps mean frames dropped
+	Seq      uint64    // frames received; a gap means frames dropped up to this IDR
 }
 ```
+
+"Latest wins" belongs to decoded pictures only: the `Decoder` layer (below) keeps the newest
+picture for the display and discards older ones, which is safe because decoding has already
+happened in order.
 
 **Exit reasons** (`EndReason`, also in the `live_view_ended` event): `user` (Stop), `idle` (no
 Touch within IdleTimeout), `max_duration`, `canceled` (the caller's ctx, e.g. the app quits),
@@ -727,9 +736,13 @@ front ends must not show control buttons during live view.
 decoder lives under it, for example `pkg/osmo/video`:
 
 ```go
-// Decoder turns Frames into pictures; NewDecoder picks the platform's.
+// Decoder turns Frames, fed in order, into pictures; NewDecoder picks the
+// platform's. After a Seq gap it waits for the IDR that follows.
 type Decoder interface {
 	Decode(f osmo.Frame) (Picture, error) // may return no picture until a keyframe
+	// Latest is the newest decoded picture, for a display that redraws at its own
+	// pace (latest wins: older undisplayed pictures are discarded).
+	Latest() (Picture, bool)
 	Close() error
 }
 

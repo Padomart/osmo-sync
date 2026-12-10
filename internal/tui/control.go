@@ -86,7 +86,11 @@ func (c *controlModel) event(e osmo.Event) {
 	case osmo.Warning:
 		c.warning = e.Message
 	case osmo.ControlAcked:
-		c.result = "The camera accepted the command; waiting for its status to confirm it…"
+		// Events and the command's result reach Update separately: an Acked may come
+		// after the result, and must not replace it.
+		if c.pending != "" {
+			c.result = "The camera accepted the command; waiting for its status to confirm it…"
+		}
 	}
 }
 

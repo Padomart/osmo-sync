@@ -357,8 +357,8 @@ osmo-sync's hold loop: it ACKs every 30 ms instead of every ~500 ms, so a video 
 is not starved at a few Mbit/s (`--ack` changes it).
 
 ```bash
-go build -o liverecv ./docs/research/live-view/liverecv
-./liverecv --for 10s --out ~/osmo-captures/step1
+go build -o ~/osmo-captures/liverecv ./docs/research/live-view/liverecv
+~/osmo-captures/liverecv --for 10s --out ~/osmo-captures/step1
 python3 docs/research/live-view/stream_probe.py ~/osmo-captures/step1/capture.pcap --out ~/osmo-captures/step1/probe
 ffprobe -f h264 ~/osmo-captures/step1/stream.bin ; ffprobe -f hevc ~/osmo-captures/step1/stream.bin
 ```
@@ -376,7 +376,7 @@ approval with exact bytes first (see below).
 **Step 3: latency (once Step 1 decodes).** Watch the stream live and compare against a stopwatch:
 
 ```bash
-./liverecv --for 60s --pipe --skip <N> --out ~/osmo-captures/step3 \
+~/osmo-captures/liverecv --for 60s --pipe --skip <N> --out ~/osmo-captures/step3 \
   | ffplay -hide_banner -fflags nobuffer -flags low_delay -framedrop -probesize 32 -analyzeduration 0 -f h264 -
 ```
 

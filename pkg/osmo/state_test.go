@@ -13,13 +13,14 @@ import (
 	"github.com/Padomart/osmo-sync/pkg/osmo/osmotest"
 )
 
-// waitControl waits until the control link is in state want.
-func waitControl(t *testing.T, k *osmo.Control, want osmo.ControlState) {
+// waitControl waits until the control link is in state want, and State says so (it
+// follows the link a moment later).
+func waitControl(t *testing.T, c *osmo.Client, k *osmo.Control, want osmo.ControlState) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
-	for k.State() != want {
+	for k.State() != want || c.State().Control != want {
 		if time.Now().After(deadline) {
-			t.Fatalf("control %s, want %s (err %v)", k.State(), want, k.Err())
+			t.Fatalf("control %s, State.Control %s, want %s (err %v)", k.State(), c.State().Control, want, k.Err())
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -138,7 +139,7 @@ func TestSyncSuspendsControl(t *testing.T) {
 	if err != nil || sum.Saved != 13 {
 		t.Fatalf("%+v %v", sum, err)
 	}
-	waitControl(t, k, osmo.ControlLive)
+	waitControl(t, c, k, osmo.ControlLive)
 	if s := c.State(); s.Op == nil || s.Op.ID != ctlID || s.Op.Phase != osmo.PhaseLive || s.Link != osmo.LinkControl {
 		t.Errorf("after: %+v", s)
 	}
@@ -220,7 +221,7 @@ func TestHeldSessionKeepsControlSuspended(t *testing.T) {
 	if err := c.Disconnect(); err != nil {
 		t.Fatal(err)
 	}
-	waitControl(t, k, osmo.ControlLive)
+	waitControl(t, c, k, osmo.ControlLive)
 	if len(ft.Commands()) != 0 {
 		t.Errorf("commands %v", ft.Commands())
 	}
@@ -266,7 +267,7 @@ func TestOpenControlDuringMediaOp(t *testing.T) {
 	if err := <-errc; err != nil {
 		t.Fatal(err)
 	}
-	waitControl(t, k, osmo.ControlLive)
+	waitControl(t, c, k, osmo.ControlLive)
 	if len(ft.RemoteConnections()) != 1 || len(ft.Commands()) != 0 {
 		t.Errorf("remotes %v, commands %v", ft.RemoteConnections(), ft.Commands())
 	}
@@ -301,7 +302,7 @@ func TestMediaOpWaitsForCommand(t *testing.T) {
 	if got := ft.Commands(); !slices.Equal(got, []string{"mode photo"}) {
 		t.Errorf("commands %v", got)
 	}
-	waitControl(t, k, osmo.ControlLive)
+	waitControl(t, c, k, osmo.ControlLive)
 	if k.Status().Mode != osmo.ModePhoto {
 		t.Errorf("mode %s", k.Status().Mode)
 	}
@@ -322,7 +323,7 @@ func TestResumeWaitsForPlaybackExit(t *testing.T) {
 	if ft.CameraStatus().State != osmo.StatePlayback {
 		t.Fatal("the fake camera left playback mode at once")
 	}
-	waitControl(t, k, osmo.ControlLive)
+	waitControl(t, c, k, osmo.ControlLive)
 	if st := k.Status(); st.State != osmo.StateIdle {
 		t.Errorf("status %s", st.State)
 	}
@@ -347,7 +348,7 @@ func TestResumePlaybackTimeout(t *testing.T) {
 	if _, err := c.List(ctx, osmo.ListOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	waitControl(t, k, osmo.ControlLive)
+	waitControl(t, c, k, osmo.ControlLive)
 	if k.Status().State != osmo.StatePlayback {
 		t.Errorf("status %s", k.Status().State)
 	}
@@ -474,7 +475,7 @@ func TestIdleDisconnect(t *testing.T) {
 	if !c.Connected() {
 		t.Fatal("disconnected during the list")
 	}
-	waitControl(t, k, osmo.ControlLive)
+	waitControl(t, c, k, osmo.ControlLive)
 	if c.Connected() || ft.OnCameraNetwork() || c.State().WiFi != osmo.WiFiStateUsual {
 		t.Errorf("still connected: %+v", c.State())
 	}
@@ -499,7 +500,7 @@ func TestEventsCarryOperation(t *testing.T) {
 	if _, err := c.Sync(ctx, osmo.SyncOptions{Dest: t.TempDir(), Since: since}); err != nil {
 		t.Fatal(err)
 	}
-	waitControl(t, k, osmo.ControlLive)
+	waitControl(t, c, k, osmo.ControlLive)
 	k.Close()
 	rec.stop()
 	var syncID uint64
@@ -597,7 +598,7 @@ func TestOpenControlDuringDisconnect(t *testing.T) {
 		if err := <-errc; err != nil {
 			t.Fatal(err)
 		}
-		waitControl(t, k, osmo.ControlLive)
+		waitControl(t, c, k, osmo.ControlLive)
 		if ft.OnCameraNetwork() {
 			t.Error("connected during the teardown")
 		}
@@ -621,7 +622,7 @@ func TestOpenControlRacingOperation(t *testing.T) {
 			rec.stop()
 			continue
 		}
-		waitControl(t, k, osmo.ControlLive)
+		waitControl(t, c, k, osmo.ControlLive)
 		if s := c.State(); s.Control != osmo.ControlLive {
 			t.Errorf("iteration %d: State.Control %s, link %s", i, s.Control, k.State())
 		}
@@ -675,7 +676,7 @@ func TestOperationBeginsAsAnotherEnds(t *testing.T) {
 			}
 			time.Sleep(200 * time.Microsecond)
 		}
-		waitControl(t, k, osmo.ControlLive)
+		waitControl(t, c, k, osmo.ControlLive)
 		k.Close()
 		rec.stop()
 	}
@@ -719,7 +720,7 @@ func TestNoResumeUnderNextOperation(t *testing.T) {
 		if err := <-listed; err != nil {
 			t.Fatal(err)
 		}
-		waitControl(t, k, osmo.ControlLive)
+		waitControl(t, c, k, osmo.ControlLive)
 		k.Close()
 		rec.stop()
 		for _, s := range rec.states() {
@@ -752,7 +753,7 @@ func TestOpenControlRacingList(t *testing.T) {
 		if err := <-listed; err != nil {
 			t.Fatalf("iteration %d: list: %v", i, err)
 		}
-		waitControl(t, k, osmo.ControlLive)
+		waitControl(t, c, k, osmo.ControlLive)
 		k.Close()
 		if n := ft.RemotesOpen(); n != 0 {
 			t.Errorf("iteration %d: %d remote links open", i, n)

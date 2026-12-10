@@ -39,7 +39,7 @@ func phaseOf(e osmo.Event) string {
 	case osmo.Listed:
 		return fmt.Sprintf("%d files on the camera", len(e.Files))
 	case osmo.PullPlanned:
-		return fmt.Sprintf("%d files on the camera, %d to consider", e.OnCamera, e.Considered)
+		return fmt.Sprintf("%d files on the camera, %d to consider, %d to download", e.OnCamera, e.Considered, e.ToDownload)
 	case osmo.FileStarted:
 		return "Downloading…"
 	case osmo.PullDone:

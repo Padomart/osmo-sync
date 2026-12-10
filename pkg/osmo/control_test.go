@@ -219,18 +219,25 @@ func TestStatusLinkIsNotControl(t *testing.T) {
 	}
 }
 
-// One control link carries several commands; the client is held until Close.
+// One control link carries several commands. While it is open, Status reads its
+// status (no second link), WatchStatus and a second control link are refused.
 func TestOpenControl(t *testing.T) {
 	c, ft, rec := newClient(t, fast(osmotest.Camera{}), nil)
 	k, err := c.OpenControl(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if k.Status().Mode != osmo.ModeVideo {
-		t.Errorf("status %+v", k.Status())
+	if k.Status().Mode != osmo.ModeVideo || k.State() != osmo.ControlLive {
+		t.Errorf("status %+v, state %s", k.Status(), k.State())
 	}
-	if _, err := c.Status(ctx); !errors.Is(err, osmo.ErrBusy) {
-		t.Errorf("status while control is open: %v", err)
+	if st, err := c.Status(ctx); err != nil || st.Mode != osmo.ModeVideo || len(ft.RemoteConnections()) != 1 {
+		t.Errorf("status while control is open: %+v %v, %d links", st, err, len(ft.RemoteConnections()))
+	}
+	if err := c.WatchStatus(ctx); !errors.Is(err, osmo.ErrBusy) {
+		t.Errorf("watch while control is open: %v", err)
+	}
+	if _, err := c.OpenControl(ctx); !errors.Is(err, osmo.ErrBusy) {
+		t.Errorf("second control link: %v", err)
 	}
 	steps := []func() error{
 		func() error { _, err := k.Record(ctx, osmo.RecordStart); return err },

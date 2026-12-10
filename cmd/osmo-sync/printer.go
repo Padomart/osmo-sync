@@ -165,7 +165,7 @@ func (p *printer) text(e osmo.Event) {
 			p.line(false, "sync: files taken from %s on (camera clock)", e.Since.Format("2006-01-02 15:04:05"))
 		}
 	case osmo.PullPlanned:
-		p.line(false, "%d files on the camera, %d to consider -> %s", e.OnCamera, e.Considered, e.Dest)
+		p.line(false, "%d files on the camera, %d to consider, %d to download (%s) -> %s", e.OnCamera, e.Considered, e.ToDownload, osmo.HumanBytes(e.TotalBytes), e.Dest)
 	case osmo.FileProgress:
 		if !p.tty {
 			return

@@ -12,9 +12,30 @@ type Event interface {
 	Type() string
 }
 
+// OpRef names the operation an event belongs to: its id, as in State.Op.ID, and its
+// kind. Every event of a Client carries it, so that, say, an ApprovalNeeded of the
+// control link and one of a sync can be told apart. It is zero for an event that
+// came before the operation got an id (a refused start).
+type OpRef struct {
+	OpID   uint64 `json:"op_id,omitempty"`
+	OpKind OpKind `json:"op_kind,omitempty"`
+}
+
+// Origin is the operation the event belongs to.
+func (r OpRef) Origin() OpRef { return r }
+
+// OriginOf is the operation e belongs to; zero for an event that does not carry one.
+func OriginOf(e Event) OpRef {
+	if o, ok := e.(interface{ Origin() OpRef }); ok {
+		return o.Origin()
+	}
+	return OpRef{}
+}
+
 // ScanStarted: a Bluetooth scan began. Find is true when the scan looks for the one
 // camera to use (Pair, Connect and the operations that connect), false for Scan.
 type ScanStarted struct {
+	OpRef
 	Timeout time.Duration `json:"timeout_ns"`
 	Find    bool          `json:"find"`
 }
@@ -22,6 +43,7 @@ type ScanStarted struct {
 // CameraFound: a camera was seen. Selected marks the camera an operation will use;
 // Identified is false if it was selected only because it was the only camera seen.
 type CameraFound struct {
+	OpRef
 	Camera     Camera `json:"camera"`
 	Selected   bool   `json:"selected"`
 	Identified bool   `json:"identified"`
@@ -30,6 +52,7 @@ type CameraFound struct {
 // PairingStarted: Bluetooth pairing and wake-up began. Identity is "own identifier"
 // or "shared identifier". Explicit is true for Pair, false when connecting.
 type PairingStarted struct {
+	OpRef
 	Identity string `json:"identity"`
 	Explicit bool   `json:"explicit"`
 }
@@ -37,6 +60,7 @@ type PairingStarted struct {
 // ApprovalNeeded: the camera asks the user to confirm pairing on its screen, and
 // waits up to Timeout.
 type ApprovalNeeded struct {
+	OpRef
 	Timeout time.Duration `json:"timeout_ns"`
 	// Code is the number the camera shows with the request, when connecting as a
 	// remote (status); 0 otherwise.
@@ -46,6 +70,7 @@ type ApprovalNeeded struct {
 // Paired: pairing concluded. SSID is the camera's Wi-Fi network; the password is
 // never part of an event.
 type Paired struct {
+	OpRef
 	Camera Camera    `json:"camera"`
 	State  PairState `json:"state"`
 	SSID   string    `json:"ssid,omitempty"`
@@ -53,6 +78,7 @@ type Paired struct {
 
 // WiFiConnecting: joining the camera's access point began.
 type WiFiConnecting struct {
+	OpRef
 	SSID      string `json:"ssid"`
 	Interface string `json:"interface"`
 }
@@ -60,35 +86,39 @@ type WiFiConnecting struct {
 // WiFiConnected: this computer is on the camera's network, as Address. It has no
 // internet access until WiFiRestored.
 type WiFiConnected struct {
+	OpRef
 	SSID    string `json:"ssid"`
 	Address string `json:"address"`
 }
 
 // WiFiRestoring: leaving the camera's network began.
-type WiFiRestoring struct{}
+type WiFiRestoring struct{ OpRef }
 
 // WiFiRestored: Wi-Fi is back to its previous state, or Err says why not.
 type WiFiRestored struct {
+	OpRef
 	Err string `json:"error,omitempty"`
 }
 
 // DatalinkOpening: the camera's UDP datalink is being opened.
-type DatalinkOpening struct{}
+type DatalinkOpening struct{ OpRef }
 
 // Connected: the camera is in playback mode and ready for List and Pull.
 type Connected struct {
+	OpRef
 	Camera   Camera `json:"camera"`
 	Playback bool   `json:"playback"` // the camera confirmed playback mode
 }
 
 // Disconnected: the session is closed and Wi-Fi restored (see WiFiRestored).
-type Disconnected struct{}
+type Disconnected struct{ OpRef }
 
 // ListStarted: reading the media list began.
-type ListStarted struct{}
+type ListStarted struct{ OpRef }
 
 // ListPage: page Page of the media list was requested.
 type ListPage struct {
+	OpRef
 	Page  int    `json:"page"`
 	Label string `json:"label"`
 }
@@ -96,11 +126,13 @@ type ListPage struct {
 // SeriesExpanding: Count series (bursts, interval shots, looping recordings) are
 // being expanded into their files.
 type SeriesExpanding struct {
+	OpRef
 	Count int `json:"count"`
 }
 
 // Listed: the media list is complete.
 type Listed struct {
+	OpRef
 	Files        []File `json:"files"`
 	StorageTotal int64  `json:"storage_total"` // active storage, bytes; 0 if unknown
 	StorageFree  int64  `json:"storage_free"`
@@ -109,13 +141,20 @@ type Listed struct {
 // PullPlanned: Considered of the OnCamera files are candidates for Dest (after the
 // date filter, with proxies added).
 type PullPlanned struct {
+	OpRef
 	OnCamera   int    `json:"on_camera"`
 	Considered int    `json:"considered"`
 	Dest       string `json:"dest"`
+	// ToDownload is how many files will be fetched (FileStarted.Count): Considered
+	// less those skipped (FileSkipped, sent before this event). TotalBytes is their
+	// size, of those whose size is known.
+	ToDownload int   `json:"to_download"`
+	TotalBytes int64 `json:"total_bytes"`
 }
 
 // FileStarted: a download began. Index counts from 1 up to Count.
 type FileStarted struct {
+	OpRef
 	Index int    `json:"index"`
 	Count int    `json:"count"`
 	Name  string `json:"name"`
@@ -125,6 +164,7 @@ type FileStarted struct {
 
 // FileProgress: a download moved on. Sent at most every 200 ms per file.
 type FileProgress struct {
+	OpRef
 	Index       int     `json:"index"`
 	Count       int     `json:"count"`
 	Name        string  `json:"name"`
@@ -137,6 +177,7 @@ type FileProgress struct {
 
 // FileDone: a file was saved to Dest.
 type FileDone struct {
+	OpRef
 	Index   int           `json:"index"`
 	Count   int           `json:"count"`
 	Name    string        `json:"name"`
@@ -154,6 +195,7 @@ const (
 
 // FileSkipped: a file was not downloaded, for Reason (one of the Skip* constants).
 type FileSkipped struct {
+	OpRef
 	Name   string `json:"name"`
 	Dest   string `json:"dest"`
 	Reason string `json:"reason"`
@@ -162,6 +204,7 @@ type FileSkipped struct {
 // FileFailed: a download stalled; its partial file is kept as <dest>.part and resumes
 // on the next pull.
 type FileFailed struct {
+	OpRef
 	Index int    `json:"index"`
 	Count int    `json:"count"`
 	Name  string `json:"name"`
@@ -170,21 +213,25 @@ type FileFailed struct {
 
 // PullDone: a pull finished.
 type PullDone struct {
+	OpRef
 	Summary PullSummary `json:"summary"`
 }
 
 // Note: a detail line about what is happening, for logs and verbose output.
 type Note struct {
+	OpRef
 	Message string `json:"message"`
 }
 
 // Warning: something went wrong but the operation goes on.
 type Warning struct {
+	OpRef
 	Message string `json:"message"`
 }
 
 // Failure: an operation failed with Err; Kind is ErrorKind(err) and Hint is Hint(err).
 type Failure struct {
+	OpRef
 	Op   string `json:"op"`
 	Err  string `json:"error"`
 	Kind string `json:"kind"`
@@ -193,11 +240,13 @@ type Failure struct {
 
 // BatteryRead: the camera reported its battery.
 type BatteryRead struct {
+	OpRef
 	Battery Battery `json:"battery"`
 }
 
 // ProbeListening: Probe is listening for Duration.
 type ProbeListening struct {
+	OpRef
 	Duration time.Duration `json:"duration_ns"`
 }
 
@@ -205,6 +254,7 @@ type ProbeListening struct {
 // the characteristic (fff4 or fff5); Desc describes the frame with any Wi-Fi password
 // redacted; Note explains it, if it is a known frame.
 type ProbeFrame struct {
+	OpRef
 	At   time.Duration `json:"at_ns"`
 	Char string        `json:"char"`
 	Desc string        `json:"desc"`
@@ -215,6 +265,7 @@ type ProbeFrame struct {
 // means every file. With ByNumber, also those numbered after the last sync (see
 // SyncHistory). LastSync and Through are the recorded history (zero if none).
 type SyncSince struct {
+	OpRef
 	Camera   Camera    `json:"camera"`
 	Since    time.Time `json:"since,omitzero"`
 	ByNumber bool      `json:"by_number,omitempty"`
@@ -226,21 +277,24 @@ type SyncSince struct {
 // true when the camera has not accepted this install before: it then asks the user
 // to confirm on its screen (see ApprovalNeeded).
 type RemoteConnecting struct {
+	OpRef
 	Camera Camera `json:"camera"`
 	Pair   bool   `json:"pair"`
 }
 
 // RemoteConnected: the camera accepted the remote and pushes its status.
 type RemoteConnected struct {
+	OpRef
 	Camera Camera `json:"camera"`
 }
 
 // RemoteDisconnected: the remote link is closed.
-type RemoteDisconnected struct{}
+type RemoteDisconnected struct{ OpRef }
 
 // StatusReport: the camera's status, from Client.Status, or from
 // Client.WatchStatus whenever it changes.
 type StatusReport struct {
+	OpRef
 	Status CameraStatus `json:"status"`
 }
 
@@ -248,6 +302,7 @@ type StatusReport struct {
 // Command is "record_start", "record_stop", "photo" or "mode"; Mode is the mode
 // selected, for "mode".
 type ControlAcked struct {
+	OpRef
 	Command string `json:"command"`
 	Mode    string `json:"mode,omitempty"`
 }
@@ -256,6 +311,7 @@ type ControlAcked struct {
 // took effect (a photo may leave no trace in the status: then Confirmed is false
 // and a warning follows). Status is the camera's status at that point.
 type ControlDone struct {
+	OpRef
 	Command   string       `json:"command"`
 	Mode      string       `json:"mode,omitempty"`
 	Confirmed bool         `json:"confirmed"`

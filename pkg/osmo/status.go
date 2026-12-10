@@ -31,7 +31,7 @@ func (c *Client) remote(ctx context.Context, control bool) (Camera, Remote, erro
 		return Camera{}, nil, fmt.Errorf("remote identity: %w", err)
 	}
 	pair := approved.IsZero()
-	c.emit(RemoteConnecting{Camera: cam, Pair: pair})
+	c.emitCtx(ctx, RemoteConnecting{Camera: cam, Pair: pair})
 	var code [2]byte
 	if _, err := rand.Read(code[:]); err != nil {
 		return Camera{}, nil, err
@@ -40,7 +40,7 @@ func (c *Client) remote(ctx context.Context, control bool) (Camera, Remote, erro
 		DeviceID: devID, MAC: mac, Pair: pair, Note: c.note, Control: control,
 		Code: binary.LittleEndian.Uint16(code[:])%9999 + 1, // 1–9999: 0 would read as "no code"
 	}
-	req.ApprovalNeeded = func(d time.Duration) { c.emit(ApprovalNeeded{Timeout: d, Code: int(req.Code)}) }
+	req.ApprovalNeeded = func(d time.Duration) { c.emitCtx(ctx, ApprovalNeeded{Timeout: d, Code: int(req.Code)}) }
 	r, err := c.t.Remote(ctx, cam, req)
 	if !pair && errors.Is(classify(err), ErrRemoteRejected) {
 		// The camera may have forgotten this remote: ask to pair it again.
@@ -61,21 +61,36 @@ func (c *Client) remote(ctx context.Context, control bool) (Camera, Remote, erro
 		r.Close()
 		return Camera{}, nil, err
 	}
-	c.emit(RemoteConnected{Camera: cam})
+	c.emitCtx(ctx, RemoteConnected{Camera: cam})
 	return cam, r, nil
 }
 
-func (c *Client) closeRemote(r Remote) {
+func (c *Client) closeRemote(r Remote, ref OpRef) {
 	r.Close()
-	c.emit(RemoteDisconnected{})
+	c.emitAs(ref, RemoteDisconnected{})
 }
 
 // Status reads the camera's status over Bluetooth LE: mode, recording, battery,
 // space left. It connects as a remote on a Bluetooth link of its own (no Wi-Fi); the
 // first time, the camera asks the user to confirm on its screen. It changes nothing
 // on the camera and must not be called while connected (ErrMediaConnected).
+//
+// With a control link open, Status is its latest status: no second link is opened
+// (ErrControlSuspended while it is suspended).
 func (c *Client) Status(ctx context.Context) (st CameraStatus, err error) {
-	end, err := c.begin("status", &err)
+	c.smu.Lock()
+	k, running := c.ctl, c.op
+	c.smu.Unlock()
+	if k != nil && running == nil {
+		if err := k.usable(); err != nil {
+			c.fail(OpStatus, err)
+			return k.Status(), err
+		}
+		st = k.Status()
+		c.emit(StatusReport{Status: st})
+		return st, nil
+	}
+	end, err := c.begin(OpStatus, &err)
 	if err != nil {
 		return st, err
 	}
@@ -84,7 +99,7 @@ func (c *Client) Status(ctx context.Context) (st CameraStatus, err error) {
 	if err != nil {
 		return st, err
 	}
-	defer c.closeRemote(r)
+	defer c.closeRemote(r, OpRef{})
 
 	wctx, cancel := context.WithTimeout(ctx, statusWait)
 	defer cancel()
@@ -112,9 +127,18 @@ func (c *Client) Status(ctx context.Context) (st CameraStatus, err error) {
 
 // WatchStatus reports the camera's status as StatusReport events, at the start and
 // whenever it changes, until ctx is cancelled (it then returns nil) or the link
-// drops. Like Status, it changes nothing on the camera.
+// drops. Like Status, it changes nothing on the camera. It fails with ErrBusy while a
+// control link is open: that reports the status itself.
 func (c *Client) WatchStatus(ctx context.Context) (err error) {
-	end, err := c.begin("status", &err)
+	c.smu.Lock()
+	k := c.ctl
+	c.smu.Unlock()
+	if k != nil {
+		err = withKind(ErrBusy, errors.New("a control link is open; it reports the camera's status"))
+		c.fail(OpStatus, err)
+		return err
+	}
+	end, err := c.begin(OpStatus, &err)
 	if err != nil {
 		return err
 	}
@@ -123,7 +147,7 @@ func (c *Client) WatchStatus(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	defer c.closeRemote(r)
+	defer c.closeRemote(r, OpRef{})
 
 	var (
 		last CameraStatus

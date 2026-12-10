@@ -209,7 +209,7 @@ func (d *downloadsModel) view(m *Model, h int) string {
 		b.WriteString(m.spinner.View() + " " + m.phase + "\n")
 	}
 	if d.planned != nil {
-		b.WriteString(fmt.Sprintf("%d files on the camera, %d to consider\n", d.planned.OnCamera, d.planned.Considered))
+		b.WriteString(fmt.Sprintf("%d files on the camera, %d to consider, %d to download\n", d.planned.OnCamera, d.planned.Considered, d.planned.ToDownload))
 	}
 	if d.curName != "" {
 		w := max(min(m.width-52, 50), 8)
@@ -240,7 +240,7 @@ func (d *downloadsModel) view(m *Model, h int) string {
 			b.WriteString(okStyle.Render(doneMark+" Done.") + "\n")
 		}
 	}
-	if busy && m.onCamera {
+	if busy && m.onCamera() {
 		b.WriteString("\n" + dimStyle.Render(m.wrap("No internet until Wi-Fi is restored; Esc cancels and restores it.")) + "\n")
 	}
 	return b.String()

@@ -495,8 +495,13 @@ The CLI and the terminal UI are thin front ends over [`pkg/osmo`](pkg/osmo):
 - over Bluetooth only: `Status`/`WatchStatus`, and `OpenControl` for a control link that reports the
   status live and takes `Shutter`, `Record`, `Photo` and `SetMode` (also on `Client`, one link per
   command);
+- `State()`, a snapshot of everything a user interface draws (camera, link, Wi-Fi, control link,
+  the running operation with its phase and progress, the last known status), and a `StateChanged`
+  event on every change, so a window opened mid-operation can draw from it alone;
+- an open control link is suspended for a media operation and reopened afterwards; a session held
+  with `Connect` keeps it suspended until `Disconnect` (see `Options.IdleDisconnect`);
 - progress as typed events on a channel (the same ones `--json` prints, see
-  [`docs/EVENTS.md`](docs/EVENTS.md));
+  [`docs/EVENTS.md`](docs/EVENTS.md)), each naming its operation (`osmo.OriginOf`);
 - errors that match sentinels such as `osmo.ErrWiFiJoin` with `errors.Is`, plus `osmo.ErrorKind` (a
   stable string) and `osmo.Hint` (advice for people);
 - Wi-Fi restored on success, error and cancellation;
@@ -583,7 +588,10 @@ To use it in your module: `go get github.com/Padomart/osmo-sync/pkg/osmo`.
   ended, and the random identity `status` uses as a remote (a device id and a made-up MAC; masked in
   debug logs). `OSMO_SYNC_CONFIG_DIR`
   overrides the directory. A config from an older version in `~/.config/osmo-sync/` is moved to the new
-  location on first run, so the camera keeps recognising this computer.
+  location on first run, so the camera keeps recognising this computer. Next to it, `status/<camera
+  id>.json` (also `0600`) keeps each camera's last status (mode, recording, battery, space, when it was
+  seen), so the UI can show it while no link is open and a sync is refused while a recording seen in
+  the last minute may still run.
 
 - **Wi-Fi password.** Never written to the output or the debug log: frames that carry it are masked in
   the hex dumps.

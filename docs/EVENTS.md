@@ -10,6 +10,8 @@ Every object has:
 |---|---|---|
 | `type` | string | the event type, below |
 | `time` | string | when it was printed, RFC 3339 with nanoseconds |
+| `op_id` | int | the operation the event belongs to, as `state.op.id`; omitted when none (a refused start, `state_changed`, lines of the command itself) |
+| `op_kind` | string | its kind, as `state.op.kind`: e.g. `sync`, or `control` for the control link (its reopening after a sync included) |
 
 All other fields belong to the event. Conventions:
 
@@ -19,7 +21,36 @@ All other fields belong to the event. Conventions:
 - Fields marked "omitted" are left out when empty or zero.
 - The camera's Wi-Fi password never appears in any event.
 
-Consumers should ignore unknown types and fields: new ones may be added.
+Consumers should ignore unknown types and fields: new ones may be added. **String enums are open**
+(`link`, `wifi`, `control`, `op.kind`, `op.phase`, error `kind`, camera `mode` and `state`, …):
+consumers must tolerate values they do not know; new ones (a thumbnail operation, live view, …) will
+come.
+
+### Changes with client state
+
+- **`op_id` and `op_kind` on every event**, so that events of the control link and of a media
+  operation (both can raise `approval_needed`, `scan_started`, `remote_connecting`, …) are told apart.
+- **New event `state_changed`**, with the whole client State (below) after every change of the link,
+  Wi-Fi, control link, operation or its phase, camera or camera status. It comes right after the event
+  that caused the change. Download progress alone does not send it. With `--json` it is printed like any
+  event, so **the result event is no longer necessarily the last line**: look for it by type
+  (`listed`, `pull_done`, `result`), not by position.
+- **A control link is suspended, not refused.** A media operation (or any operation that needs the
+  camera's Bluetooth) while a control link is open suspends it and reopens it afterwards
+  (`state_changed` with `control`: `suspended`, `opening`, `live`); it used to fail with `busy`. A
+  media session held open (`Connect`) keeps it suspended until `Disconnect`. Commands while suspended
+  fail with the new kind `control_suspended` and send nothing.
+- **`busy`** now means only another operation of the same process; another osmo-sync process is
+  `in_use`, as before.
+- **A media operation is refused while the camera records** (its last status, live or seen in the last
+  minute, by this or another osmo-sync, says so): kind `camera_busy`, nothing joins. With no recent
+  status it goes ahead as before.
+- `error.op` may be `control` (opening or reopening a control link) and `disconnect` (an idle session
+  ended by `IdleDisconnect`).
+- **`pull_planned` comes after the skips** and counts what will be downloaded: new `to_download`
+  (equal to every `file_started.count`) and `total_bytes`. `file_skipped` events for files already
+  there now come before it. `considered` keeps its meaning (candidates after the date filter), so it
+  can be larger than `to_download`.
 
 ### Changes with Camera control
 
@@ -93,6 +124,18 @@ What a consumer written against the earlier events must know:
 | `asleep` | bool | |
 | `overheat` | int | `0` normal, `1` warm, `2` too hot to record, `3` shutting down |
 
+**State** (`state_changed`; `Client.State()` in Go)
+
+| field | type | |
+|---|---|---|
+| `version` | int | grows with every `state_changed`; of two snapshots the higher is newer |
+| `camera` | object | omitted if no camera is known: `id`, `name`, `model` (omitted), `paired` (bool: for syncing), `remote_approved` (bool: as a remote, for control), `last_sync` (omitted) |
+| `link` | string | `none`, `ble_control` (the Bluetooth remote link), `media_session` (Wi-Fi and the datalink) |
+| `wifi` | string | `usual`, `joining` (leaving it for the camera's), `camera` (no internet), `restoring`, `unknown` (restoring failed) |
+| `control` | string | the control link: `closed`, `opening`, `live`, `suspended` |
+| `op` | object | omitted when idle: the running operation, else the open control link. `id` (also in every event's `op`, see below), `kind` (`scan`, `pair`, `connect`, `list`, `pull`, `sync`, `status`, `control`, `probe`, `battery`, `disconnect`), `phase` (`starting`, `finding`, `pairing`, `joining_wifi`, `opening_datalink`, `connected`, `listing`, `downloading`, `restoring_wifi`, `suspending_control`, `resuming_control`, `connecting_remote`, `live`, `command`), `started`, `progress` (omitted: `list_page`, `files_done`, `files_total`, `bytes_done`, `bytes_total`, `file`, `file_done`, `file_size`, `bytes_per_sec`), `approval` (omitted: `code`, `until`: the camera waits for confirmation on its screen) |
+| `status` | object | omitted if never seen: the camera's last known CameraStatus, plus `seen` (time) and `live` (bool: from an open control link right now). When not live it may come from an earlier run or another osmo-sync (kept per camera in the config directory); its age is the time since `seen`. A status another process saw changes `Client.State()` without a `state_changed` |
+
 **PullSummary**: `saved` (int), `saved_bytes` (int), `skipped` (int, already downloaded), `no_proxy`
 (int, videos without a proxy), `failed` (array of file names, omitted).
 
@@ -150,7 +193,7 @@ then every change. A recording started with `record start` goes on after osmo-sy
 | type | fields | when |
 |---|---|---|
 | `sync_since` [SyncSince] | `camera`, `since` (omitted: every file), `by_number` (bool, omitted if false), `last_sync`, `through` (omitted when there is no history) | `sync` knows where to start: files taken from `since` on, in the camera's clock, and with `by_number` also those numbered after the last sync (catches a camera clock that went backwards; a `warning` says so when it happens). `last_sync` is when the previous successful sync ended (this computer's clock); `through` is the capture time of the newest file at that sync |
-| `pull_planned` [PullPlanned] | `on_camera`, `considered`, `dest` | the files to consider are known |
+| `pull_planned` [PullPlanned] | `on_camera`, `considered` (after the date filter, proxies added), `to_download` (what will be fetched: `considered` less the `file_skipped` ones, which come before this event; equals `file_started.count`), `total_bytes` (their size, where known), `dest` | the files to download are known |
 | `file_started` [FileStarted] | `index`, `count`, `name`, `dest`, `size` | a download begins (`index` counts from 1) |
 | `file_progress` [FileProgress] | `index`, `count`, `name`, `done`, `size`, `bytes_per_sec`, `all_done`, `all_total` | at most every 200 ms per file |
 | `file_done` [FileDone] | `index`, `count`, `name`, `dest`, `bytes`, `elapsed_ns` | a file is saved |
@@ -212,8 +255,9 @@ A failed command prints an `error` object and exits with status 1, or 130 if it 
 | `not_enough_space` | the destination is too small |
 | `incomplete` | some files stalled; pull again to resume |
 | `no_sync_history` | `sync` without `--since` or `--all`, and no earlier sync with this camera |
-| `busy` | another operation of the same process was running |
+| `busy` | another operation of the same process was running (operations are not queued) |
 | `in_use` | another osmo-sync process is using the camera (`camera is busy`, with its PID); nothing was sent |
+| `control_suspended` | a control command while the control link is suspended for a media session (or reopening); nothing was sent |
 | `no_remote_reply` | the camera did not answer the remote connection (`status`) |
 | `remote_rejected` | the remote connection was declined on the camera |
 | `no_status` | the camera accepted the remote but sent no status |
@@ -221,7 +265,7 @@ A failed command prints an `error` object and exits with status 1, or 130 if it 
 | `not_acked` | the camera did not answer a control command and its status did not change, or it refused the command |
 | `not_confirmed` | the camera accepted it, but its status did not change as expected |
 | `wrong_mode` | a photo outside photo mode, or a recording in photo mode (nothing sent) |
-| `camera_busy` | the camera is capturing (also: `mode` while recording), or too hot to record (nothing sent) |
+| `camera_busy` | the camera is capturing (also: `mode` while recording), or too hot to record; a media operation while it records (nothing sent) |
 | `no_storage` | no space left (nothing sent) |
 | `already_recording` | `record start` while recording (nothing sent; `shutter` stops instead) |
 | `not_recording` | `record stop` while not recording (nothing sent) |

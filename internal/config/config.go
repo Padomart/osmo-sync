@@ -178,16 +178,22 @@ func (c *Config) Path() string { return c.path }
 
 // Save writes the file atomically with mode 0600 inside a 0700 directory.
 func (c *Config) Save() error {
-	dir := filepath.Dir(c.path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	_ = os.Chmod(dir, 0o700)
 	b, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".config-*.json")
+	return WriteFileAtomic(c.path, append(b, '\n'))
+}
+
+// WriteFileAtomic writes b to path with mode 0600 through a temporary file and a
+// rename, so a reader never sees half a file. The directory is created 0700.
+func WriteFileAtomic(path string, b []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	_ = os.Chmod(dir, 0o700)
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
 	if err != nil {
 		return err
 	}
@@ -196,14 +202,14 @@ func (c *Config) Save() error {
 		tmp.Close()
 		return err
 	}
-	if _, err := tmp.Write(append(b, '\n')); err != nil {
+	if _, err := tmp.Write(b); err != nil {
 		tmp.Close()
 		return err
 	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), c.path)
+	return os.Rename(tmp.Name(), path)
 }
 
 // Camera returns the entry for a BLE ID, creating it.

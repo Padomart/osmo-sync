@@ -264,7 +264,7 @@ routing hdr:
 |---|---|
 | `0x00` | handshake |
 | `0x01` | camera status and telemetry; the 34-byte ones carry the window cursors |
-| `0x02` | the camera's stream: 1472-byte packets of high-entropy data (presumably video) |
+| `0x02` | the camera's live view: H.264 frames in fragments (§4.10) |
 | `0x03` | camera replies carrying DUML frames |
 | `0x04` | our ACK of the camera's stream |
 | `0x05` | our command carrying a DUML frame |
@@ -372,6 +372,73 @@ The cause is a seq outside the camera's receive window (§4.3, §4.4 step 5). Th
 Sent after registration and before entering playback, followed by a 300 ms receive + ACK. The reply is
 `C0 00 6A` with payload byte 0 = `0x00` for OK. The zone name comes from the `/etc/localtime` link
 (macOS, Linux). This is the only command that changes camera state, so it is off by default.
+
+### 4.10 Live view (`pktType 0x02`)
+
+**Verified on the A5P** (December 2026, research only: osmo-sync does not use it yet; the
+measurements and the receiver are in `docs/research/LIVE_VIEW.md`).
+
+**When it flows.** After the handshake and registration (§4.4, §4.5) the camera streams its preview
+as `pktType 0x02` for as long as the session is **not** in playback mode (§4.6). Entering playback
+stops it, which is why a healthy download session sees only about 200 such packets and a deaf one
+thousands (§4.8). No extra command starts it; the stream needs the same ACKs as everything else
+(§4.4 step 6), sent often enough that the camera's window never fills (100 packets, the value in our
+handshake; inferred, not measured): at 350 packets a second that means at least every 250 ms. The
+research receiver ACKs every 30 ms.
+
+**Packet.** After the 8-byte udp hdr (§4.2) comes a 12-byte fragment header, then up to 1452 bytes
+of one video frame:
+
+```
+fragment hdr (offsets after the udp hdr):
+  0  u16-LE  varies; its value is what moves bytes 8–9 of the camera's packets (§4.4 step 5)
+  2  u16-LE  the seq of the udp hdr again
+  4  4×00
+  8  u8      frame id, +1 per frame (wraps)
+  9  u16-LE  bits 0–6   number of fragments of this frame
+             bits 7–12  index of this fragment, from 0
+             bits 13–15 constant within a frame, meaning unknown
+  11 u8      constant within a frame, meaning unknown (mostly 0)
+```
+
+The udp hdr seq grows by 8 per packet. Every fragment but the last of a frame is full size (1472-byte
+datagram).
+
+**Reassembly.** Collect the fragments of a frame id by index; once all of them are in, concatenate
+them in index order. A packet of another frame id ends the current frame: if it is still incomplete,
+drop it, and drop the frames after it until the next keyframe (a P-frame refers to the one before).
+Fragments of a frame arrive within a few milliseconds of each other.
+
+**Content.** Each frame is one H.264 access unit in Annex B form (start codes, no length prefixes):
+
+1. an SEI NAL (type 6) with a buffering period that names SPS id 32, which the stream never sends;
+2. an access-unit delimiter (type 9);
+3. a 17-byte DJI metadata NAL whose header byte is `0xff` (forbidden bit set, type 31), meaning of
+   its contents unknown;
+4. on keyframes, SPS (type 7) and PPS (type 8);
+5. the slice: IDR (type 5) or non-IDR (type 1).
+
+Strip 1 and 3 before decoding: decoders reject or complain about them, and the picture does not
+need them. What remains decodes as a standard stream.
+
+**Stream parameters (A5P, video mode):** H.264 High, level 3.2, 1280×720, 4:2:0, 8 bit, BT.709, limited
+range, progressive; about 30 fps; a keyframe (IDR with SPS and PPS) every 30 frames, i.e. once a
+second; I and P frames only (no B-frames, so no reorder delay); 3.7–4.1 Mbit/s, about 350 packets a
+second; P frames around 16 KB, keyframes 17–36 KB, at most 25 fragments seen per frame.
+
+**No timestamps.** The SPS carries no timing information and nothing in the packet is a known
+timestamp, so a player shows each frame when it is complete and does not pace playback itself. A
+viewer joining mid-stream waits up to a second for the next keyframe.
+
+**Verified:** 303 of 303 frames complete in 10 s and 1020 of 1020 in 34 s at about a metre, 30.00
+fps; glass-to-glass latency about 115 ms through ffplay on a Mac. Not yet known: behaviour at
+distance and under loss, and whether the preview changes with the recording mode.
+
+**No second Bluetooth connection during the session (verified on the A5P).** While the datalink runs,
+the camera does not advertise and does not accept a new Bluetooth connection, even after the wake's
+link is closed: a separate R-SDK link (§10) cannot be opened alongside the live view. How DJI Mimo
+controls the camera meanwhile is not established yet; DUML control frames over the datalink are the
+likely way (refused by the allowlist today, §8).
 
 ---
 

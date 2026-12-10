@@ -2,6 +2,11 @@
 
 Status: research, December 2026. Nothing here is in the product. Branch `research/live-view`.
 
+**Paused (2026-12-10)** until the DJI Mimo capture (Appendix A): live view works (720p30 H.264, ≈ 115
+ms), but control during it cannot use a separate Bluetooth link on the A5P, so it points to option B,
+control over the datalink ([Control during live view](#control-during-live-view-2026-12-10)). The
+wrap-up (PROTOCOL.md §4.10, done; "Proposed API"; the PR into main) resumes after the capture.
+
 Decisions (2026-12-10): Step 0 and Step 1 of the [spike](#spike-plan) are approved; Step 1's receiver
 may send only frames from the current allowlist and never enters playback. Step 2 (`RMVT`) is
 deferred until Step 1 shows no usable stream, and then needs approval with exact bytes. RTMP is
@@ -498,21 +503,52 @@ session, and sends only what osmo-sync's control commands send, under `safety.Pr
 
 The script stopped there, as agreed, and Wi-Fi was restored. Nothing new was sent.
 
-What the timeout means (**inferred**): on macOS a Bluetooth connect does not fail on its own; it waits
-until the peripheral is connectable. For 15 s the camera never was. Either the A5P does not accept (or
-does not advertise for) a new Bluetooth connection while its Wi-Fi datalink session runs, or the
-peripheral handle from the scan at the start of the session had gone stale after the DUML link closed.
-Not yet distinguished.
+What the timeout means: on macOS a Bluetooth connect does not fail on its own; it waits until the
+peripheral is connectable. For 15 s the camera never was. Two explanations were left: the A5P does
+not accept a new Bluetooth connection while its Wi-Fi datalink session runs, or the peripheral handle
+from the scan at the start of the session had gone stale.
 
-Diagnostics that would tell, none of which sends a camera command (each needs a go-ahead, since they
-change the experiment):
+**Run 2, `liverecv --ble-diag` (`~/osmo-captures/diag1`): the camera is not reachable over Bluetooth
+during the session (known).** No frame of any protocol was sent: scans only, and one connect attempt
+that would have discovered `fff0` without writing anything.
 
-1. **Passive scan during the session** (after the handoff, 10 s): does the camera still advertise, and
-   as connectable? If not, a second Bluetooth connection is impossible by design of the camera.
-2. **Fresh scan, then connect** (instead of reusing the scan from the start): rules out a stale handle.
+| phase | what happened | stream |
+|---|---|---|
+| preview-before (10 s) | preview only | 300 frames, 29.9 fps, max gap 50 ms |
+| scan-connected (5 s) | scan while the wake's DUML link is still up: **camera not seen** (11 other devices seen, so the scan worked) | 30.0 fps |
+| ble-handoff (1 s) | DUML Bluetooth link closed | 29.8 fps |
+| scan-after-handoff (10 s) | **camera still not seen** (11 other devices) | 30.0 fps, max gap 53 ms |
+| gatt-connect (15 s) | fresh connect attempt: **timeout on Connect** again | 30.0 fps |
+| preview-after (10 s) | preview only | 30.0 fps, max gap 46 ms |
+
+Over the 51 s: 1532 frames, 0 lost, 30.0 fps, longest gap between datagrams 50 ms, 1280×720
+throughout, `0x01` and `0x03` steady. Neither the scans nor the connect attempts disturbed the stream.
+
+Reading (**inferred**, strong):
+
+- Not advertising while the DUML link is up is ordinary for a single-connection peripheral.
+- After that link closed, the camera **did not advertise again for 10 s and did not accept a connect
+  for 15 s more**. A stale handle is ruled out: the second attempt came after a fresh scan, and
+  CoreBluetooth returns at once for a peripheral it still holds connected, so the link really was
+  down on the Mac's side.
+- So while the Wi-Fi datalink session runs, the A5P offers no new Bluetooth connection. **A separate
+  R-SDK link during live view is not possible on the A5P** (as far as 25 s after the handoff shows; a
+  much later re-advertisement is not excluded, but would be useless for a product anyway).
+- The camera's screen showed nothing during run 1 (no prompt, no remote icon, no error), consistent
+  with the connection never reaching it.
+
+**What it points to: option B.** Control during live view has to travel on a link that is already
+open: the Wi-Fi datalink (option B below) or the wake's Bluetooth link kept open with R-SDK on it
+(step 3 below, not approved for now). The captured `record`/`mode` frames in our test data come from a
+DJI Mimo capture over UDP, so Mimo very likely controls the camera over the datalink while the
+preview runs; the Android capture (Appendix A) is to confirm that on the A5P and give the exact
+frames, answers and status. Live-view work is paused until that capture (decision of 2026-12-10).
+
+Remaining Bluetooth idea, not approved for now:
+
 3. **Keep the wake's link and speak R-SDK on it** (no handoff). This is the combination §10.6 warns
-   about (reported to drop the connection and confuse the camera), but it is also what DJI Mimo
-   plausibly does, since Mimo keeps Bluetooth up during live view. Riskier; only with explicit approval.
+   about (reported to drop the connection and confuse the camera). Only with explicit approval, and
+   only if option B fails.
 
 ### Option B: control over the Wi-Fi datalink
 
@@ -545,8 +581,9 @@ frames on the datalink, as DJI Mimo most likely uses while it shows the live vie
 
 ## Open questions after Step 1
 
-- **Control during live view:** run 1 could not connect R-SDK over a second Bluetooth connection
-  (see [Control during live view](#control-during-live-view-2026-12-10)); open.
+- **Control during live view:** no second Bluetooth connection is possible during the session (runs
+  1 and 2, [Control during live view](#control-during-live-view-2026-12-10)); option B (control over
+  the datalink) waits for the DJI Mimo capture.
 - **DJI Mimo latency baseline** (skipped for now, decision of 2026-12-10).
 - **Behaviour at distance or through a wall** (skipped for now, decision of 2026-12-10).
 - How the preview reacts to mode and resolution changes (new SPS, aspect ratio).

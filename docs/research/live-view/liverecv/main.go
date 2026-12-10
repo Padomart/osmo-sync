@@ -80,6 +80,9 @@ func main() {
 		ack     = flag.Duration("ack", 30*time.Millisecond, "receive slice; an ACK goes out after each")
 		debug   = flag.Bool("debug", false, "also write the osmo-sync hex-dump debug log (large: every 0x02 datagram)")
 		replay  = flag.String("replay", "", "no camera: run a capture.pcap written earlier through the recorder into --out")
+		withCtl = flag.Bool("with-control", false, "run the control-during-live-view script (LIVE_VIEW.md) instead of recording for --for")
+		stepDur = flag.Duration("step", 10*time.Second, "with --with-control: length of the long phases")
+		short   = flag.Duration("short", 5*time.Second, "with --with-control: length of the phases around the photo")
 	)
 	flag.Parse()
 	pipeClean = !*pipeRaw
@@ -90,7 +93,16 @@ func main() {
 		}
 		return
 	}
-	if err := run(*seconds, *out, *skip, *pipe, *camera, *ack, *debug); err != nil {
+	if *withCtl {
+		*seconds = 0
+	}
+	script := func(ctx context.Context, t *transport, rec *recorder) []string {
+		return runControlExperiment(ctx, t, rec, *stepDur, *short)
+	}
+	if !*withCtl {
+		script = nil
+	}
+	if err := run(*seconds, *out, *skip, *pipe, *camera, *ack, *debug, script); err != nil {
 		fmt.Fprintln(os.Stderr, "liverecv:", err)
 		os.Exit(1)
 	}
@@ -100,7 +112,8 @@ func say(format string, a ...any) {
 	fmt.Fprintf(os.Stderr, time.Now().Format("15:04:05.000")+"  "+format+"\n", a...)
 }
 
-func run(dur time.Duration, out string, skip int, pipe bool, camera string, ack time.Duration, debug bool) error {
+func run(dur time.Duration, out string, skip int, pipe bool, camera string, ack time.Duration, debug bool,
+	script func(context.Context, *transport, *recorder) []string) error {
 	if out == "" {
 		out = "liverecv-" + time.Now().Format("20060102-150405")
 	}
@@ -148,13 +161,25 @@ func run(dur time.Duration, out string, skip int, pipe bool, camera string, ack 
 	if err := c.Connect(ctx); err != nil {
 		return err
 	}
-	say("recording for %s (Ctrl-C to stop early)...", dur)
-	select {
-	case <-ctx.Done():
-	case <-time.After(dur):
+	var steps []string
+	if script != nil {
+		say("running the control script (Ctrl-C stops it; Wi-Fi is restored either way)...")
+		steps = script(ctx, t, rec)
+	} else {
+		say("recording for %s (Ctrl-C to stop early)...", dur)
+		select {
+		case <-ctx.Done():
+		case <-time.After(dur):
+		}
 	}
 	derr := c.Disconnect() // stops the recorder, closes the datalink, restores Wi-Fi
 	rec.summary(out)
+	if len(steps) > 0 {
+		say("control script results:")
+		for _, s := range steps {
+			say("  %s", s)
+		}
+	}
 	return derr
 }
 
@@ -165,8 +190,26 @@ type transport struct {
 	rec *recorder
 	ack time.Duration
 
-	mu   sync.Mutex
-	seen map[string]ble.Found
+	mu        sync.Mutex
+	seen      map[string]ble.Found
+	woken     ble.Found    // the camera Wake connected to
+	wakeClose func() error // closes the DUML Bluetooth link of the wake, once
+}
+
+func (t *transport) found() ble.Found {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.woken
+}
+
+// closeWake closes the DUML Bluetooth link kept open since the wake (KeepOpen).
+func (t *transport) closeWake() {
+	t.mu.Lock()
+	c := t.wakeClose
+	t.mu.Unlock()
+	if c != nil {
+		c()
+	}
 }
 
 var errUnsupported = errors.New("not supported by liverecv")
@@ -222,7 +265,15 @@ func (t *transport) Wake(ctx context.Context, cam osmo.Camera, req osmo.WakeRequ
 		link.Close()
 		return w, err
 	}
-	w.Close = link.Close
+	var once sync.Once
+	var cerr error
+	w.Close = func() error {
+		once.Do(func() { cerr = link.Close(); say("DUML Bluetooth link closed") })
+		return cerr
+	}
+	t.mu.Lock()
+	t.woken, t.wakeClose = f, w.Close
+	t.mu.Unlock()
 	return w, err
 }
 
@@ -379,6 +430,24 @@ type recorder struct {
 	nPipeDrop int
 	frameSize map[int]int // fragment count -> frames
 	maxFrame  int
+
+	ph          *phaseStats // the current phase (--with-control), nil before the first mark
+	phases      []*phaseStats
+	lastFrameAt time.Time
+	sps         []byte // the last SPS seen
+	spsChanges  int
+	resolution  string // from the last SPS
+}
+
+// phaseStats is what the stream did during one step of the control experiment.
+type phaseStats struct {
+	name               string
+	start, end         time.Time
+	frames, idr, bytes int
+	maxGap             time.Duration // longest time between two complete frames
+	status, replies    int           // 0x01 and 0x03 datagrams
+	sps                int           // SPS changes
+	resolution         string
 }
 
 // assembly collects the fragments of one frame.
@@ -429,7 +498,7 @@ func newRecorder(dir string, skip int, pipe bool) (*recorder, error) {
 		return nil, err
 	}
 	r.frameSize = map[int]int{}
-	fmt.Fprintln(r.frames, "frame,id,fragments,bytes,first_ms,last_ms,idr")
+	fmt.Fprintln(r.frames, "frame,id,fragments,bytes,first_ms,last_ms,idr,phase")
 	if pipe {
 		r.pipeCh, r.pipeDone = make(chan []byte, 64), make(chan struct{})
 		go func() {
@@ -459,6 +528,14 @@ func (r *recorder) datagram(dg datalink.Datagram) {
 	}
 	typ := dg.Raw[6]
 	r.types[typ]++
+	if r.ph != nil {
+		switch typ {
+		case datalink.TypeData:
+			r.ph.status++
+		case 0x03:
+			r.ph.replies++
+		}
+	}
 	for _, f := range dg.Frames {
 		if f.CmdSet == 0x02 && f.CmdID == 0x80 && len(f.Payload) >= 4 {
 			in := binary.LittleEndian.Uint32(f.Payload)&0x40000000 != 0
@@ -491,6 +568,9 @@ func (r *recorder) datagram(dg datalink.Datagram) {
 	}
 	r.secN++
 	r.secBytes += len(dg.Raw)
+	if r.ph != nil {
+		r.ph.bytes += len(dg.Raw)
+	}
 	if len(dg.Raw) > r.skip {
 		r.bin.Write(dg.Raw[r.skip:])
 	}
@@ -528,11 +608,26 @@ func (r *recorder) reassemble(dg datalink.Datagram) {
 	idr := hasIDR(frame)
 	if idr {
 		r.nIDR++
+		r.checkSPS(frame, a.last)
 	}
+	if r.ph != nil {
+		r.ph.frames++
+		if idr {
+			r.ph.idr++
+		}
+		if !r.lastFrameAt.IsZero() && a.last.Sub(r.lastFrameAt) > r.ph.maxGap && r.lastFrameAt.After(r.ph.start) {
+			r.ph.maxGap = a.last.Sub(r.lastFrameAt)
+		}
+	}
+	r.lastFrameAt = a.last
 	r.frameSize[a.count]++
 	r.maxFrame = max(r.maxFrame, len(frame))
 	ms := func(t time.Time) float64 { return float64(t.Sub(r.first).Microseconds()) / 1000 }
-	fmt.Fprintf(r.frames, "%d,%d,%d,%d,%.3f,%.3f,%v\n", r.nFrames, a.id, a.count, len(frame), ms(a.first), ms(a.last), idr)
+	phase := ""
+	if r.ph != nil {
+		phase = r.ph.name
+	}
+	fmt.Fprintf(r.frames, "%d,%d,%d,%d,%.3f,%.3f,%v,%s\n", r.nFrames, a.id, a.count, len(frame), ms(a.first), ms(a.last), idr, phase)
 	r.h264.Write(frame)
 	r.nFrames++
 	if r.pipeCh != nil && (!pipeClean || r.pipeStarted || idr) {
@@ -626,6 +721,16 @@ func (r *recorder) summary(dir string) {
 			r.nFrames, float64(r.nFrames)/max(span, 1e-9), r.nDropped, r.nIDR, r.maxFrame, top(r.frameSize, 5))
 		if r.pipeCh != nil {
 			say("--pipe: %d frames dropped because the reader was slow", r.nPipeDrop)
+		}
+	}
+	if r.ph != nil {
+		r.closePhase(time.Now())
+	}
+	if len(r.phases) > 0 {
+		say("phases:")
+		say("  %-16s %6s %6s %6s %8s %7s %6s %6s %4s  %s", "phase", "secs", "frames", "fps", "Mbit/s", "maxgap", "0x01", "0x03", "SPS", "resolution")
+		for _, p := range r.phases {
+			say("  %s", p.row())
 		}
 	}
 	r.flushFiles()
@@ -736,4 +841,170 @@ func cleanAU(b []byte) []byte {
 		out = append(out, b[s:e]...)
 	}
 	return out
+}
+
+// mark ends the current phase (logging what the stream did in it) and starts name.
+func (r *recorder) mark(name string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	if r.ph != nil {
+		r.closePhase(now)
+	}
+	r.ph = &phaseStats{name: name, start: now, resolution: r.resolution}
+	say("── phase %s", name)
+}
+
+func (r *recorder) closePhase(now time.Time) {
+	p := r.ph
+	p.end = now
+	if p.resolution == "" {
+		p.resolution = r.resolution
+	}
+	r.phases = append(r.phases, p)
+	r.ph = nil
+	say("   %s", p.row())
+}
+
+func (p *phaseStats) row() string {
+	secs := p.end.Sub(p.start).Seconds()
+	return fmt.Sprintf("%-16s %6.1f %6d %6.1f %8.2f %7s %6d %6d %4d  %s", p.name, secs, p.frames,
+		float64(p.frames)/max(secs, 1e-9), float64(p.bytes)*8/1e6/max(secs, 1e-9),
+		p.maxGap.Round(time.Millisecond), p.status, p.replies, p.sps, p.resolution)
+}
+
+// sinceFrame is how long ago the last complete frame arrived (0 before the first).
+func (r *recorder) sinceFrame() time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.lastFrameAt.IsZero() {
+		return 0
+	}
+	return time.Since(r.lastFrameAt)
+}
+
+// checkSPS notes the first SPS and every change of it, with the picture size.
+func (r *recorder) checkSPS(frame []byte, at time.Time) {
+	sps := nalOfType(frame, 7)
+	if sps == nil || string(sps) == string(r.sps) {
+		return
+	}
+	first := r.sps == nil
+	r.sps = append([]byte(nil), sps...)
+	w, h, ok := spsSize(sps)
+	r.resolution = "?"
+	if ok {
+		r.resolution = fmt.Sprintf("%dx%d", w, h)
+	}
+	if r.ph != nil {
+		r.ph.resolution = r.resolution
+	}
+	if first {
+		say("SPS: %s (% x)", r.resolution, sps[:min(len(sps), 8)])
+		return
+	}
+	r.spsChanges++
+	if r.ph != nil {
+		r.ph.sps++
+	}
+	say("SPS CHANGED at frame %d: %s (% x)", r.nFrames, r.resolution, sps[:min(len(sps), 8)])
+}
+
+// nalOfType returns the first NAL unit of type t in an Annex B access unit (from its
+// header byte to the next start code), nil if none.
+func nalOfType(b []byte, t byte) []byte {
+	for i := 0; i+3 < len(b); i++ {
+		if b[i] == 0 && b[i+1] == 0 && b[i+2] == 1 && b[i+3]&0x1f == t {
+			s, e := i+3, len(b)
+			for j := s; j+2 < len(b); j++ {
+				if b[j] == 0 && b[j+1] == 0 && (b[j+2] == 1 || b[j+2] == 0) {
+					e = j
+					break
+				}
+			}
+			return b[s:e]
+		}
+	}
+	return nil
+}
+
+// spsSize reads the picture size from an H.264 SPS NAL unit (header byte included).
+// It handles what this camera sends (no scaling matrices, POC type 0 or 2) and
+// reports !ok otherwise.
+func spsSize(nal []byte) (w, h int, ok bool) {
+	var rb []byte // without emulation-prevention bytes
+	for i := 1; i < len(nal); i++ {
+		if i >= 3 && nal[i] == 3 && nal[i-1] == 0 && nal[i-2] == 0 {
+			continue
+		}
+		rb = append(rb, nal[i])
+	}
+	pos := 0
+	bad := false
+	bit := func() int {
+		if pos >= len(rb)*8 {
+			bad = true
+			return 0
+		}
+		v := int(rb[pos/8]>>(7-pos%8)) & 1
+		pos++
+		return v
+	}
+	bits := func(n int) int {
+		v := 0
+		for range n {
+			v = v<<1 | bit()
+		}
+		return v
+	}
+	ue := func() int {
+		z := 0
+		for bit() == 0 && !bad && z < 32 {
+			z++
+		}
+		return 1<<z - 1 + bits(z)
+	}
+	profile := bits(8)
+	bits(16) // constraint flags, level
+	ue()     // sps id
+	chroma := 1
+	switch profile {
+	case 100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135:
+		if chroma = ue(); chroma == 3 {
+			bit()
+		}
+		ue()
+		ue()
+		bit()
+		if bit() == 1 { // scaling matrices: not handled
+			return 0, 0, false
+		}
+	}
+	ue() // log2_max_frame_num
+	switch ue() {
+	case 0:
+		ue()
+	case 1:
+		return 0, 0, false
+	}
+	ue()  // max_num_ref_frames
+	bit() // gaps allowed
+	wmbs, hmaps := ue()+1, ue()+1
+	frameMbsOnly := bit()
+	if frameMbsOnly == 0 {
+		bit()
+	}
+	bit() // direct_8x8
+	var cl, cr, ct, cb int
+	if bit() == 1 {
+		cl, cr, ct, cb = ue(), ue(), ue(), ue()
+	}
+	if bad {
+		return 0, 0, false
+	}
+	cx, cy := 1, 2-frameMbsOnly
+	if chroma == 1 {
+		cx, cy = 2, 2*(2-frameMbsOnly)
+	}
+	return wmbs*16 - cx*(cl+cr), (2-frameMbsOnly)*hmaps*16 - cy*(ct+cb), true
 }

@@ -114,3 +114,24 @@ func TestCleanAU(t *testing.T) {
 		t.Fatalf("got  % x\nwant % x", got, want)
 	}
 }
+
+// TestPhases: frames and datagrams are counted in the phase they arrive in.
+func TestPhases(t *testing.T) {
+	dir := t.TempDir()
+	r, err := newRecorder(dir, datalink.HeaderLen, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := []byte{0, 0, 0, 1, 0x41, 0x9a}
+	r.mark("a")
+	r.datagram(datalink.Datagram{At: time.Now(), Raw: frag(0, 1, 0, 1, p)})
+	r.datagram(datalink.Datagram{At: time.Now(), Raw: frag(8, 2, 0, 1, p)})
+	r.mark("b")
+	r.datagram(datalink.Datagram{At: time.Now(), Raw: frag(16, 3, 0, 1, p)})
+	r.datagram(datalink.Datagram{At: time.Now(), Raw: append(datalink.UDPHeader(datalink.TypeData, 26, 1, 0), make([]byte, 26)...)})
+	r.summary(dir)
+	r.close()
+	if len(r.phases) != 2 || r.phases[0].frames != 2 || r.phases[1].frames != 1 || r.phases[1].status != 1 {
+		t.Fatalf("%+v %+v", r.phases[0], r.phases[1])
+	}
+}

@@ -99,6 +99,7 @@ type Transport struct {
 	before    osmo.CameraState // the state before playback mode
 	exitGen   int              // the playback exit to apply (a newer session cancels an older exit)
 	remoteErr error            // see SetRemoteErr
+	statusGen int              // bumped by SetStatus and each photo
 }
 
 // SetRemoteErr makes the next remote connections fail with err (nil: succeed).
@@ -550,6 +551,7 @@ func (t *Transport) SetStatus(st osmo.CameraStatus) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.status = st
+	t.statusGen++ // a pending photo's end leaves it alone
 }
 
 // CameraStatus is what the camera pushes now.
@@ -621,9 +623,13 @@ func (r *remote) Record(ctx context.Context, action osmo.RecordAction) error {
 			if d == 0 {
 				d = 3 * t.cam.StatusEvery
 			}
+			t.statusGen++
+			gen := t.statusGen
 			time.AfterFunc(d, func() {
 				t.mu.Lock()
-				t.status.State = osmo.StateIdle
+				if t.statusGen == gen {
+					t.status.State = osmo.StateIdle
+				}
 				t.mu.Unlock()
 			})
 		case action == osmo.RecordStart:

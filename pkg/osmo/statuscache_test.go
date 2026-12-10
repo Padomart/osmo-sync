@@ -182,3 +182,19 @@ func TestStatusCacheBroken(t *testing.T) {
 		t.Errorf("%+v", s.Status)
 	}
 }
+
+// A status seen "in the future" (the clock was set back, or the file edited) does not
+// refuse a media operation.
+func TestStatusCacheFromTheFuture(t *testing.T) {
+	defer osmo.ShortenCacheStat()()
+	c, _, rec := newClient(t, osmotest.Camera{}, nil)
+	defer rec.stop()
+	if _, err := c.Pair(ctx); err != nil {
+		t.Fatal(err)
+	}
+	st := osmo.CameraStatus{Mode: osmo.ModeVideo, State: osmo.StateCapturing, Recording: true}
+	writeCache(t, st, time.Now().Add(time.Hour))
+	if _, err := c.List(ctx, osmo.ListOptions{}); err != nil {
+		t.Errorf("list: %v", err)
+	}
+}

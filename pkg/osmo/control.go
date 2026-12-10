@@ -88,11 +88,13 @@ type Control struct {
 	wdone      chan struct{}      // closed when the current watch ends
 	last       CameraStatus
 	have       bool
-	sub        chan CameraStatus // the running command's, nil otherwise
-	cur        Remote            // the running command's link (kept if the link closes meanwhile)
-	curDone    chan struct{}     // its watch's end
-	rcancel    context.CancelFunc
-	rdone      chan struct{} // the running connection attempt ended
+	sub        chan CameraStatus  // the running command's, nil otherwise
+	cur        Remote             // the running command's link (kept if the link closes meanwhile)
+	curDone    chan struct{}      // its watch's end
+	rcancel    context.CancelFunc // the running connection attempt, registered with the
+	rdone      chan struct{}      // change to Opening; rdone is closed when it ended
+
+	link sync.Mutex // held by dropLink, so a second caller waits for the first
 
 	done      chan struct{} // closed when the control link is closed for good
 	err       error         // why, set before done is closed
@@ -126,31 +128,28 @@ func (c *Client) OpenControl(ctx context.Context) (k *Control, err error) {
 	c.nextID++
 	k = &Control{c: c, id: c.nextID, state: ControlOpening, done: make(chan struct{})}
 	// A media operation or session (also one still being undone) has the camera:
-	// the link waits, suspended, for it to end.
+	// the link waits, suspended, for it to end. Else the attempt is registered
+	// before k is published, so that suspend and Close always find it.
 	deferred := c.op != nil || c.Connected() || c.tearing > 0
+	var rctx context.Context
+	var stop func()
 	if deferred {
 		k.state, k.unlisted = ControlSuspended, true
+	} else {
+		rctx, stop = k.attemptLocked()
 	}
 	c.ctl = k
 	c.smu.Unlock()
 
 	op := &Operation{ID: k.id, Kind: OpControl, Phase: PhaseStarting, Started: time.Now()}
+	c.mutate(func(s *State) { c.ctlOp, s.Control = op, k.State(); c.foreground(s) })
 	if deferred {
-		c.mutate(func(s *State) { c.ctlOp, s.Control = op, ControlSuspended; c.foreground(s) })
 		k.mu.Lock()
 		k.unlisted = false
 		k.mu.Unlock()
-		// What it waited for may have ended meanwhile, its resume skipped.
-		c.smu.Lock()
-		free := c.op == nil && !c.Connected() && c.tearing == 0
-		c.smu.Unlock()
-		if free {
-			k.resume()
-		}
+		k.resume() // in case what it waited for ended meanwhile
 		return k, nil
 	}
-	c.mutate(func(s *State) { c.ctlOp, s.Control = op, ControlOpening; c.foreground(s) })
-	rctx, stop := k.attempt()
 	stopCtx := context.AfterFunc(ctx, stop) // the caller's ctx cancels the attempt too
 	err = k.connect(rctx)
 	stopCtx()
@@ -168,14 +167,12 @@ func (c *Client) OpenControl(ctx context.Context) (k *Control, err error) {
 	return nil, err
 }
 
-// attempt registers a connection attempt that suspend and Close can cancel; stop
-// ends it.
-func (k *Control) attempt() (context.Context, func()) {
+// attemptLocked registers a connection attempt that suspend and Close can cancel;
+// stop ends it. k.mu is held (or k is not published yet).
+func (k *Control) attemptLocked() (context.Context, func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	k.mu.Lock()
 	k.rcancel, k.rdone = cancel, done
-	k.mu.Unlock()
 	var once sync.Once
 	return ctx, func() {
 		once.Do(func() {
@@ -305,8 +302,11 @@ func (k *Control) connect(ctx context.Context) error {
 	}
 }
 
-// dropLink stops the watch and closes the link, if one is up.
+// dropLink stops the watch and closes the link, if one is up. A second caller waits
+// until the first has closed it.
 func (k *Control) dropLink() {
+	k.link.Lock()
+	defer k.link.Unlock()
 	k.mu.Lock()
 	r, wcancel, wdone := k.r, k.wcancel, k.wdone
 	k.r, k.wcancel, k.wdone = nil, nil, nil
@@ -339,10 +339,25 @@ func (k *Control) live() {
 	}
 	k.state = ControlLive
 	k.mu.Unlock()
-	k.c.mutate(func(s *State) {
-		s.Control = ControlLive
-		if k.c.ctlOp != nil {
-			k.c.ctlOp.Phase = PhaseLive
+	k.publish(func(op *Operation) {
+		if k.State() == ControlLive {
+			op.Phase = PhaseLive
+		}
+	})
+}
+
+// publish mirrors the link's state into State and lets fn change its operation; a
+// no-op once State is about another control link. Every change of k.state is
+// followed by a publish, so the last one leaves State right.
+func (k *Control) publish(fn func(op *Operation)) {
+	c := k.c
+	c.mutate(func(s *State) {
+		if c.ctlOp == nil || c.ctlOp.ID != k.id {
+			return
+		}
+		s.Control = k.State()
+		if fn != nil {
+			fn(c.ctlOp)
 		}
 	})
 }
@@ -368,28 +383,35 @@ func (k *Control) suspend() {
 	k.mu.Unlock()
 	if !closed {
 		k.dropLink()
-		k.c.mutate(func(s *State) { s.Control = ControlSuspended })
+		k.publish(nil)
 	}
 	k.cmd.Unlock()
 }
 
-// resume reopens a suspended link in the background, trying twice. If that fails the
-// control link is closed for good (Done, Err) with a Warning.
+// resume reopens a suspended link in the background, trying twice, if nothing has
+// the camera: no operation, no media session, none being undone. If that fails the
+// control link is closed for good (Done, Err) with a Warning. The check, the change
+// to Opening and the attempt's registration are one step under smu, so an
+// operation that begins either sees the attempt (and suspend stops it) or keeps
+// resume away.
 func (k *Control) resume() {
+	c := k.c
+	c.smu.Lock()
+	if c.ctl != k || c.op != nil || c.Connected() || c.tearing > 0 {
+		c.smu.Unlock()
+		return
+	}
 	k.mu.Lock()
-	if k.state != ControlSuspended || k.rcancel != nil || k.unlisted {
+	if k.state != ControlSuspended || k.unlisted {
 		k.mu.Unlock()
+		c.smu.Unlock()
 		return
 	}
 	k.state = ControlOpening
+	ctx, stop := k.attemptLocked()
 	k.mu.Unlock()
-	ctx, stop := k.attempt()
-	k.c.mutate(func(s *State) {
-		s.Control = ControlOpening
-		if k.c.ctlOp != nil {
-			k.c.ctlOp.Phase = PhaseResumingControl
-		}
-	})
+	c.smu.Unlock()
+	k.publish(func(op *Operation) { op.Phase = PhaseResumingControl })
 	go func() {
 		defer stop()
 		err := k.connect(ctx)
@@ -431,13 +453,7 @@ func (k *Control) usable() error {
 }
 
 // phase sets the control operation's phase.
-func (k *Control) phase(p Phase) {
-	k.c.mutate(func(s *State) {
-		if k.c.ctlOp != nil && k.c.ctlOp.ID == k.id {
-			k.c.ctlOp.Phase = p
-		}
-	})
-}
+func (k *Control) phase(p Phase) { k.publish(func(op *Operation) { op.Phase = p }) }
 
 // Status is the camera's latest status (as of the suspension, while suspended).
 func (k *Control) Status() CameraStatus {
@@ -491,9 +507,11 @@ func (k *Control) closeFor(err error) {
 		}
 		c.smu.Unlock()
 		c.mutate(func(s *State) {
-			s.Control = ControlClosed
-			c.ctlOp = nil
-			c.foreground(s)
+			if c.ctlOp != nil && c.ctlOp.ID == k.id { // not a newer link's
+				s.Control = ControlClosed
+				c.ctlOp = nil
+				c.foreground(s)
+			}
 		})
 		c.releaseIfIdle()
 	})

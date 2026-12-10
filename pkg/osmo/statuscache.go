@@ -33,6 +33,7 @@ type cacheEntry struct {
 	have    bool
 	ks      KnownStatus // Live false
 	mod     time.Time   // of the file when read or written
+	size    int64       // likewise: two writes within one mtime tick differ in size, mostly
 	checked time.Time   // when the file was last looked at
 
 	written time.Time
@@ -92,7 +93,7 @@ func (sc *statusCache) get(id string) (KnownStatus, bool) {
 // loadLocked reads the file if it changed since it was last read. mu is held.
 func (sc *statusCache) loadLocked(id string, e *cacheEntry) {
 	st, err := os.Stat(sc.path(id))
-	if err != nil || st.ModTime().Equal(e.mod) {
+	if err != nil || st.ModTime().Equal(e.mod) && st.Size() == e.size {
 		return
 	}
 	b, err := os.ReadFile(sc.path(id))
@@ -103,7 +104,7 @@ func (sc *statusCache) loadLocked(id string, e *cacheEntry) {
 	if json.Unmarshal(b, &f) != nil || f.Seen.IsZero() {
 		return
 	}
-	e.mod = st.ModTime()
+	e.mod, e.size = st.ModTime(), st.Size()
 	e.ks, e.have = KnownStatus{CameraStatus: f.Status, Seen: f.Seen}, true
 }
 
@@ -167,18 +168,29 @@ func (sc *statusCache) flushOne(id string) {
 	}
 }
 
-// writeLocked writes ks to the file. A failure only costs the cache. mu is held.
+// writeLocked writes ks to the file. A failure only costs the cache: the next put
+// tries again at once. mu is held.
 func (sc *statusCache) writeLocked(id string, e *cacheEntry, ks KnownStatus) {
-	e.ks, e.have, e.written = ks, true, time.Now()
+	e.ks, e.have = ks, true
 	b, err := json.Marshal(cacheFile{Status: ks.CameraStatus, Seen: ks.Seen})
 	if err != nil {
 		return
 	}
 	p := sc.path(id)
-	if config.WriteFileAtomic(p, append(b, '\n')) == nil {
-		if st, err := os.Stat(p); err == nil {
-			e.mod = st.ModTime()
+	// On Windows the rename fails while another process reads the file: retry.
+	for try := 0; ; try++ {
+		if err = config.WriteFileAtomic(p, append(b, '\n')); err == nil || try == 2 {
+			break
 		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err != nil {
+		e.written = time.Time{}
+		return
+	}
+	e.written = time.Now()
+	if st, err := os.Stat(p); err == nil {
+		e.mod, e.size = st.ModTime(), st.Size()
 	}
 }
 

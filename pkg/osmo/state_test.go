@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -187,12 +188,10 @@ func TestSyncSuspendsControl(t *testing.T) {
 func TestHeldSessionKeepsControlSuspended(t *testing.T) {
 	files, _ := a5pFiles(t)
 	c, ft, rec := newClient(t, fast(osmotest.Camera{Files: files}), nil)
-	defer rec.stop()
 	k, err := c.OpenControl(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer k.Close()
 	if err := c.Connect(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -224,6 +223,22 @@ func TestHeldSessionKeepsControlSuspended(t *testing.T) {
 	waitControl(t, k, osmo.ControlLive)
 	if len(ft.Commands()) != 0 {
 		t.Errorf("commands %v", ft.Commands())
+	}
+	k.Close()
+	rec.stop()
+	// The held session's teardown belongs to no operation, not to the control link.
+	for _, e := range rec.events() {
+		switch e.(type) {
+		case osmo.WiFiRestoring, osmo.WiFiRestored, osmo.Disconnected:
+			if r := osmo.OriginOf(e); r.OpID != 0 {
+				t.Errorf("%s from %s", e.Type(), r.OpKind)
+			}
+		}
+	}
+	for _, s := range rec.states() {
+		if s.Op != nil && s.Op.Kind == osmo.OpControl && s.Op.Phase == osmo.PhaseRestoringWiFi {
+			t.Error("the control link's phase says restoring Wi-Fi")
+		}
 	}
 }
 
@@ -588,5 +603,130 @@ func TestOpenControlDuringDisconnect(t *testing.T) {
 		}
 		k.Close()
 		rec.stop()
+	}
+}
+
+// OpenControl racing a short operation: the link ends live (never stuck suspended or
+// opening), State agrees with it, and Close leaves no remote link open.
+func TestOpenControlRacingOperation(t *testing.T) {
+	for i := 0; i < 40; i++ {
+		c, ft, rec := newClient(t, fast(osmotest.Camera{}), nil)
+		var wg sync.WaitGroup
+		var k *osmo.Control
+		wg.Add(2)
+		go func() { defer wg.Done(); c.Scan(ctx, 0) }()
+		go func() { defer wg.Done(); k, _ = c.OpenControl(ctx) }()
+		wg.Wait()
+		if k == nil {
+			rec.stop()
+			continue
+		}
+		waitControl(t, k, osmo.ControlLive)
+		if s := c.State(); s.Control != osmo.ControlLive {
+			t.Errorf("iteration %d: State.Control %s, link %s", i, s.Control, k.State())
+		}
+		k.Close()
+		if n := ft.RemotesOpen(); n != 0 {
+			t.Errorf("iteration %d: %d remote links open after Close", i, n)
+		}
+		if s := c.State(); s.Control != osmo.ControlClosed || s.Op != nil {
+			t.Errorf("iteration %d: after Close %+v", i, s)
+		}
+		rec.stop()
+	}
+}
+
+// An operation that begins just as another ends (a retry on ErrBusy) never runs
+// with the control link reopening under it.
+func TestOperationBeginsAsAnotherEnds(t *testing.T) {
+	for i := 0; i < 30; i++ {
+		c, _, rec := newClient(t, fast(osmotest.Camera{ListDelay: 60 * time.Millisecond}), nil)
+		k, err := c.OpenControl(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() { defer wg.Done(); c.Scan(ctx, 0) }()
+			go func() {
+				defer wg.Done()
+				for {
+					if _, err := c.List(ctx, osmo.ListOptions{}); !errors.Is(err, osmo.ErrBusy) {
+						return
+					}
+				}
+			}()
+			wg.Wait()
+		}()
+	watch:
+		for {
+			select {
+			case <-done:
+				break watch
+			default:
+			}
+			s := c.State()
+			if s.Op != nil && s.Op.Kind == osmo.OpList && s.Op.Phase != osmo.PhaseStarting &&
+				s.Op.Phase != osmo.PhaseSuspendingControl && k.State() != osmo.ControlSuspended {
+				t.Fatalf("iteration %d: list %s while the control link is %s", i, s.Op.Phase, k.State())
+			}
+			time.Sleep(200 * time.Microsecond)
+		}
+		waitControl(t, k, osmo.ControlLive)
+		k.Close()
+		rec.stop()
+	}
+}
+
+// The window the stress test above rarely hits, made likely: the event reader is
+// slow right as a Scan ends, so the Scan's end blocks on its next event while a List
+// (retrying on ErrBusy) begins. The control link must not reopen under the List.
+func TestNoResumeUnderNextOperation(t *testing.T) {
+	for i := 0; i < 10; i++ {
+		var c *osmo.Client
+		listed := make(chan error, 1)
+		var once sync.Once
+		c, _, rec := newClient(t, fast(osmotest.Camera{ListDelay: 30 * time.Millisecond}), func(e osmo.Event) {
+			if osmo.OriginOf(e).OpKind != osmo.OpScan {
+				return
+			}
+			if _, ok := e.(osmo.StateChanged); ok {
+				return
+			}
+			once.Do(func() {
+				go func() {
+					for {
+						_, err := c.List(ctx, osmo.ListOptions{})
+						if !errors.Is(err, osmo.ErrBusy) {
+							listed <- err
+							return
+						}
+					}
+				}()
+				time.Sleep(30 * time.Millisecond) // slow reader: the Scan ends meanwhile
+			})
+		})
+		k, err := c.OpenControl(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Scan(ctx, 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-listed; err != nil {
+			t.Fatal(err)
+		}
+		waitControl(t, k, osmo.ControlLive)
+		k.Close()
+		rec.stop()
+		for _, s := range rec.states() {
+			if s.Op != nil && s.Op.Kind == osmo.OpList && s.Op.Phase != osmo.PhaseStarting &&
+				s.Op.Phase != osmo.PhaseSuspendingControl && s.Control != osmo.ControlSuspended {
+				t.Fatalf("iteration %d: the control link is %s during the list's %s", i, s.Control, s.Op.Phase)
+			}
+		}
 	}
 }

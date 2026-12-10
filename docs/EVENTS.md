@@ -10,8 +10,8 @@ Every object has:
 |---|---|---|
 | `type` | string | the event type, below |
 | `time` | string | when it was printed, RFC 3339 with nanoseconds |
-| `op_id` | int | the operation the event belongs to, as `state.op.id`; omitted when none (a refused start, `state_changed`, lines of the command itself) |
-| `op_kind` | string | its kind, as `state.op.kind`: e.g. `sync`, or `control` for the control link (its reopening after a sync included) |
+| `op_id` | int | the operation the event belongs to, as `state.op.id`; omitted when there is none: an `error` of kind `busy` or `in_use` (the operation never started; other refusals, such as `camera_busy`, carry it), `state_changed`, the end of a media session held open by a program (`Disconnect` outside an operation), lines of the command itself |
+| `op_kind` | string | its kind, as `state.op.kind`: e.g. `sync`, or `control` for the control link: its statuses, commands, and its reopening after an operation |
 
 All other fields belong to the event. Conventions:
 
@@ -35,8 +35,9 @@ come.
   that caused the change. Download progress alone does not send it. With `--json` it is printed like any
   event, so **the result event is no longer necessarily the last line**: look for it by type
   (`listed`, `pull_done`, `result`), not by position.
-- **A control link is suspended, not refused.** A media operation (or any operation that needs the
-  camera's Bluetooth) while a control link is open suspends it and reopens it afterwards
+- **A control link is suspended, not refused.** Any operation (`scan`, `pair`, `battery`, `probe` and
+  the media operations alike: the camera has one Bluetooth remote slot, and these operations use its
+  Bluetooth) while a control link is open suspends it and reopens it afterwards
   (`state_changed` with `control`: `suspended`, `opening`, `live`); it used to fail with `busy`. A
   media session held open (`Connect`) keeps it suspended until `Disconnect`. Commands while suspended
   fail with the new kind `control_suspended` and send nothing.
@@ -210,6 +211,7 @@ then every change. A recording started with `record start` goes on after osmo-sy
 | `note` [Note] | `message` | a detail line, as printed in text mode |
 | `warning` [Warning] | `message` | something went wrong but the operation goes on |
 | `error` [Failure] | `op`, `error`, `kind`, `hint` (omitted) | an operation failed; see below |
+| `state_changed` [StateChanged] | `state` (a State, above) | the client's state changed, right after the event that changed it; see "Changes with client state" |
 
 ### Command results
 
@@ -276,11 +278,13 @@ A failed command prints an `error` object and exits with status 1, or 130 if it 
 
 ## Example
 
-`osmo-sync --json sync` (not the first one), abridged:
+`osmo-sync --json sync` (not the first one), abridged: most `state_changed` lines are left out, and
+`"op_id":3,"op_kind":"sync"` (on every line but `state_changed`) is shown on the first lines only.
 
 ```json
-{"type":"scan_started","time":"2026-12-08T22:30:01.1+07:00","timeout_ns":10000000000,"find":true}
-{"type":"camera_found","time":"…","camera":{"name":"OsmoAction","id":"…","rssi":-52,"model_id":21,"model":"OsmoAction5Pro"},"selected":true,"identified":true}
+{"type":"state_changed","time":"2026-12-08T22:30:01.0+07:00","state":{"version":1,"camera":{"id":"…","name":"OsmoAction","paired":true,"remote_approved":true,"last_sync":"2026-12-07T21:03:15.2+07:00"},"link":"none","wifi":"usual","control":"closed","op":{"id":3,"kind":"sync","phase":"starting","started":"…"},"status":{"mode":"video",…,"seen":"2026-12-08T21:58:40+07:00","live":false}}}
+{"type":"scan_started","time":"2026-12-08T22:30:01.1+07:00","op_id":3,"op_kind":"sync","timeout_ns":10000000000,"find":true}
+{"type":"camera_found","time":"…","op_id":3,"op_kind":"sync","camera":{"name":"OsmoAction","id":"…","rssi":-52,"model_id":21,"model":"OsmoAction5Pro"},"selected":true,"identified":true}
 {"type":"pairing_started","time":"…","identity":"own identifier","explicit":false}
 {"type":"paired","time":"…","camera":{…},"state":"already_paired","ssid":"OsmoAction"}
 {"type":"sync_since","time":"…","camera":{…},"since":"2026-12-07T19:40:02+07:00","last_sync":"2026-12-07T21:03:15.2+07:00","by_number":true,"through":"2026-12-07T19:40:02+07:00"}
@@ -288,8 +292,8 @@ A failed command prints an `error` object and exits with status 1, or 130 if it 
 {"type":"wifi_connected","time":"…","ssid":"OsmoAction","address":"192.168.2.132"}
 {"type":"connected","time":"…","camera":{…},"playback":true}
 {"type":"listed","time":"…","files":[…],"storage_total":…,"storage_free":…}
-{"type":"pull_planned","time":"…","on_camera":49,"considered":2,"dest":"/Users/me/Movies/Osmo"}
 {"type":"file_skipped","time":"…","name":"DJI_20261201023127_0074_D.MP4","dest":"…","reason":"same_size"}
+{"type":"pull_planned","time":"…","on_camera":49,"considered":2,"to_download":1,"total_bytes":30011523,"dest":"/Users/me/Movies/Osmo"}
 {"type":"file_started","time":"…","index":1,"count":1,"name":"DJI_20261208211611_0137_D.MP4","dest":"…","size":30011523}
 {"type":"file_progress","time":"…","index":1,"count":1,"name":"DJI_20261208211611_0137_D.MP4","done":15728640,"size":30011523,"bytes_per_sec":83886080,"all_done":15728640,"all_total":30011523}
 {"type":"file_done","time":"…","index":1,"count":1,"name":"DJI_20261208211611_0137_D.MP4","dest":"…","bytes":30011523,"elapsed_ns":360000000}
@@ -297,4 +301,7 @@ A failed command prints an `error` object and exits with status 1, or 130 if it 
 {"type":"wifi_restoring","time":"…"}
 {"type":"wifi_restored","time":"…"}
 {"type":"disconnected","time":"…"}
+{"type":"state_changed","time":"…","state":{"version":21,…,"link":"none","wifi":"usual","control":"closed"}}
 ```
+
+The last line is `state_changed`: find the result (`pull_done`) by its type.

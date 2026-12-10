@@ -376,6 +376,10 @@ func matchesCamera(want, id, name string) bool {
 		strings.Contains(strings.ToLower(name), strings.ToLower(want))
 }
 
+// detached marks events that belong to no operation (Disconnect of a held session):
+// they carry no OpRef and change no operation's phase.
+var detached = OpRef{OpID: ^uint64(0)}
+
 type originKey struct{}
 
 // withOrigin makes the events sent under ctx (through emitCtx) belong to ref.

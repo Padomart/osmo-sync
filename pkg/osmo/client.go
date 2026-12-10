@@ -41,8 +41,11 @@ type Options struct {
 	// connecting. It is the only command that changes camera state.
 	SyncTime bool
 
-	// Events receives progress reports (see Event). Sends block: read until the
-	// operation returns. Nil discards them.
+	// Events receives progress reports (see Event). Sends block, and some come
+	// from the background: a control link's statuses, its reopening after an
+	// operation, Options.IdleDisconnect. Keep reading for as long as the Client is
+	// used, and at least until every Control is closed; never close the channel
+	// before that. Nil discards them.
 	Events chan<- Event
 	// DebugLog receives a hex dump of every frame. Nil: no log.
 	DebugLog *DebugLog
@@ -134,6 +137,7 @@ type Client struct {
 	plock   *proclock.Lock // keeps other osmo-sync processes away while anything here uses the camera
 	tearing int            // Disconnects still undoing a connection (Wi-Fi restore): plock stays
 	idle    *time.Timer    // Options.IdleDisconnect, while a held session is idle
+	lastUse time.Time      // when the last operation (other than an idle disconnect) ended
 
 	// emitMu serializes the events, so that they and the StateChanged snapshots go
 	// out in the order the state changed. stmu guards state, ctlOp and mediaOp.
@@ -277,7 +281,9 @@ func (c *Client) emitAs(ref OpRef, e Event) {
 	c.emitMu.Lock()
 	defer c.emitMu.Unlock()
 	c.stmu.Lock()
-	if ref.OpID == 0 {
+	switch {
+	case ref == detached:
+	case ref.OpID == 0:
 		switch {
 		case c.mediaOp != nil:
 			ref = OpRef{OpID: c.mediaOp.ID, OpKind: c.mediaOp.Kind}
@@ -285,7 +291,9 @@ func (c *Client) emitAs(ref OpRef, e Event) {
 			ref = OpRef{OpID: c.ctlOp.ID, OpKind: c.ctlOp.Kind}
 		}
 	}
-	e = tag(e, ref)
+	if ref != detached {
+		e = tag(e, ref)
+	}
 	before := c.state.clone()
 	c.state.reduce(e, ref, time.Now())
 	snap, changed := c.settle(before)
@@ -324,11 +332,11 @@ func (c *Client) mutate(fn func(*State)) {
 // settle bumps the version if the state changed from before in a way StateChanged
 // reports, and returns a snapshot. stmu is held.
 func (c *Client) settle(before State) (State, bool) {
-	changed := !before.sameCoarse(c.state)
-	if changed {
-		c.state.Version++
+	if before.sameCoarse(c.state) {
+		return State{}, false
 	}
-	return c.snapshot(), changed
+	c.state.Version++
+	return c.snapshot(), true
 }
 
 func (c *Client) send(e Event) {
@@ -433,11 +441,17 @@ func (c *Client) idleDisconnect() {
 		return // an operation runs: it arms the timer again when it ends
 	}
 	defer end()
-	if c.Connected() {
+	c.smu.Lock()
+	used := time.Since(c.lastUse) < c.opts.IdleDisconnect // a stale timer: used since
+	c.smu.Unlock()
+	if !used && c.Connected() {
 		c.note(fmt.Sprintf("disconnecting: no operation for %s", c.opts.IdleDisconnect))
 		err = c.Disconnect()
 	}
 }
+
+// clockSkew: a status seen later than this from now is not believed.
+const clockSkew = 5 * time.Second
 
 // opRun is the running operation, as the scheduling knows it.
 type opRun struct {
@@ -487,18 +501,22 @@ func (c *Client) begin(kind OpKind, err *error) (func(), error) {
 		c.smu.Lock()
 		c.op = nil
 		k := c.ctl
-		connected := c.Connected()
-		if connected && c.opts.IdleDisconnect > 0 {
+		if kind != OpDisconnect {
+			c.lastUse = time.Now()
+		}
+		if c.Connected() && c.opts.IdleDisconnect > 0 {
 			c.idle = time.AfterFunc(c.opts.IdleDisconnect, c.idleDisconnect)
 		}
 		c.smu.Unlock()
 		c.mutate(func(s *State) {
-			c.mediaOp = nil
+			if c.mediaOp == op { // not a newer operation's
+				c.mediaOp = nil
+			}
 			c.foreground(s)
 		})
 		c.releaseIfIdle()
-		if k != nil && !connected {
-			k.resume()
+		if k != nil {
+			k.resume() // it checks that nothing has the camera now
 		}
 	}
 	if kind.media() && !connected {
@@ -522,6 +540,9 @@ func (c *Client) recentStatus(maxAge time.Duration) (CameraStatus, bool) {
 	c.stmu.Lock()
 	ks := c.snapshot().Status
 	c.stmu.Unlock()
+	if ks != nil && ks.Seen.After(time.Now().Add(clockSkew)) {
+		ks = nil // from the future: the clock was set back, or the file edited
+	}
 	if ks == nil || !ks.Live && time.Since(ks.Seen) > maxAge {
 		return CameraStatus{}, false
 	}
@@ -737,7 +758,7 @@ func (c *Client) connectTo(ctx context.Context, cam Camera) (err error) {
 	conn := &connection{cam: cam}
 	defer func() {
 		if err != nil {
-			c.teardown(conn) // a restore error is reported by WiFiRestored
+			c.teardown(conn, OpRef{}) // a restore error is reported by WiFiRestored
 		}
 	}()
 
@@ -818,36 +839,43 @@ func (c *Client) Disconnect() error {
 	if conn != nil {
 		c.tearing++
 	}
+	// Outside an operation (a held session ended by the caller) its events belong
+	// to no operation, not to the control link.
+	ref := OpRef{}
+	if c.op == nil {
+		ref = detached
+	}
 	c.smu.Unlock()
 	if conn == nil {
 		return nil
 	}
-	err := c.teardown(conn)
-	c.emit(Disconnected{})
+	err := c.teardown(conn, ref)
+	c.emitAs(ref, Disconnected{})
 	c.smu.Lock()
 	c.tearing--
-	k, idle := c.ctl, c.op == nil
+	k := c.ctl
 	c.smu.Unlock()
 	c.releaseIfIdle()
-	if k != nil && idle { // else the running operation reopens it when it ends
-		k.resume()
+	if k != nil {
+		k.resume() // a no-op while an operation runs: it reopens it when it ends
 	}
 	return err
 }
 
 // teardown undoes conn in reverse order of setup. Wi-Fi restore errors are returned.
-func (c *Client) teardown(conn *connection) error {
+func (c *Client) teardown(conn *connection, ref OpRef) error {
 	if conn.sess != nil {
 		conn.sess.Close()
 	}
 	var err error
 	if conn.wifi != nil {
-		c.emit(WiFiRestoring{})
-		if rerr := conn.wifi.Restore(conn.ssid, c.opts.HomeWiFi, c.note); rerr != nil {
+		c.emitAs(ref, WiFiRestoring{})
+		note := func(m string) { c.emitAs(ref, Note{Message: m}) }
+		if rerr := conn.wifi.Restore(conn.ssid, c.opts.HomeWiFi, note); rerr != nil {
 			err = withKind(ErrWiFiRestore, rerr)
-			c.emit(WiFiRestored{Err: rerr.Error()})
+			c.emitAs(ref, WiFiRestored{Err: rerr.Error()})
 		} else {
-			c.emit(WiFiRestored{})
+			c.emitAs(ref, WiFiRestored{})
 		}
 	}
 	if conn.closeBLE != nil {

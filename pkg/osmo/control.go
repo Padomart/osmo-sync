@@ -59,121 +59,465 @@ func ParseMode(name string) (CameraMode, error) {
 	return 0, fmt.Errorf("unknown mode %q", name)
 }
 
-// Control is an open control link with the camera (Client.OpenControl): Bluetooth
-// only, as a remote, under the control profile. While it is open the camera's status
-// is reported as StatusReport events, at the start and on every change, and its
-// commands can be sent one at a time. It holds the Client until Close.
+// Control is a control link with the camera (Client.OpenControl): Bluetooth only, as
+// a remote, under the control profile. While it is live the camera's status is
+// reported as StatusReport events, at the start and on every change, and commands
+// can be sent one at a time.
+//
+// The camera cannot keep this link while it serves a media session (Wi-Fi and the
+// datalink: Connect, List, Pull, Sync), nor while another operation of the Client
+// uses Bluetooth. Such an operation suspends the control link (ControlSuspended: the
+// link is closed, commands fail with ErrControlSuspended) and, when it ends, the
+// Client reopens it (ControlOpening, then ControlLive). A media session held open
+// with Connect keeps the control link suspended until Disconnect: user interfaces
+// should Disconnect when the user leaves the file view, or after a while idle.
 //
 // Closing it changes nothing on the camera: a recording goes on.
 type Control struct {
-	c      *Client
-	r      Remote
-	end    func()
-	cancel context.CancelFunc
-	done   chan struct{} // the status stream ended: link dropped, or Close
-	err    error         // why, set before done is closed
+	c  *Client
+	id uint64 // its operation's ID
 
-	mu    sync.Mutex
-	last  CameraStatus
-	have  bool
-	first chan struct{}     // closed at the first status
-	sub   chan CameraStatus // the running command's, nil otherwise
-	cmd   sync.Mutex        // one command at a time
-	once  sync.Once
+	cmd sync.Mutex // one command at a time; taken by suspend, too
+
+	mu         sync.Mutex
+	state      ControlState
+	unlisted   bool               // returned suspended, not in State yet: resume waits for it
+	suspending bool               // a suspension waits for the running command
+	r          Remote             // the link, while it is up
+	wcancel    context.CancelFunc // stops the current watch
+	wdone      chan struct{}      // closed when the current watch ends
+	last       CameraStatus
+	have       bool
+	sub        chan CameraStatus  // the running command's, nil otherwise
+	cur        Remote             // the running command's link (kept if the link closes meanwhile)
+	curDone    chan struct{}      // its watch's end
+	rcancel    context.CancelFunc // the running connection attempt, registered with the
+	rdone      chan struct{}      // change to Opening; rdone is closed when it ended
+
+	link sync.Mutex // held by dropLink, so a second caller waits for the first
+
+	done      chan struct{} // closed when the control link is closed for good
+	err       error         // why, set before done is closed
+	closeOnce sync.Once
 }
+
+// How long a reopened control link waits for the camera to leave playback mode
+// (after a media session), and between attempts to reopen it (variables for tests).
+var (
+	playbackWait = 6 * time.Second
+	reopenPause  = time.Second
+)
 
 // OpenControl connects to the camera as a remote under the control profile and
 // waits for its first status. The first time, the camera asks the user to confirm on
-// its screen. It fails with ErrMediaConnected while connected over Wi-Fi.
+// its screen. One control link per Client: a second fails with ErrBusy.
+//
+// While a media operation runs or a media session is held (Connect), the control
+// link is returned suspended; it connects when the session ends.
 func (c *Client) OpenControl(ctx context.Context) (k *Control, err error) {
-	end, err := c.begin("control", &err)
-	if err != nil {
+	c.smu.Lock()
+	if c.ctl != nil {
+		c.smu.Unlock()
+		return nil, withKind(ErrBusy, errors.New("a control link is already open"))
+	}
+	if err := c.lockProcessLocked(); err != nil {
+		c.smu.Unlock()
+		c.fail(OpControl, err)
 		return nil, err
 	}
-	_, r, err := c.remote(ctx, true)
-	if err != nil {
-		end()
-		return nil, err
+	c.nextID++
+	k = &Control{c: c, id: c.nextID, state: ControlOpening, done: make(chan struct{})}
+	// A media operation or session (also one still being undone) has the camera:
+	// the link waits, suspended, for it to end. Else the attempt is registered
+	// before k is published, so that suspend and Close always find it.
+	deferred := c.op != nil || c.Connected() || c.tearing > 0
+	var rctx context.Context
+	var stop func()
+	if deferred {
+		k.state, k.unlisted = ControlSuspended, true
+	} else {
+		rctx, stop = k.attemptLocked()
 	}
-	// From here k owns end: shut calls it, exactly once.
-	wctx, cancel := context.WithCancel(context.Background())
-	k = &Control{c: c, r: r, end: end, cancel: cancel, done: make(chan struct{}), first: make(chan struct{})}
-	go k.watch(wctx)
-	select {
-	case <-k.first:
+	c.ctl = k
+	c.smu.Unlock()
+
+	op := &Operation{ID: k.id, Kind: OpControl, Phase: PhaseStarting, Started: time.Now()}
+	c.mutate(func(s *State) { c.ctlOp, s.Control = op, k.State(); c.foreground(s) })
+	if deferred {
+		k.mu.Lock()
+		k.unlisted = false
+		k.mu.Unlock()
+		k.resume() // in case what it waited for ended meanwhile
 		return k, nil
-	case <-k.done:
-		err = k.err
-	case <-time.After(statusWait):
-		err = withKind(ErrNoStatus, fmt.Errorf("no status from the camera within %s", statusWait))
-	case <-ctx.Done():
+	}
+	stopCtx := context.AfterFunc(ctx, stop) // the caller's ctx cancels the attempt too
+	err = k.connect(rctx)
+	stopCtx()
+	stop()
+	k.mu.Lock()
+	// An operation suspended it meanwhile (or is doing so: suspend cancelled the
+	// attempt and waits for it): it reconnects afterwards.
+	suspended := k.state == ControlSuspended || k.suspending
+	k.mu.Unlock()
+	switch {
+	case err == nil || ctx.Err() == nil && suspended:
+		k.live() // a no-op unless it is still opening
+		return k, nil
+	}
+	if ctx.Err() != nil {
 		err = ctx.Err()
 	}
-	k.shut() // end reports err (a Failure event) and releases the Client
+	k.closeFor(nil)
+	c.fail(OpControl, err)
 	return nil, err
 }
 
-func (k *Control) watch(ctx context.Context) {
-	err := k.r.Watch(ctx, func(s CameraStatus) {
+// attemptLocked registers a connection attempt that suspend and Close can cancel;
+// stop ends it. k.mu is held (or k is not published yet).
+func (k *Control) attemptLocked() (context.Context, func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	k.rcancel, k.rdone = cancel, done
+	var once sync.Once
+	return ctx, func() {
+		once.Do(func() {
+			cancel()
+			k.mu.Lock()
+			if k.rdone == done {
+				k.rcancel, k.rdone = nil, nil
+			}
+			k.mu.Unlock()
+			close(done)
+		})
+	}
+}
+
+// stopAttempt cancels a running connection attempt and waits until it ended.
+func (k *Control) stopAttempt() {
+	k.mu.Lock()
+	cancel, done := k.rcancel, k.rdone
+	k.mu.Unlock()
+	if cancel != nil {
+		cancel()
+		<-done
+	}
+}
+
+// connect opens the link and waits for a first status that is not playback mode
+// (the camera leaves it after a media session; until then its status is not the one
+// to show). On failure nothing stays open.
+// ref is the control link's operation, which its events belong to.
+func (k *Control) ref() OpRef { return OpRef{OpID: k.id, OpKind: OpControl} }
+
+// emit sends e as an event of the control link.
+func (k *Control) emit(e Event) { k.c.emitAs(k.ref(), e) }
+
+func (k *Control) connect(ctx context.Context) error {
+	ctx = withOrigin(ctx, k.ref())
+	_, r, err := k.c.remote(ctx, true)
+	if err != nil {
+		return err
+	}
+	wctx, wcancel := context.WithCancel(context.Background())
+	wdone := make(chan struct{})
+	ready := make(chan struct{})
+	var held *CameraStatus // a status in playback mode, not shown yet
+	var readyOnce sync.Once
+	show := func(s CameraStatus) {
 		k.mu.Lock()
 		changed := !k.have || s != k.last
-		if !k.have {
-			close(k.first)
-		}
 		k.last, k.have = s, true
 		sub := k.sub
 		k.mu.Unlock()
+		readyOnce.Do(func() { close(ready) })
+		if changed { // before a command waiting for it returns, so State agrees with it
+			k.emit(StatusReport{Status: s})
+		}
 		if sub != nil {
 			select {
 			case sub <- s:
 			default:
 			}
 		}
-		if changed {
-			k.c.emit(StatusReport{Status: s})
-		}
-	})
-	if ctx.Err() != nil {
-		err = nil
-	} else if err == nil || errors.Is(err, context.Canceled) {
-		err = withKind(ErrCameraDisconnected, errors.New("the Bluetooth link to the camera dropped"))
 	}
-	k.err = err
-	close(k.done)
+	var gate sync.Mutex
+	open := false
+	k.mu.Lock()
+	k.r, k.wcancel, k.wdone = r, wcancel, wdone
+	k.mu.Unlock()
+	go func() {
+		werr := r.Watch(wctx, func(s CameraStatus) {
+			gate.Lock()
+			if !open && s.State == StatePlayback {
+				held = &s
+				gate.Unlock()
+				return
+			}
+			open = true
+			gate.Unlock()
+			show(s)
+		})
+		if wctx.Err() == nil { // the link dropped
+			if werr == nil || errors.Is(werr, context.Canceled) {
+				werr = errors.New("the Bluetooth link to the camera dropped")
+			}
+			k.dropped(withKind(ErrCameraDisconnected, werr))
+		}
+		close(wdone)
+	}()
+
+	// No status at all within statusWait fails; statuses in playback mode only are
+	// waited out for playbackWait, then the last one is shown with a warning.
+	first := time.NewTimer(statusWait)
+	defer first.Stop()
+	leave := time.NewTimer(playbackWait)
+	defer leave.Stop()
+	heldNow := func() *CameraStatus {
+		gate.Lock()
+		defer gate.Unlock()
+		return held
+	}
+	for {
+		select {
+		case <-ready:
+			return nil
+		case <-wdone:
+			k.dropLink()
+			return withKind(ErrCameraDisconnected, errors.New("the Bluetooth link to the camera dropped"))
+		case <-first.C:
+			if heldNow() == nil {
+				k.dropLink()
+				return withKind(ErrNoStatus, fmt.Errorf("no status from the camera within %s", statusWait))
+			}
+		case <-leave.C:
+			gate.Lock()
+			h := held
+			if h != nil {
+				open = true
+			}
+			gate.Unlock()
+			if h != nil {
+				k.emit(Warning{Message: fmt.Sprintf("the camera still reports playback mode %s after the media session", playbackWait)})
+				show(*h)
+			}
+		case <-ctx.Done():
+			k.dropLink()
+			return ctx.Err()
+		}
+	}
 }
 
-// Status is the camera's latest status.
+// dropLink stops the watch and closes the link, if one is up. A second caller waits
+// until the first has closed it.
+func (k *Control) dropLink() {
+	k.link.Lock()
+	defer k.link.Unlock()
+	k.mu.Lock()
+	r, wcancel, wdone := k.r, k.wcancel, k.wdone
+	k.r, k.wcancel, k.wdone = nil, nil, nil
+	k.mu.Unlock()
+	if r == nil {
+		return
+	}
+	wcancel()
+	<-wdone
+	k.c.closeRemote(r, k.ref())
+}
+
+// dropped: the link went down on its own. A live control link is closed for good
+// (the user reconnects); during a connection attempt, connect reports it.
+func (k *Control) dropped(err error) {
+	k.mu.Lock()
+	live := k.state == ControlLive
+	k.mu.Unlock()
+	if live {
+		go k.closeFor(err) // not from the watch goroutine: closeFor waits for it
+	}
+}
+
+// live marks the link live, unless it was suspended or closed meanwhile.
+func (k *Control) live() {
+	k.mu.Lock()
+	if k.state != ControlOpening {
+		k.mu.Unlock()
+		return
+	}
+	k.state = ControlLive
+	k.mu.Unlock()
+	k.publish(func(op *Operation) {
+		if k.State() == ControlLive {
+			op.Phase = PhaseLive
+		}
+	})
+}
+
+// publish mirrors the link's state into State and lets fn change its operation; a
+// no-op once State is about another control link. Every change of k.state is
+// followed by a publish, so the last one leaves State right.
+func (k *Control) publish(fn func(op *Operation)) {
+	c := k.c
+	c.mutate(func(s *State) {
+		if c.ctlOp == nil || c.ctlOp.ID != k.id {
+			return
+		}
+		s.Control = k.State()
+		if fn != nil {
+			fn(c.ctlOp)
+		}
+	})
+}
+
+// suspend closes the link for an operation of the Client (op is set). It waits for
+// a running command or connection attempt to end.
+func (k *Control) suspend() {
+	k.mu.Lock()
+	if k.state == ControlClosed || k.state == ControlSuspended {
+		k.mu.Unlock()
+		return
+	}
+	k.suspending = true
+	k.mu.Unlock()
+	k.stopAttempt()
+	k.cmd.Lock()
+	k.mu.Lock()
+	k.suspending = false
+	closed := k.state == ControlClosed
+	if !closed {
+		k.state = ControlSuspended
+	}
+	k.mu.Unlock()
+	if !closed {
+		k.dropLink()
+		k.publish(nil)
+	}
+	k.cmd.Unlock()
+}
+
+// resume reopens a suspended link in the background, trying twice, if nothing has
+// the camera: no operation, no media session, none being undone. If that fails the
+// control link is closed for good (Done, Err) with a Warning. The check, the change
+// to Opening and the attempt's registration are one step under smu, so an
+// operation that begins either sees the attempt (and suspend stops it) or keeps
+// resume away.
+func (k *Control) resume() {
+	c := k.c
+	c.smu.Lock()
+	if c.ctl != k || c.op != nil || c.Connected() || c.tearing > 0 {
+		c.smu.Unlock()
+		return
+	}
+	k.mu.Lock()
+	if k.state != ControlSuspended || k.unlisted {
+		k.mu.Unlock()
+		c.smu.Unlock()
+		return
+	}
+	k.state = ControlOpening
+	ctx, stop := k.attemptLocked()
+	k.mu.Unlock()
+	c.smu.Unlock()
+	k.publish(func(op *Operation) { op.Phase = PhaseResumingControl })
+	go func() {
+		defer stop()
+		err := k.connect(ctx)
+		if err != nil && ctx.Err() == nil {
+			select {
+			case <-time.After(reopenPause):
+				err = k.connect(ctx)
+			case <-ctx.Done():
+			}
+		}
+		switch {
+		case ctx.Err() != nil: // suspended again, or closed
+		case err != nil:
+			err = classify(err)
+			k.emit(Warning{Message: fmt.Sprintf("could not reopen the control link: %v", err)})
+			go k.closeFor(err) // closeFor waits for this attempt
+		default:
+			k.live()
+		}
+	}()
+}
+
+// usable is nil if a command may be sent now: ErrControlSuspended while suspended
+// or reopening, the reason once closed.
+func (k *Control) usable() error {
+	k.mu.Lock()
+	state, suspending := k.state, k.suspending
+	k.mu.Unlock()
+	switch {
+	case state == ControlClosed:
+		if err := k.Err(); err != nil {
+			return err
+		}
+		return errors.New("the control link is closed")
+	case state != ControlLive || suspending:
+		return withKind(ErrControlSuspended, errors.New("the control link is suspended while the camera serves a media session; it reopens when that ends"))
+	}
+	return nil
+}
+
+// phase sets the control operation's phase.
+func (k *Control) phase(p Phase) { k.publish(func(op *Operation) { op.Phase = p }) }
+
+// Status is the camera's latest status (as of the suspension, while suspended).
 func (k *Control) Status() CameraStatus {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return k.last
 }
 
-// Done is closed when the link drops (Err says why) or Close is called.
+// State is the control link's state: live, opening, suspended or closed.
+func (k *Control) State() ControlState {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.state
+}
+
+// Done is closed when the control link is closed for good: Close, the link dropped,
+// or it could not be reopened after a media operation (Err says why). A suspension
+// does not close it.
 func (k *Control) Done() <-chan struct{} { return k.done }
 
-// Err is why the link ended; nil after Close.
+// Err is why the control link was closed; nil after Close.
 func (k *Control) Err() error {
-	select {
-	case <-k.done:
-		return k.err
-	default:
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.state != ControlClosed {
 		return nil
 	}
+	return k.err
 }
 
 // Close disconnects and releases the Client. The camera keeps doing what it does.
 func (k *Control) Close() error {
-	k.shut()
+	k.closeFor(nil)
 	return nil
 }
 
-func (k *Control) shut() {
-	k.once.Do(func() {
-		k.cancel()
-		k.c.closeRemote(k.r)
-		<-k.done
-		k.end()
+// closeFor closes the control link for good; err is why (nil: Close).
+func (k *Control) closeFor(err error) {
+	k.closeOnce.Do(func() {
+		k.mu.Lock()
+		k.state, k.err = ControlClosed, err
+		k.mu.Unlock()
+		k.stopAttempt()
+		k.dropLink()
+		c := k.c
+		c.smu.Lock()
+		if c.ctl == k {
+			c.ctl = nil
+		}
+		c.smu.Unlock()
+		c.mutate(func(s *State) {
+			if c.ctlOp != nil && c.ctlOp.ID == k.id { // not a newer link's
+				s.Control = ControlClosed
+				c.ctlOp = nil
+				c.foreground(s)
+			}
+		})
+		c.releaseIfIdle()
+		close(k.done) // last: by Done, State and the camera lock say it is closed
 	})
 }
 
@@ -210,7 +554,7 @@ func (k *Control) Record(ctx context.Context, action RecordAction) (CameraStatus
 		default:
 			return st, fmt.Errorf("unknown record action %d", int(action))
 		}
-		res, err := exec(name, "", func(ctx context.Context) error { return k.r.Record(ctx, action) }, recordConfirm,
+		res, err := exec(name, "", func(ctx context.Context) error { return k.cur.Record(ctx, action) }, recordConfirm,
 			func(s CameraStatus) bool { return s.Recording == (action == RecordStart) })
 		if err != nil {
 			return res.st, err
@@ -238,7 +582,7 @@ func (k *Control) Photo(ctx context.Context) (CameraStatus, error) {
 			return st, withKind(ErrNoStorage, errors.New("no space left for a photo"))
 		}
 		before := st.PhotosLeft
-		res, err := exec("photo", "", func(ctx context.Context) error { return k.r.Record(ctx, RecordStart) }, photoConfirm,
+		res, err := exec("photo", "", func(ctx context.Context) error { return k.cur.Record(ctx, RecordStart) }, photoConfirm,
 			func(s CameraStatus) bool { return s.State == StateCapturing || s.PhotosLeft != before })
 		if err != nil {
 			return res.st, err
@@ -247,7 +591,7 @@ func (k *Control) Photo(ctx context.Context) (CameraStatus, error) {
 			if !res.acked {
 				return res.st, res.unconfirmed(errors.New("photo: the camera's status did not show a capture"))
 			}
-			k.c.warn("the camera accepted the photo command, but its status did not show a capture; check the camera")
+			k.emit(Warning{Message: "the camera accepted the photo command, but its status did not show a capture; check the camera"})
 		}
 		return res.st, nil
 	})
@@ -263,14 +607,14 @@ func (k *Control) SetMode(ctx context.Context, mode CameraMode) (CameraStatus, e
 			return st, fmt.Errorf("mode %s cannot be selected by osmo-sync", mode)
 		}
 		if st.Mode == mode {
-			k.c.note(fmt.Sprintf("the camera is already in %s mode; nothing sent", mode))
-			k.c.emit(ControlDone{Command: "mode", Mode: mode.String(), Confirmed: true, Status: st})
+			k.emit(Note{Message: fmt.Sprintf("the camera is already in %s mode; nothing sent", mode)})
+			k.emit(ControlDone{Command: "mode", Mode: mode.String(), Confirmed: true, Status: st})
 			return st, nil
 		}
 		if st.Busy() {
 			return st, withKind(ErrCameraBusy, errors.New("the camera is capturing; stop the recording first"))
 		}
-		res, err := exec("mode", mode.String(), func(ctx context.Context) error { return k.r.SetMode(ctx, mode) }, modeConfirm,
+		res, err := exec("mode", mode.String(), func(ctx context.Context) error { return k.cur.SetMode(ctx, mode) }, modeConfirm,
 			func(s CameraStatus) bool { return s.Mode == mode })
 		if err != nil {
 			return res.st, err
@@ -312,30 +656,38 @@ func (k *Control) command(ctx context.Context, op string, fn func(CameraStatus, 
 	defer func() {
 		if err != nil {
 			err = classify(err)
-			k.c.emit(Failure{Op: op, Err: err.Error(), Kind: ErrorKind(err), Hint: Hint(err)})
+			k.emit(Failure{Op: op, Err: err.Error(), Kind: ErrorKind(err), Hint: Hint(err)})
 		}
 	}()
-	if !k.cmd.TryLock() {
-		return k.Status(), ErrBusy
-	}
-	defer k.cmd.Unlock()
-	if err := k.Err(); err != nil {
+	if err := k.usable(); err != nil {
 		return k.Status(), err
 	}
-	select {
-	case <-k.done:
-		return k.Status(), errors.New("the control link is closed")
-	default:
+	if !k.cmd.TryLock() {
+		if err := k.usable(); err != nil {
+			return k.Status(), err
+		}
+		return k.Status(), withKind(ErrBusy, errors.New("another command is running"))
 	}
+	defer k.cmd.Unlock()
 	sub := make(chan CameraStatus, 256)
 	k.mu.Lock()
+	if k.state != ControlLive || k.r == nil { // suspended between the checks
+		k.mu.Unlock()
+		return k.Status(), k.usable()
+	}
 	st = k.last
 	k.sub = sub
+	k.cur, k.curDone = k.r, k.wdone
 	k.mu.Unlock()
+	k.phase(PhaseCommand)
 	defer func() {
 		k.mu.Lock()
 		k.sub = nil
+		live := k.state == ControlLive
 		k.mu.Unlock()
+		if live {
+			k.phase(PhaseLive)
+		}
 	}()
 	if st.Asleep {
 		return st, withKind(ErrCameraAsleep, errors.New("the camera is asleep; wake it first"))
@@ -351,9 +703,9 @@ func (k *Control) command(ctx context.Context, op string, fn func(CameraStatus, 
 		var grace <-chan time.Time
 		finish := func() (execResult, error) {
 			if res.confirmed && !res.acked {
-				k.c.note("the camera did not answer the command, but its status shows it took effect")
+				k.emit(Note{Message: "the camera did not answer the command, but its status shows it took effect"})
 			}
-			k.c.emit(ControlDone{Command: name, Mode: mode, Confirmed: res.confirmed, Status: res.st})
+			k.emit(ControlDone{Command: name, Mode: mode, Confirmed: res.confirmed, Status: res.st})
 			return res, nil
 		}
 		for {
@@ -363,7 +715,7 @@ func (k *Control) command(ctx context.Context, op string, fn func(CameraStatus, 
 				switch {
 				case err == nil:
 					res.acked = true
-					k.c.emit(ControlAcked{Command: name, Mode: mode})
+					k.emit(ControlAcked{Command: name, Mode: mode})
 				case errors.Is(err, ErrNoAnswer):
 					// The status decides (the A5P switches modes without answering).
 				default:
@@ -385,8 +737,11 @@ func (k *Control) command(ctx context.Context, op string, fn func(CameraStatus, 
 				return finish()
 			case <-deadline.C:
 				return finish()
-			case <-k.done:
-				return res, k.err
+			case <-k.curDone:
+				if err := k.Err(); err != nil {
+					return res, err
+				}
+				return res, errors.New("the control link was closed")
 			case <-ctx.Done():
 				return res, ctx.Err()
 			}
@@ -487,11 +842,23 @@ func (c *Client) SetMode(ctx context.Context, mode CameraMode) (CameraStatus, er
 	return c.once(ctx, func(k *Control) (CameraStatus, error) { return k.SetMode(ctx, mode) })
 }
 
+// once runs fn on the open control link, if there is one, else on a link opened
+// for it and closed afterwards. A suspended link fails with ErrControlSuspended.
 func (c *Client) once(ctx context.Context, fn func(*Control) (CameraStatus, error)) (CameraStatus, error) {
+	c.smu.Lock()
+	k := c.ctl
+	c.smu.Unlock()
+	if k != nil {
+		return fn(k)
+	}
 	k, err := c.OpenControl(ctx)
 	if err != nil {
 		return CameraStatus{}, err
 	}
 	defer k.Close()
+	if err := k.usable(); err != nil { // opened suspended: a media session is held
+		c.fail(OpControl, err)
+		return k.Status(), err
+	}
 	return fn(k)
 }

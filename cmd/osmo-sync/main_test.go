@@ -105,7 +105,7 @@ func TestSyncAndJSON(t *testing.T) {
 	}
 	types := map[string]int{}
 	sc := bufio.NewScanner(strings.NewReader(out))
-	var last map[string]any
+	var last, lastState map[string]any
 	for sc.Scan() {
 		var m map[string]any
 		if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
@@ -115,13 +115,25 @@ func TestSyncAndJSON(t *testing.T) {
 			t.Fatalf("no time: %q", sc.Text())
 		}
 		types[m["type"].(string)]++
+		if m["type"] == "file_done" && (m["op_kind"] != "sync" || m["op_id"] == nil) {
+			t.Fatalf("no operation: %q", sc.Text())
+		}
+		if m["type"] == "state_changed" {
+			lastState = m["state"].(map[string]any)
+			continue
+		}
 		last = m
 	}
-	if types["file_done"] != 13 || types["file_skipped"] != 36 || types["wifi_restored"] != 1 || types["cli_line"] != 0 {
+	if types["file_done"] != 13 || types["file_skipped"] != 36 || types["wifi_restored"] != 1 || types["cli_line"] != 0 || types["state_changed"] == 0 {
 		t.Fatalf("event counts %v", types)
 	}
 	if last["type"] != "disconnected" {
 		t.Errorf("last event %v", last)
+	}
+	// The last state: idle, back on the usual network, the sync recorded.
+	if lastState["op"] != nil || lastState["link"] != "none" || lastState["wifi"] != "usual" ||
+		lastState["camera"].(map[string]any)["last_sync"] == nil {
+		t.Errorf("last state %v", lastState)
 	}
 	sum := 0
 	for _, line := range strings.Split(out, "\n") {

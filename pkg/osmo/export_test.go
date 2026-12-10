@@ -46,3 +46,18 @@ func ShortenControlWaits(d time.Duration) (restore func()) {
 	recordConfirm, photoConfirm, modeConfirm = d, d, d
 	return func() { recordConfirm, photoConfirm, modeConfirm = r, p, m }
 }
+
+// ShortenResumeWaits shortens how long a reopened control link waits for the camera
+// to leave playback mode, and the pause between attempts to reopen it.
+func ShortenResumeWaits(playback, pause time.Duration) (restore func()) {
+	p, r := playbackWait, reopenPause
+	playbackWait, reopenPause = playback, pause
+	return func() { playbackWait, reopenPause = p, r }
+}
+
+// ShortenCacheStat makes State look at the status cache files at once.
+func ShortenCacheStat() (restore func()) {
+	s := cacheStat
+	cacheStat = 0
+	return func() { cacheStat = s }
+}

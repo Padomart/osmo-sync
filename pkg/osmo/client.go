@@ -41,13 +41,22 @@ type Options struct {
 	// connecting. It is the only command that changes camera state.
 	SyncTime bool
 
-	// Events receives progress reports (see Event). Sends block: read until the
-	// operation returns. Nil discards them.
+	// Events receives progress reports (see Event). Sends block, and some come
+	// from the background: a control link's statuses, its reopening after an
+	// operation, Options.IdleDisconnect. Keep reading for as long as the Client is
+	// used, and at least until every Control is closed; never close the channel
+	// before that. Nil discards them.
 	Events chan<- Event
 	// DebugLog receives a hex dump of every frame. Nil: no log.
 	DebugLog *DebugLog
 	// Transport reaches the camera. Nil: the real camera.
 	Transport Transport
+	// IdleDisconnect, if set, ends a media session held open with Connect after this
+	// long without an operation. A held session keeps this computer off its own
+	// network and a control link suspended; user interfaces should Disconnect when the
+	// user leaves the file view, and may set this as a safety net.
+	IdleDisconnect time.Duration
+
 	// ConfigDir holds config.json (the pairing identity and the cameras' Wi-Fi
 	// credentials, mode 0600). Empty: <user config dir>/osmo-sync, the directory the
 	// osmo-sync command uses.
@@ -101,26 +110,43 @@ type PullSummary struct {
 	Failed     []string `json:"failed,omitempty"`
 }
 
-// Client talks to one camera. Operations must not run concurrently (they return
-// ErrBusy); Status, Connected and Disconnect may be called at any time.
+// Client talks to one camera. One operation runs at a time: another one started
+// meanwhile fails with ErrBusy, and another osmo-sync process using the camera makes
+// it fail with ErrInUse. State, Status, Connected and Disconnect may be called at
+// any time.
+//
+// A control link (OpenControl) is not an operation: an operation that needs the
+// camera's Bluetooth or a media session suspends it and it reopens afterwards (see
+// Control).
 //
 // List and Pull connect on their own and disconnect afterwards, unless the client is
 // already connected: then they use the open connection, which stays open until
-// Disconnect.
+// Disconnect. A connection held this way keeps a control link suspended.
 type Client struct {
 	opts Options
 	t    Transport
 	cfg  *config.Config
 	log  *DebugLog
 
-	busy sync.Mutex // held by the running operation
+	// smu guards the scheduling: the running operation, the control link, the
+	// cross-process lock. Taken before mu, never while sending an event.
+	smu     sync.Mutex
+	op      *opRun   // the running operation, nil if none
+	ctl     *Control // the control link, nil if none
+	nextID  uint64
+	plock   *proclock.Lock // keeps other osmo-sync processes away while anything here uses the camera
+	tearing int            // Disconnects still undoing a connection (Wi-Fi restore): plock stays
+	idle    *time.Timer    // Options.IdleDisconnect, while a held session is idle
+	lastUse time.Time      // when the last operation (other than an idle disconnect) ended
 
-	// plock keeps other osmo-sync processes away from the camera: taken with busy,
-	// kept while connected (until Disconnect).
-	plockMu  sync.Mutex
-	plock    *proclock.Lock
-	opActive bool // an operation runs (it releases plock when it ends, if not connected)
-	tearing  int  // Disconnects still undoing a connection (Wi-Fi restore): plock stays
+	// emitMu serializes the events, so that they and the StateChanged snapshots go
+	// out in the order the state changed. stmu guards state, ctlOp and mediaOp.
+	emitMu  sync.Mutex
+	stmu    sync.Mutex
+	state   State
+	cache   *statusCache // each camera's last status, on disk
+	ctlOp   *Operation   // the control link's operation, while it is open
+	mediaOp *Operation   // the running operation's, in State
 
 	mu   sync.Mutex // guards conn and writes to cfg
 	conn *connection
@@ -156,7 +182,10 @@ func New(opts Options) (*Client, error) {
 	if t == nil {
 		t = newRealTransport(opts.DebugLog.logger(), safety.Policy{Keepalive: opts.Keepalive, SyncTime: opts.SyncTime})
 	}
-	return &Client{opts: opts, t: t, cfg: cfg, log: opts.DebugLog}, nil
+	c := &Client{opts: opts, t: t, cfg: cfg, log: opts.DebugLog}
+	c.state = State{Link: LinkNone, WiFi: WiFiStateUsual, Control: ControlClosed}
+	c.cache = newStatusCache(filepath.Dir(cfg.Path()))
+	return c, nil
 }
 
 // DefaultDest is the destination folder when none is set.
@@ -241,52 +270,292 @@ func (c *Client) Known() []KnownCamera {
 // ConfigPath is the config file's location.
 func (c *Client) ConfigPath() string { return c.cfg.Path() }
 
-func (c *Client) emit(e Event) {
+func (c *Client) emit(e Event) { c.emitAs(OpRef{}, e) }
+
+// emitCtx sends e as the operation ctx belongs to (see withOrigin), else as emit.
+func (c *Client) emitCtx(ctx context.Context, e Event) { c.emitAs(originOf(ctx), e) }
+
+// emitAs sends e as part of operation ref; a zero ref means the running operation,
+// else the control link.
+func (c *Client) emitAs(ref OpRef, e Event) {
+	c.emitMu.Lock()
+	defer c.emitMu.Unlock()
+	c.stmu.Lock()
+	switch {
+	case ref == detached:
+	case ref.OpID == 0:
+		switch {
+		case c.mediaOp != nil:
+			ref = OpRef{OpID: c.mediaOp.ID, OpKind: c.mediaOp.Kind}
+		case c.ctlOp != nil:
+			ref = OpRef{OpID: c.ctlOp.ID, OpKind: c.ctlOp.Kind}
+		}
+	}
+	if ref != detached {
+		e = tag(e, ref)
+	}
+	before := c.state.clone()
+	c.state.reduce(e, ref, time.Now())
+	snap, changed := c.settle(before)
+	var cam string
+	var ks KnownStatus
+	if _, ok := e.(StatusReport); ok && c.state.Camera != nil && c.state.Status != nil {
+		cam, ks = c.state.Camera.ID, *c.state.Status
+	}
+	c.stmu.Unlock()
+	switch e.(type) {
+	case StatusReport:
+		c.cache.put(cam, ks)
+	case RemoteDisconnected:
+		c.cache.flush()
+	}
+	c.send(e)
+	if changed {
+		c.send(StateChanged{State: snap})
+	}
+}
+
+// mutate changes the state by fn and reports the change, if any.
+func (c *Client) mutate(fn func(*State)) {
+	c.emitMu.Lock()
+	defer c.emitMu.Unlock()
+	c.stmu.Lock()
+	before := c.state.clone()
+	fn(&c.state)
+	snap, changed := c.settle(before)
+	c.stmu.Unlock()
+	if changed {
+		c.send(StateChanged{State: snap})
+	}
+}
+
+// settle bumps the version if the state changed from before in a way StateChanged
+// reports, and returns a snapshot. stmu is held.
+func (c *Client) settle(before State) (State, bool) {
+	if before.sameCoarse(c.state) {
+		return State{}, false
+	}
+	c.state.Version++
+	return c.snapshot(), true
+}
+
+func (c *Client) send(e Event) {
 	if c.opts.Events != nil {
 		c.opts.Events <- e
 	}
 }
 
+// foreground points s.Op at the running operation, else the control link's. stmu
+// is held.
+func (c *Client) foreground(s *State) {
+	switch {
+	case c.mediaOp != nil:
+		s.Op = c.mediaOp
+	case c.ctlOp != nil:
+		s.Op = c.ctlOp
+	default:
+		s.Op = nil
+	}
+}
+
+// State returns a snapshot of what the client and the camera are doing. It never
+// waits for the camera or an operation.
+func (c *Client) State() State {
+	c.stmu.Lock()
+	defer c.stmu.Unlock()
+	return c.snapshot()
+}
+
+// snapshot is a deep copy of the state with the camera filled in from the config.
+// stmu is held.
+func (c *Client) snapshot() State {
+	s := c.state.clone()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	id := ""
+	if s.Camera != nil {
+		id = s.Camera.ID
+	} else {
+		id = c.defaultCameraLocked()
+	}
+	if id == "" {
+		return s
+	}
+	if s.Camera == nil {
+		s.Camera = &CameraInfo{ID: id}
+	}
+	if ks, ok := c.cache.get(id); ok && (s.Status == nil || !s.Status.Live && ks.Seen.After(s.Status.Seen)) {
+		s.Status = &ks // seen earlier, maybe by another process
+	}
+	if cc := c.cfg.Cameras[id]; cc != nil {
+		if s.Camera.Name == "" {
+			s.Camera.Name = cc.Name
+		}
+		s.Camera.Paired = s.Camera.Paired || !cc.PairedAt.IsZero()
+		s.Camera.RemoteApproved = s.Camera.RemoteApproved || !cc.RemoteApprovedAt.IsZero()
+		s.Camera.LastSync = cc.LastSync
+	}
+	return s
+}
+
+// defaultCameraLocked is the known camera State is about before one is used: the
+// one Options.Camera names, else the one used last. mu is held.
+func (c *Client) defaultCameraLocked() string {
+	best, bestAt := "", time.Time{}
+	for id, cc := range c.cfg.Cameras {
+		if c.opts.Camera != "" {
+			if matchesCamera(c.opts.Camera, id, cc.Name) {
+				return id
+			}
+			continue
+		}
+		at := cc.PairedAt
+		for _, t := range []time.Time{cc.LastSync, cc.RemoteApprovedAt} {
+			if t.After(at) {
+				at = t
+			}
+		}
+		if best == "" || at.After(bestAt) || at.Equal(bestAt) && id < best {
+			best, bestAt = id, at
+		}
+	}
+	return best
+}
+
 func (c *Client) note(msg string) { c.emit(Note{Message: msg}) }
 func (c *Client) warn(msg string) { c.emit(Warning{Message: msg}) }
 
-// begin claims the client for op; the returned func releases it and reports err.
-func (c *Client) begin(op string, err *error) (func(), error) {
-	if !c.busy.TryLock() {
-		return nil, ErrBusy
+// fail reports err as the Failure of op.
+func (c *Client) fail(op OpKind, err error) {
+	err = classify(err)
+	c.log.Logf("%s: error: %v", op, err)
+	c.emit(Failure{Op: string(op), Err: err.Error(), Kind: ErrorKind(err), Hint: Hint(err)})
+}
+
+// idleDisconnect ends a held media session that stayed idle for
+// Options.IdleDisconnect. It runs as an operation, so it never cuts one short.
+func (c *Client) idleDisconnect() {
+	var err error
+	end, berr := c.begin(OpDisconnect, &err)
+	if berr != nil {
+		return // an operation runs: it arms the timer again when it ends
 	}
-	if lerr := c.lockProcess(); lerr != nil {
-		c.busy.Unlock()
+	defer end()
+	c.smu.Lock()
+	used := time.Since(c.lastUse) < c.opts.IdleDisconnect // a stale timer: used since
+	c.smu.Unlock()
+	if !used && c.Connected() {
+		c.note(fmt.Sprintf("disconnecting: no operation for %s", c.opts.IdleDisconnect))
+		err = c.Disconnect()
+	}
+}
+
+// clockSkew: a status seen later than this from now is not believed.
+const clockSkew = 5 * time.Second
+
+// opRun is the running operation, as the scheduling knows it.
+type opRun struct {
+	id   uint64
+	kind OpKind
+}
+
+// recordingAge: a media operation is refused while the camera's last status, seen
+// at most this long ago, says it records.
+const recordingAge = time.Minute
+
+// begin claims the client for an operation; the returned func releases it and
+// reports err. A control link is suspended for the operation, and reopened after it
+// unless a media session stays connected.
+func (c *Client) begin(kind OpKind, err *error) (func(), error) {
+	c.smu.Lock()
+	if c.op != nil {
+		running := c.op.kind
+		c.smu.Unlock()
+		return nil, withKind(ErrBusy, fmt.Errorf("%s is running", running))
+	}
+	if lerr := c.lockProcessLocked(); lerr != nil {
+		c.smu.Unlock()
 		*err = lerr
-		c.log.Logf("%s: error: %v", op, lerr)
-		c.emit(Failure{Op: op, Err: lerr.Error(), Kind: ErrorKind(lerr), Hint: Hint(lerr)})
+		c.fail(kind, lerr)
 		return nil, lerr
 	}
-	return func() {
+	c.nextID++
+	op := &Operation{ID: c.nextID, Kind: kind, Phase: PhaseStarting, Started: time.Now()}
+	c.op = &opRun{id: op.ID, kind: kind}
+	if c.idle != nil {
+		c.idle.Stop()
+		c.idle = nil
+	}
+	k := c.ctl
+	connected := c.Connected()
+	c.smu.Unlock()
+	c.mutate(func(s *State) {
+		c.mediaOp = op
+		c.foreground(s)
+	})
+	end := func() {
 		if *err != nil {
 			*err = classify(*err)
-			c.log.Logf("%s: error: %v", op, *err)
-			c.emit(Failure{Op: op, Err: (*err).Error(), Kind: ErrorKind(*err), Hint: Hint(*err)})
+			c.fail(kind, *err)
 		}
-		c.plockMu.Lock()
-		c.opActive = false
-		if !c.Connected() && c.tearing == 0 {
-			c.releaseLocked()
+		c.smu.Lock()
+		c.op = nil
+		k := c.ctl
+		if kind != OpDisconnect {
+			c.lastUse = time.Now()
 		}
-		c.plockMu.Unlock()
-		c.busy.Unlock()
-	}, nil
+		if c.Connected() && c.opts.IdleDisconnect > 0 {
+			c.idle = time.AfterFunc(c.opts.IdleDisconnect, c.idleDisconnect)
+		}
+		c.smu.Unlock()
+		c.mutate(func(s *State) {
+			if c.mediaOp == op { // not a newer operation's
+				c.mediaOp = nil
+			}
+			c.foreground(s)
+		})
+		c.releaseIfIdle()
+		if k != nil {
+			k.resume() // it checks that nothing has the camera now
+		}
+	}
+	if kind.media() && !connected {
+		if st, ok := c.recentStatus(recordingAge); ok && st.Recording {
+			*err = withKind(ErrCameraBusy, fmt.Errorf("the camera is recording (%s); stop the recording first", Clock(st.RecordTime)))
+			end()
+			return nil, *err
+		}
+	}
+	if k != nil {
+		c.mutate(func(*State) { op.Phase = PhaseSuspendingControl })
+		k.suspend()
+		c.mutate(func(*State) { op.Phase = PhaseStarting })
+	}
+	return end, nil
+}
+
+// recentStatus is the camera's last known status (live, or seen by this or another
+// process) if it is live or at most maxAge old.
+func (c *Client) recentStatus(maxAge time.Duration) (CameraStatus, bool) {
+	c.stmu.Lock()
+	ks := c.snapshot().Status
+	c.stmu.Unlock()
+	if ks != nil && ks.Seen.After(time.Now().Add(clockSkew)) {
+		ks = nil // from the future: the clock was set back, or the file edited
+	}
+	if ks == nil || !ks.Live && time.Since(ks.Seen) > maxAge {
+		return CameraStatus{}, false
+	}
+	return ks.CameraStatus, true
 }
 
 // lockPath is the lock file shared by every osmo-sync using this config directory.
 func (c *Client) lockPath() string { return filepath.Join(filepath.Dir(c.cfg.Path()), "camera.lock") }
 
-// lockProcess takes the cross-process lock, unless this client holds it already.
-func (c *Client) lockProcess() error {
-	c.plockMu.Lock()
-	defer c.plockMu.Unlock()
+// lockProcessLocked takes the cross-process lock, unless this client holds it
+// already. smu is held.
+func (c *Client) lockProcessLocked() error {
 	if c.plock != nil {
-		c.opActive = true
 		return nil
 	}
 	l, err := proclock.Acquire(c.lockPath())
@@ -297,13 +566,16 @@ func (c *Client) lockProcess() error {
 	if err != nil {
 		return err
 	}
-	c.plock, c.opActive = l, true
+	c.plock = l
 	return nil
 }
 
-// releaseLocked drops the cross-process lock; plockMu is held.
-func (c *Client) releaseLocked() {
-	if c.plock != nil {
+// releaseIfIdle drops the cross-process lock when nothing here uses the camera: no
+// operation, no control link, no connection (being torn down or not).
+func (c *Client) releaseIfIdle() {
+	c.smu.Lock()
+	defer c.smu.Unlock()
+	if c.op == nil && c.ctl == nil && c.tearing == 0 && !c.Connected() && c.plock != nil {
 		c.plock.Release()
 		c.plock = nil
 	}
@@ -311,7 +583,7 @@ func (c *Client) releaseLocked() {
 
 // Scan lists the DJI cameras seen within timeout (default Options.ScanTimeout).
 func (c *Client) Scan(ctx context.Context, timeout time.Duration) (res ScanResult, err error) {
-	end, err := c.begin("scan", &err)
+	end, err := c.begin(OpScan, &err)
 	if err != nil {
 		return res, err
 	}
@@ -340,7 +612,7 @@ func (c *Client) find(ctx context.Context) (Camera, error) {
 		return cam.IsAction5Pro()
 	}
 	d := c.opts.ScanTimeout
-	c.emit(ScanStarted{Timeout: d, Find: true})
+	c.emitCtx(ctx, ScanStarted{Timeout: d, Find: true})
 	cams, others, err := c.t.Scan(ctx, d, match)
 	if err != nil {
 		return Camera{}, err
@@ -350,12 +622,12 @@ func (c *Client) find(ctx context.Context) (Camera, error) {
 	}
 	for _, cam := range cams {
 		if match(cam) {
-			c.emit(CameraFound{Camera: cam, Selected: true, Identified: true})
+			c.emitCtx(ctx, CameraFound{Camera: cam, Selected: true, Identified: true})
 			return cam, nil
 		}
 	}
 	if want == "" && len(cams) == 1 {
-		c.emit(CameraFound{Camera: cams[0], Selected: true})
+		c.emitCtx(ctx, CameraFound{Camera: cams[0], Selected: true})
 		return cams[0], nil
 	}
 	if len(cams) == 0 {
@@ -406,7 +678,7 @@ func (c *Client) save(cam Camera, id string, res WakeResult) error {
 // Pair pairs with the camera (the user confirms on the camera screen the first time)
 // and saves its Wi-Fi credentials. The Bluetooth link is closed afterwards.
 func (c *Client) Pair(ctx context.Context) (res PairResult, err error) {
-	end, err := c.begin("pair", &err)
+	end, err := c.begin(OpPair, &err)
 	if err != nil {
 		return res, err
 	}
@@ -457,8 +729,13 @@ func (c *Client) SessionStatus() (st SessionStatus, ok bool) {
 // Connect finds the camera, pairs if needed, wakes it, joins its Wi-Fi and puts it in
 // playback mode. From here until Disconnect this computer has no internet access.
 // If Connect fails, everything it set up is undone, Wi-Fi included.
+//
+// List and Pull use the held session without joining again. While it is held, an
+// open control link stays suspended (its commands fail with ErrControlSuspended);
+// Disconnect reopens it. User interfaces should Disconnect when the user leaves the
+// file view or after a while idle; Options.IdleDisconnect does the latter.
 func (c *Client) Connect(ctx context.Context) (err error) {
-	end, err := c.begin("connect", &err)
+	end, err := c.begin(OpConnect, &err)
 	if err != nil {
 		return err
 	}
@@ -481,7 +758,7 @@ func (c *Client) connectTo(ctx context.Context, cam Camera) (err error) {
 	conn := &connection{cam: cam}
 	defer func() {
 		if err != nil {
-			c.teardown(conn) // a restore error is reported by WiFiRestored
+			c.teardown(conn, OpRef{}) // a restore error is reported by WiFiRestored
 		}
 	}()
 
@@ -550,7 +827,11 @@ func (c *Client) connectTo(ctx context.Context, cam Camera) (err error) {
 // context of a running operation was cancelled; call it after cancelling to be sure
 // this computer is back on its own network.
 func (c *Client) Disconnect() error {
-	c.plockMu.Lock() // before conn goes nil: an operation ending now keeps the lock
+	c.smu.Lock() // before conn goes nil: an operation ending now keeps the lock
+	if c.idle != nil {
+		c.idle.Stop()
+		c.idle = nil
+	}
 	c.mu.Lock()
 	conn := c.conn
 	c.conn = nil
@@ -558,34 +839,43 @@ func (c *Client) Disconnect() error {
 	if conn != nil {
 		c.tearing++
 	}
-	c.plockMu.Unlock()
+	// Outside an operation (a held session ended by the caller) its events belong
+	// to no operation, not to the control link.
+	ref := OpRef{}
+	if c.op == nil {
+		ref = detached
+	}
+	c.smu.Unlock()
 	if conn == nil {
 		return nil
 	}
-	err := c.teardown(conn)
-	c.emit(Disconnected{})
-	c.plockMu.Lock()
+	err := c.teardown(conn, ref)
+	c.emitAs(ref, Disconnected{})
+	c.smu.Lock()
 	c.tearing--
-	if !c.opActive && c.tearing == 0 { // else the running operation releases it when it ends
-		c.releaseLocked()
+	k := c.ctl
+	c.smu.Unlock()
+	c.releaseIfIdle()
+	if k != nil {
+		k.resume() // a no-op while an operation runs: it reopens it when it ends
 	}
-	c.plockMu.Unlock()
 	return err
 }
 
 // teardown undoes conn in reverse order of setup. Wi-Fi restore errors are returned.
-func (c *Client) teardown(conn *connection) error {
+func (c *Client) teardown(conn *connection, ref OpRef) error {
 	if conn.sess != nil {
 		conn.sess.Close()
 	}
 	var err error
 	if conn.wifi != nil {
-		c.emit(WiFiRestoring{})
-		if rerr := conn.wifi.Restore(conn.ssid, c.opts.HomeWiFi, c.note); rerr != nil {
+		c.emitAs(ref, WiFiRestoring{})
+		note := func(m string) { c.emitAs(ref, Note{Message: m}) }
+		if rerr := conn.wifi.Restore(conn.ssid, c.opts.HomeWiFi, note); rerr != nil {
 			err = withKind(ErrWiFiRestore, rerr)
-			c.emit(WiFiRestored{Err: rerr.Error()})
+			c.emitAs(ref, WiFiRestored{Err: rerr.Error()})
 		} else {
-			c.emit(WiFiRestored{})
+			c.emitAs(ref, WiFiRestored{})
 		}
 	}
 	if conn.closeBLE != nil {
@@ -628,7 +918,7 @@ func (c *Client) sessionTo(ctx context.Context, cam *Camera, err *error) (Sessio
 // Battery reads the camera's battery: from the open connection if there is one,
 // otherwise over Bluetooth LE.
 func (c *Client) Battery(ctx context.Context) (b Battery, err error) {
-	end, err := c.begin("battery", &err)
+	end, err := c.begin(OpBattery, &err)
 	if err != nil {
 		return b, err
 	}
@@ -651,7 +941,7 @@ func (c *Client) Battery(ctx context.Context) (b Battery, err error) {
 // List reads the media list of both storages, with series expanded into their files.
 // On error it may still return what was listed.
 func (c *Client) List(ctx context.Context, opts ListOptions) (files []File, err error) {
-	end, err := c.begin("list", &err)
+	end, err := c.begin(OpList, &err)
 	if err != nil {
 		return nil, err
 	}
@@ -683,7 +973,7 @@ func (c *Client) list(ctx context.Context, sess Session, dump io.Writer) ([]File
 // the same name and size. Interrupted downloads stay as <name>.part and resume on the
 // next pull. Stalled files are skipped and reported with ErrIncomplete.
 func (c *Client) Pull(ctx context.Context, opts PullOptions) (sum PullSummary, err error) {
-	end, err := c.begin("pull", &err)
+	end, err := c.begin(OpPull, &err)
 	if err != nil {
 		return sum, err
 	}
@@ -719,7 +1009,6 @@ func (c *Client) pull(ctx context.Context, sess Session, dest string, opts PullO
 		chosen = choose(files)
 	}
 	items := pull.Plan(toManifest(chosen), dest, opts.WithProxies, opts.Since)
-	c.emit(PullPlanned{OnCamera: len(files), Considered: len(items), Dest: dest})
 
 	base, hc := sess.HTTP()
 	log := c.log.logger()
@@ -728,6 +1017,9 @@ func (c *Client) pull(ctx context.Context, sess Session, dest string, opts PullO
 		Log:    log,
 		DryRun: opts.DryRun,
 		Note:   func(format string, a ...any) { c.note(fmt.Sprintf(format, a...)) },
+		OnPlanned: func(todo []pull.Item, total int64) {
+			c.emit(PullPlanned{OnCamera: len(files), Considered: len(items), Dest: dest, ToDownload: len(todo), TotalBytes: total})
+		},
 		OnSkip: func(it pull.Item, why pull.Skip) {
 			reason := map[pull.Skip]string{pull.SkipSameSize: SkipSameSize, pull.SkipUnknownSize: SkipUnknownSize, pull.SkipNoProxy: SkipNoProxy}[why]
 			c.emit(FileSkipped{Name: it.Name, Dest: it.Dest, Reason: reason})
@@ -815,7 +1107,7 @@ func (c *Client) History(id string) SyncHistory {
 // Wi-Fi, unless opts.Since or opts.All says where to start. Files already in Dest are
 // skipped as in Pull, so overlap is harmless.
 func (c *Client) Sync(ctx context.Context, opts SyncOptions) (sum PullSummary, err error) {
-	end, err := c.begin("sync", &err)
+	end, err := c.begin(OpSync, &err)
 	if err != nil {
 		return sum, err
 	}
@@ -918,7 +1210,7 @@ type ProbeOptions struct {
 // Probe is a Bluetooth diagnostic: it connects to the camera and reports every frame
 // it sends (ProbeFrame events) for opts.Listen. Nothing is paired or changed.
 func (c *Client) Probe(ctx context.Context, opts ProbeOptions) (st ProbeStats, err error) {
-	end, err := c.begin("probe", &err)
+	end, err := c.begin(OpProbe, &err)
 	if err != nil {
 		return st, err
 	}

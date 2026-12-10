@@ -83,14 +83,11 @@ type Model struct {
 	settings      osmo.Settings
 	known         []osmo.KnownCamera
 
-	op        *operation
-	quitting  bool
-	onCamera  bool   // this computer is on the camera's Wi-Fi
-	phase     string // what the core is doing
-	approveBy time.Time
-	approveCd int   // the code the camera shows with the request, if any
-	err       error // shown under the current screen with its hint
-	notice    string
+	op       *operation
+	quitting bool
+	phase    string // what the core is doing
+	err      error  // shown under the current screen with its hint
+	notice   string
 
 	spinner spinner.Model
 	help    help.Model
@@ -191,7 +188,19 @@ func (m *Model) Cleanup(w io.Writer) {
 
 // Init starts listening to the core, and asks the terminal for its background so
 // that the key help picks readable colours.
-func (m *Model) Init() tea.Cmd { return tea.Batch(m.listen(), tea.RequestBackgroundColor) }
+func (m *Model) Init() tea.Cmd {
+	return tea.Batch(m.listen(), tea.RequestBackgroundColor, refresh())
+}
+
+// refreshEvery: how often the screen is redrawn without events, so what another
+// osmo-sync saw and the age of the last status stay current.
+var refreshEvery = 10 * time.Second
+
+type refreshMsg struct{}
+
+func refresh() tea.Cmd {
+	return tea.Tick(refreshEvery, func(time.Time) tea.Msg { return refreshMsg{} })
+}
 
 func (m *Model) listen() tea.Cmd {
 	ch := m.events
@@ -280,12 +289,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var cmd tea.Cmd
 		m.spinner, cmd = m.spinner.Update(msg)
 		return m, cmd
+	case refreshMsg:
+		m.known = m.client.Known()
+		return m, refresh()
 	case eventMsg:
 		m.event(msg.e)
 		return m, tea.Batch(m.listen(), m.routeEvent(msg.e))
 	case opDoneMsg:
 		m.op = nil
-		m.approveBy = time.Time{}
 		m.known = m.client.Known()
 		if m.quitting {
 			return m, m.finishQuit()
@@ -303,16 +314,15 @@ func (m *Model) event(e osmo.Event) {
 	if p := phaseOf(e); p != "" {
 		m.phase = p
 	}
-	switch e := e.(type) {
-	case osmo.WiFiConnected:
-		m.onCamera = true
-	case osmo.WiFiRestored:
-		m.onCamera = e.Err != ""
-	case osmo.ApprovalNeeded:
-		m.approveBy, m.approveCd = time.Now().Add(e.Timeout), e.Code
-	case osmo.Paired, osmo.Failure, osmo.RemoteConnected:
-		m.approveBy = time.Time{}
+}
+
+// onCamera: this computer is (or may still be) on the camera's Wi-Fi.
+func (m *Model) onCamera() bool {
+	switch m.client.State().WiFi {
+	case osmo.WiFiStateCamera, osmo.WiFiStateRestoring, osmo.WiFiStateUnknown:
+		return true
 	}
+	return false
 }
 
 func (m *Model) routeEvent(e osmo.Event) tea.Cmd {
@@ -394,18 +404,18 @@ func (m *Model) render() string {
 	if m.notice != "" {
 		footer = append(footer, okStyle.Render(m.notice))
 	}
-	if !m.approveBy.IsZero() {
-		left := max(time.Until(m.approveBy).Round(time.Second), 0)
+	if op := m.client.State().Op; op != nil && op.Approval != nil && m.op != nil {
+		left := max(time.Until(op.Approval.Until).Round(time.Second), 0)
 		code := ""
-		if m.approveCd > 0 {
-			code = fmt.Sprintf(": it shows the code %d", m.approveCd)
+		if op.Approval.Code > 0 {
+			code = fmt.Sprintf(": it shows the code %d", op.Approval.Code)
 		}
 		footer = append(footer, warnStyle.Render(fmt.Sprintf("▶ Confirm the pairing request on the camera screen%s (%s left)", code, left)))
 	}
 	if m.err != nil {
 		footer = append(footer, m.errorView())
 	}
-	if m.quitting && (m.op != nil || m.onCamera) {
+	if m.quitting && (m.op != nil || m.onCamera()) {
 		footer = append(footer, m.spinner.View()+" "+orDefault(m.phase, "Stopping…")+" Quitting when Wi-Fi is back.")
 	} else if m.quitting {
 		footer = append(footer, "Quitting…")
@@ -478,9 +488,15 @@ func (m *Model) statusBar() string {
 		} else {
 			left += " · last sync " + k.History.LastSync.Local().Format("2006-01-02 15:04")
 		}
+		if st := m.client.State(); st.Status != nil && st.Camera != nil && st.Camera.ID == k.ID {
+			left += fmt.Sprintf(" · battery %d%%", st.Status.Battery)
+			if !st.Status.Live {
+				left += dimStyle.Render(" (" + ago(time.Since(st.Status.Seen)) + ")")
+			}
+		}
 	}
 	right := "Wi-Fi: usual"
-	if m.onCamera {
+	if m.onCamera() {
 		right = cameraWiFi.Render(" Wi-Fi: CAMERA, no internet ")
 	}
 	if m.logPath != "" {
@@ -491,6 +507,19 @@ func (m *Model) statusBar() string {
 		return ansi.Truncate(left, max(m.width-lipgloss.Width(right)-1, 0), "…") + " " + right
 	}
 	return left + strings.Repeat(" ", gap) + right
+}
+
+// ago is a rough age: "just now", "5 min ago", "3 h ago", "2 d ago".
+func ago(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%d min ago", int(d/time.Minute))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%d h ago", int(d/time.Hour))
+	}
+	return fmt.Sprintf("%d d ago", int(d/(24*time.Hour)))
 }
 
 // errorView explains the error and how to fix it.

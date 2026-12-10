@@ -2,6 +2,7 @@ package tui
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"go/parser"
 	"go/token"
@@ -368,6 +369,29 @@ func TestSettingsSaved(t *testing.T) {
 	if c.Settings() != got {
 		t.Fatalf("on disk %+v", c.Settings())
 	}
+}
+
+// The status bar shows the camera's battery as last seen, by another osmo-sync too,
+// with its age when no link is open.
+func TestCachedBattery(t *testing.T) {
+	defer func(d time.Duration) { refreshEvery = d }(refreshEvery)
+	refreshEvery = 100 * time.Millisecond
+	f := newFixture(t, osmotest.Camera{Pair: osmo.Approved})
+	tm := f.start(t)
+	press(tm, "4")
+	waitFor(t, tm, "Paired with OsmoAction", "OsmoAction · never synced")
+	other, err := osmo.New(osmo.Options{Transport: f.ft, ConfigDir: f.dir}) // `osmo-sync status` in another window
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := other.Status(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, tm, fmt.Sprintf("never synced · battery %d%% (just now)", st.Battery))
+	press(tm, "enter")
+	press(tm, "q")
+	finish(t, tm)
 }
 
 // Pairing waits for the confirmation on the camera, with its timeout shown.

@@ -41,15 +41,38 @@ func record(on func(osmo.Event)) *recorder {
 	return r
 }
 
-// stop ends recording and returns the event types in order.
+// stop ends recording and returns the event types in order, without the
+// state_changed ones (see states).
 func (r *recorder) stop() []string {
 	close(r.ch)
 	<-r.done
 	var types []string
 	for _, e := range r.evs {
-		types = append(types, e.Type())
+		if _, ok := e.(osmo.StateChanged); !ok {
+			types = append(types, e.Type())
+		}
 	}
 	return types
+}
+
+// events returns the events recorded so far.
+func (r *recorder) events() []osmo.Event {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]osmo.Event(nil), r.evs...)
+}
+
+// states returns the StateChanged snapshots recorded so far.
+func (r *recorder) states() []osmo.State {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []osmo.State
+	for _, e := range r.evs {
+		if sc, ok := e.(osmo.StateChanged); ok {
+			out = append(out, sc.State)
+		}
+	}
+	return out
 }
 
 func newClient(t *testing.T, cam osmotest.Camera, on func(osmo.Event)) (*osmo.Client, *osmotest.Transport, *recorder) {
@@ -537,4 +560,61 @@ func TestCameraLockedDuringTeardown(t *testing.T) {
 		t.Errorf("after teardown: %v", err)
 	}
 	rec.stop()
+}
+
+// PullPlanned counts the files that will be downloaded, as FileStarted.Count does:
+// the files already there are skipped first (FileSkipped, before PullPlanned). It
+// once counted every candidate, so a GUI showed "14" next to "[1/13]".
+func TestPullPlannedCountsDownloads(t *testing.T) {
+	files, _ := a5pFiles(t)
+	since := time.Date(2026, 12, 8, 0, 0, 0, 0, time.Local)
+	dest := t.TempDir()
+	c, _, rec := newClient(t, osmotest.Camera{Files: files}, nil)
+	if _, err := c.Pull(context.Background(), osmo.PullOptions{Dest: dest, Since: since}); err != nil {
+		t.Fatal(err)
+	}
+	rec.stop()
+	// Remove three of the 13: those are downloaded again, the other 10 skipped.
+	var gone []osmo.File
+	for _, f := range files {
+		if !f.Taken.Before(since) && len(gone) < 3 {
+			if err := os.Remove(filepath.Join(dest, f.Taken.Format("2006-01-02"), f.Name)); err == nil {
+				gone = append(gone, f)
+			}
+		}
+	}
+	if len(gone) != 3 {
+		t.Fatalf("removed %d", len(gone))
+	}
+	var want int64
+	for _, f := range gone {
+		want += f.Size
+	}
+	var evs []osmo.Event
+	c2, _, rec2 := newClient(t, osmotest.Camera{Files: files}, func(e osmo.Event) { evs = append(evs, e) })
+	sum, err := c2.Pull(context.Background(), osmo.PullOptions{Dest: dest, Since: since})
+	rec2.stop()
+	if err != nil || sum.Saved != 3 || sum.Skipped != 10 {
+		t.Fatalf("%+v %v", sum, err)
+	}
+	var plan *osmo.PullPlanned
+	skippedBefore, started := 0, 0
+	for _, e := range evs {
+		switch e := e.(type) {
+		case osmo.FileSkipped:
+			if plan == nil {
+				skippedBefore++
+			}
+		case osmo.PullPlanned:
+			plan = &e
+		case osmo.FileStarted:
+			started++
+			if plan == nil || e.Count != plan.ToDownload {
+				t.Errorf("file_started count %d, planned %+v", e.Count, plan)
+			}
+		}
+	}
+	if plan == nil || plan.Considered != 13 || plan.ToDownload != 3 || plan.TotalBytes != want || skippedBefore != 10 || started != 3 {
+		t.Errorf("plan %+v (want 13 considered, 3 to download, %d bytes), %d skipped before it, %d started", plan, want, skippedBefore, started)
+	}
 }

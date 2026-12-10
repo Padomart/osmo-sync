@@ -73,6 +73,7 @@ Enter
 Sleep 2s
 Escape
 Wait+Screen /Wi-Fi: usual/
+Wait+Screen /Sync new files/
 Sleep 1.5s
 
 # Camera control, over Bluetooth only: space is the shutter (start, stop), m picks

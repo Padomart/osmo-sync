@@ -2,6 +2,7 @@ package osmo
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -40,6 +41,13 @@ func (m CameraMode) String() string {
 // MarshalText makes the JSON form the name.
 func (m CameraMode) MarshalText() ([]byte, error) { return []byte(m.String()), nil }
 
+// UnmarshalText reads what MarshalText wrote.
+func (m *CameraMode) UnmarshalText(b []byte) error {
+	v, err := parseNamed(string(b), modeNames, "mode_0x")
+	*m = CameraMode(v)
+	return err
+}
+
 // CameraState is what the camera is doing.
 type CameraState uint8
 
@@ -66,6 +74,28 @@ func (s CameraState) String() string {
 
 // MarshalText makes the JSON form the name.
 func (s CameraState) MarshalText() ([]byte, error) { return []byte(s.String()), nil }
+
+// UnmarshalText reads what MarshalText wrote.
+func (s *CameraState) UnmarshalText(b []byte) error {
+	v, err := parseNamed(string(b), stateNames, "state_0x")
+	*s = CameraState(v)
+	return err
+}
+
+// parseNamed finds name among names, or reads it as prefix followed by two hex digits.
+func parseNamed[K ~uint8](name string, names map[K]string, prefix string) (uint8, error) {
+	for k, n := range names {
+		if n == name {
+			return uint8(k), nil
+		}
+	}
+	if hex, ok := strings.CutPrefix(name, prefix); ok {
+		if v, err := strconv.ParseUint(hex, 16, 8); err == nil {
+			return uint8(v), nil
+		}
+	}
+	return 0, fmt.Errorf("unknown %q", name)
+}
 
 // CameraStatus is the camera's status as it pushes it over Bluetooth LE (about twice
 // a second), read by Client.Status and Client.WatchStatus.

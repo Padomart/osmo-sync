@@ -154,9 +154,14 @@ func (c *Client) OpenControl(ctx context.Context) (k *Control, err error) {
 	err = k.connect(rctx)
 	stopCtx()
 	stop()
+	k.mu.Lock()
+	// An operation suspended it meanwhile (or is doing so: suspend cancelled the
+	// attempt and waits for it): it reconnects afterwards.
+	suspended := k.state == ControlSuspended || k.suspending
+	k.mu.Unlock()
 	switch {
-	case err == nil || ctx.Err() == nil && k.State() == ControlSuspended:
-		k.live() // a no-op if an operation suspended it meanwhile: it reconnects afterwards
+	case err == nil || ctx.Err() == nil && suspended:
+		k.live() // a no-op unless it is still opening
 		return k, nil
 	}
 	if ctx.Err() != nil {
@@ -476,12 +481,12 @@ func (k *Control) Done() <-chan struct{} { return k.done }
 
 // Err is why the control link was closed; nil after Close.
 func (k *Control) Err() error {
-	select {
-	case <-k.done:
-		return k.err
-	default:
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.state != ControlClosed {
 		return nil
 	}
+	return k.err
 }
 
 // Close disconnects and releases the Client. The camera keeps doing what it does.
@@ -494,12 +499,10 @@ func (k *Control) Close() error {
 func (k *Control) closeFor(err error) {
 	k.closeOnce.Do(func() {
 		k.mu.Lock()
-		k.state = ControlClosed
+		k.state, k.err = ControlClosed, err
 		k.mu.Unlock()
 		k.stopAttempt()
 		k.dropLink()
-		k.err = err
-		close(k.done)
 		c := k.c
 		c.smu.Lock()
 		if c.ctl == k {
@@ -514,6 +517,7 @@ func (k *Control) closeFor(err error) {
 			}
 		})
 		c.releaseIfIdle()
+		close(k.done) // last: by Done, State and the camera lock say it is closed
 	})
 }
 

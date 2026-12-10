@@ -730,3 +730,37 @@ func TestNoResumeUnderNextOperation(t *testing.T) {
 		}
 	}
 }
+
+// OpenControl while a List begins never fails: if the List suspends the link while
+// it connects, OpenControl returns it suspended, and it connects afterwards.
+func TestOpenControlRacingList(t *testing.T) {
+	for i := 0; i < 10; i++ {
+		var c *osmo.Client
+		listed := make(chan error, 1)
+		var once sync.Once
+		c, ft, rec := newClient(t, fast(osmotest.Camera{RemoteDelay: 20 * time.Millisecond}), func(e osmo.Event) {
+			if _, ok := e.(osmo.RemoteConnecting); ok {
+				once.Do(func() { // while OpenControl connects
+					go func() { _, err := c.List(ctx, osmo.ListOptions{}); listed <- err }()
+				})
+			}
+		})
+		k, err := c.OpenControl(ctx)
+		if err != nil {
+			t.Fatalf("iteration %d: open: %v", i, err)
+		}
+		if err := <-listed; err != nil {
+			t.Fatalf("iteration %d: list: %v", i, err)
+		}
+		waitControl(t, k, osmo.ControlLive)
+		k.Close()
+		if n := ft.RemotesOpen(); n != 0 {
+			t.Errorf("iteration %d: %d remote links open", i, n)
+		}
+		for _, e := range rec.stop() {
+			if e == "error" {
+				t.Errorf("iteration %d: a Failure event", i)
+			}
+		}
+	}
+}

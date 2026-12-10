@@ -168,8 +168,8 @@ func (sc *statusCache) flushOne(id string) {
 	}
 }
 
-// writeLocked writes ks to the file. A failure only costs the cache: the next put
-// tries again at once. mu is held.
+// writeLocked writes ks to the file. A failure only costs the cache; it is tried
+// again like any write (on a significant change, else after cacheEvery). mu is held.
 func (sc *statusCache) writeLocked(id string, e *cacheEntry, ks KnownStatus) {
 	e.ks, e.have = ks, true
 	b, err := json.Marshal(cacheFile{Status: ks.CameraStatus, Seen: ks.Seen})
@@ -184,11 +184,10 @@ func (sc *statusCache) writeLocked(id string, e *cacheEntry, ks KnownStatus) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	e.written = time.Now() // a failure, too, waits for the next change or cacheEvery
 	if err != nil {
-		e.written = time.Time{}
 		return
 	}
-	e.written = time.Now()
 	if st, err := os.Stat(p); err == nil {
 		e.mod, e.size = st.ModTime(), st.Size()
 	}

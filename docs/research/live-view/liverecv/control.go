@@ -229,14 +229,14 @@ func (e *experiment) wait(d time.Duration, cond func(rsdk.Status) bool) (bool, e
 				return true, nil
 			}
 		}
-		if time.Now().After(end) {
-			return false, nil
-		}
 		if since := e.rec.sinceFrame(); since > stallLimit {
 			return false, fmt.Errorf("%w: no complete frame for %s", errStalled, since.Round(time.Millisecond))
 		}
 		if e.k != nil && e.k.gone() {
 			return false, fmt.Errorf("%w: %v", errLinkGone, e.k.err)
+		}
+		if time.Now().After(end) {
+			return false, nil
 		}
 		select {
 		case <-e.ctx.Done():

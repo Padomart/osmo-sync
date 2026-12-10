@@ -81,6 +81,7 @@ func main() {
 		debug   = flag.Bool("debug", false, "also write the osmo-sync hex-dump debug log (large: every 0x02 datagram)")
 		replay  = flag.String("replay", "", "no camera: run a capture.pcap written earlier through the recorder into --out")
 		withCtl = flag.Bool("with-control", false, "run the control-during-live-view script (LIVE_VIEW.md) instead of recording for --for")
+		bleDiag = flag.Bool("ble-diag", false, "run the Bluetooth diagnostic during live view (scans and a write-free GATT connect; no frames)")
 		stepDur = flag.Duration("step", 10*time.Second, "with --with-control: length of the long phases")
 		short   = flag.Duration("short", 5*time.Second, "with --with-control: length of the phases around the photo")
 	)
@@ -93,14 +94,19 @@ func main() {
 		}
 		return
 	}
-	if *withCtl {
-		*seconds = 0
-	}
-	script := func(ctx context.Context, t *transport, rec *recorder) []string {
-		return runControlExperiment(ctx, t, rec, *stepDur, *short)
-	}
-	if !*withCtl {
-		script = nil
+	var script func(ctx context.Context, t *transport, rec *recorder) []string
+	switch {
+	case *withCtl && *bleDiag:
+		fmt.Fprintln(os.Stderr, "liverecv: --with-control and --ble-diag are separate runs")
+		os.Exit(2)
+	case *withCtl:
+		script = func(ctx context.Context, t *transport, rec *recorder) []string {
+			return runControlExperiment(ctx, t, rec, *stepDur, *short)
+		}
+	case *bleDiag:
+		script = func(ctx context.Context, t *transport, rec *recorder) []string {
+			return runBLEDiag(ctx, t, rec, *stepDur)
+		}
 	}
 	if err := run(*seconds, *out, *skip, *pipe, *camera, *ack, *debug, script); err != nil {
 		fmt.Fprintln(os.Stderr, "liverecv:", err)
@@ -163,7 +169,7 @@ func run(dur time.Duration, out string, skip int, pipe bool, camera string, ack 
 	}
 	var steps []string
 	if script != nil {
-		say("running the control script (Ctrl-C stops it; Wi-Fi is restored either way)...")
+		say("running the script (Ctrl-C stops it; Wi-Fi is restored either way)...")
 		steps = script(ctx, t, rec)
 	} else {
 		say("recording for %s (Ctrl-C to stop early)...", dur)
@@ -175,7 +181,7 @@ func run(dur time.Duration, out string, skip int, pipe bool, camera string, ack 
 	derr := c.Disconnect() // stops the recorder, closes the datalink, restores Wi-Fi
 	rec.summary(out)
 	if len(steps) > 0 {
-		say("control script results:")
+		say("script results:")
 		for _, s := range steps {
 			say("  %s", s)
 		}

@@ -21,6 +21,7 @@ type printer struct {
 	announced   bool
 	watch       bool // print every camera status (status --watch)
 	control     bool // a control command: print the camera's status before it
+	live        bool // live: print every status change
 	shown       bool // that status is printed
 }
 
@@ -120,6 +121,8 @@ func (p *printer) text(e osmo.Event) {
 		switch {
 		case p.watch:
 			p.line(false, "%s  %s", time.Now().Format("15:04:05"), e.Status.Summary())
+		case p.live:
+			p.line(false, "  camera: %s", e.Status.Summary())
 		case p.control && !p.shown:
 			p.shown = true
 			p.line(false, "  camera: %s", e.Status.Summary())
@@ -196,6 +199,17 @@ func (p *printer) text(e osmo.Event) {
 			note = "  " + e.Note
 		}
 		p.line(false, "  %+7.3fs %s  %s%s", e.At.Seconds(), e.Char, e.Desc, note)
+	case osmo.LiveViewStarted:
+		p.line(false, "  live view up on %s; waiting for the first picture...", e.Interface)
+	case osmo.LiveViewState:
+		p.line(false, "  picture: %s", e.State)
+	case osmo.LiveViewEnded:
+		msg := fmt.Sprintf("live view ended (%s) after %s: %d frames, %d dropped, %d lost", e.Reason,
+			e.Duration.Round(time.Second), e.Frames, e.Dropped, e.Lost)
+		if e.Err != "" {
+			msg += ": " + e.Err
+		}
+		p.line(false, "%s", msg)
 	case osmo.Note:
 		p.line(true, "  %s", e.Message)
 	case osmo.Warning:

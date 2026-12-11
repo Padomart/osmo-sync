@@ -24,6 +24,8 @@ Not affiliated with or endorsed by DJI. DJI and Osmo are trademarks of SZ DJI Te
 - **Camera control over Bluetooth.** Live status, the shutter (photo or start/stop a recording) and
   the shooting mode, without Wi-Fi: the only part of osmo-sync that changes the camera's state, behind
   an allowlist profile of its own ([safety model](#safety-model)).
+- **Live view.** The camera's preview over its Wi-Fi as H.264 (`osmo-sync live | ffplay …`), with
+  record, photo and mode switches on the same link ([live view](#live-view)).
 - **Incremental.** Files already on disk with the same name and size are skipped; interrupted downloads
   resume from a `.part` file.
 - **Both storages.** SD card and internal storage, with paging for long lists.
@@ -245,16 +247,37 @@ selectable:
 | `hyperlapse`  | works                        |
 | `supernight`  | works (low-light video)      |
 
+### Live view
+
+`osmo-sync live` shows the camera's preview: it joins the camera's Wi-Fi, as `sync` does, and writes the
+picture (H.264, 1280×720 in video modes, 960×720 in photo mode, 30 frames a second, about a fifth of a
+second behind) to stdout, for a player:
+
+```bash
+osmo-sync live | ffplay -fflags nobuffer -flags low_delay -framedrop -f h264 -
+```
+
+**This computer has no internet while it runs**, as during a sync. Messages and events go to stderr.
+While it runs, type commands and Enter: `record start`, `record stop`, `photo`, `shutter`, `mode
+<name>` (the six modes above), `stop`. They go over the Wi-Fi link instead of Bluetooth, with the same
+checks as the commands above; a photo freezes the picture for about two seconds while the camera saves
+it, a mode switch for about half a second.
+
+The live view ends on `stop`, Ctrl-C, when the player quits, after `--max` (30 minutes), or when the
+picture stops for more than a few seconds; then osmo-sync restores Wi-Fi. A recording goes on. It never
+starts on its own: only `live` (and, in the library, `StartLiveView`) starts it.
+
 ### Safety model
 
 Every frame osmo-sync sends passes an allowlist (`internal/safety`) right before it is written, under
-one of three profiles. A profile is fixed by the command, not by flags:
+one of four profiles. A profile is fixed by the command, not by flags:
 
 | profile     | used by                                                         | may send                                                                                                                                                                                      |
 | ----------- | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | read-only   | `scan`, `pair`, `list`, `pull`, `sync`, `probe`, `session`, UI Sync and Browse | the DUML frames of pairing, wake, Wi-Fi credentials, the datalink and the media list ([`docs/PROTOCOL.md`](docs/PROTOCOL.md) §8). No remote-protocol (R-SDK) frame at all |
 | status      | `status`, `status --watch`                                      | three R-SDK frames: the connection request, the answer to the camera's verdict, the status subscription                                                                                       |
 | control     | `shutter`, `record`, `photo`, `mode`, UI Camera control         | the status frames, plus exactly two templates: record start or stop, and a switch to one of the modes above. Both must be answered by the camera (cmd type `02`)                            |
+| live control | `live` (its commands), `LiveView` in the library               | the read-only frames of the datalink, plus nine exact DUML frames on it: record start, record stop, photo, and a switch to one of the six modes ([`docs/PROTOCOL.md`](docs/PROTOCOL.md) §8.2) |
 
 Each allowed frame is an exact template: command, cmd type, length and every payload byte, with this
 install's remote identity where the payload carries it. The tests change every byte of every allowed
@@ -309,6 +332,7 @@ Global flags can go before or after the command name.
 | [`record`](#status-shutter-record-photo-mode) | starts or stops a recording, over Bluetooth                        | no       |
 | [`photo`](#status-shutter-record-photo-mode)  | takes a photo, over Bluetooth                                      | no       |
 | [`mode`](#status-shutter-record-photo-mode)   | switches the shooting mode, over Bluetooth                         | no       |
+| [`live`](#live)                 | the camera's preview as H.264 on stdout; record, photo, mode on stdin     | camera's |
 | [`probe`](#probe-and-session)   | diagnostics: Bluetooth only                                               | no       |
 | [`session`](#probe-and-session) | diagnostics: the whole path up to playback mode, without downloading      | camera's |
 | [`licenses`](#licenses)         | prints the license of osmo-sync and those of the code compiled into it    | no       |
@@ -419,6 +443,17 @@ Bluetooth only; see [Camera control](#camera-control).
 | `status`                         | `--watch`     | off     | keep printing the status as it changes, until Ctrl-C  |
 | `mode`                           | `--list`      | off     | list the modes osmo-sync can select; no camera needed |
 
+### `live`
+
+See [Live view](#live-view). Video goes to stdout (never to a terminal), everything else to stderr;
+commands come on stdin, one per line.
+
+| flag          | default |                                                    |
+| ------------- | ------- | -------------------------------------------------- |
+| `--out FILE`  | stdout  | write the H.264 stream to a file instead           |
+| `--max D`     | `30m`   | end the live view after this long                  |
+| `--timeout D` | `15s`   | how long to look for the camera                    |
+
 ### `probe` and `session`
 
 Diagnostics for when something does not work; attach their `--debug` log to a report.
@@ -482,7 +517,8 @@ Durations (`D`) are written like `8s`, `90s` or `2m`.
 6. **Cleanup.** It leaves playback mode, drops the camera network and restores your Wi-Fi.
 
 [Camera control](#camera-control) takes another path: a Bluetooth link of its own on which osmo-sync
-speaks the camera's remote protocol, never alongside the Wi-Fi steps above.
+speaks the camera's remote protocol, never alongside the Wi-Fi steps above. [Live view](#live-view)
+takes steps 1–3 without playback mode: the camera then streams its preview on the datalink.
 
 The details, frame formats and constants are in [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
 
@@ -495,6 +531,10 @@ The CLI and the terminal UI are thin front ends over [`pkg/osmo`](pkg/osmo):
 - over Bluetooth only: `Status`/`WatchStatus`, and `OpenControl` for a control link that reports the
   status live and takes `Shutter`, `Record`, `Photo` and `SetMode` (also on `Client`, one link per
   command);
+- `StartLiveView` for the preview: a `LiveView` with `Frames` (H.264 access units, from a keyframe on,
+  dropped up to the next keyframe if the reader falls behind), the status, the same four commands (the
+  `Client`'s route to it while it runs), and `Stop`; `pkg/osmo/video` decodes the frames to pictures on
+  macOS (VideoToolbox);
 - `State()`, a snapshot of everything a user interface draws (camera, link, Wi-Fi, control link,
   the running operation with its phase and progress, the last known status), and a `StateChanged`
   event on every change, so a window opened mid-operation can draw from it alone;

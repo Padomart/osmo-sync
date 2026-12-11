@@ -63,7 +63,8 @@ come.
   playback mode).
 - **New events:** `live_view_started`, `live_view_state`, `live_view_ended`. `camera_status` also comes
   during a live view (from the datalink, about once a second while something changes).
-- **Frames are never events**: they have no JSON form.
+- **Frames are never events**: they have no JSON form. The `live` command writes the video to stdout
+  and its events (with `--json`, these JSON lines) to **stderr**.
 
 ### Changes with Camera control
 
@@ -266,6 +267,8 @@ that is not a core event:
 | `record`, `photo`, `mode` | CameraStatus after the command |
 | `shutter` | `action` (`take_photo`, `start_recording`, `stop_recording`: what it did), `status` (CameraStatus after it) |
 | `mode` (`--list`) | `modes` (array of mode names) |
+| `live` | `reason` (why it ended), `frames`, `dropped`, `lost` |
+| `live_record`, `live_photo`, `live_mode`, `live_shutter` | CameraStatus after a command typed during `live` |
 | `session` (every 5 s) | `playback_known`, `playback`, `storage_total`, `storage_free`, `battery` (omitted) |
 
 ## Errors

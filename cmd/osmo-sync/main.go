@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Padomart/osmo-sync/pkg/osmo"
+	"github.com/charmbracelet/x/term"
 )
 
 // globals holds flags accepted by every command, before or after its name.
@@ -81,6 +82,11 @@ type app struct {
 	// directory (--demo).
 	transport osmo.Transport
 	configDir string
+	// stdout and stdin, for a command whose data goes to stdout (live); the
+	// printer then writes to stderr.
+	stdout   io.Writer
+	stdin    io.Reader
+	stdinTTY bool
 }
 
 // client creates a core client wired to the printer; scan sets its scan timeout.
@@ -132,6 +138,8 @@ type command struct {
 	setup         func(fs *flag.FlagSet) // command-specific flags
 	// plain, instead of run, prints to stdout and needs no camera, log or events.
 	plain func(w io.Writer, args []string) error
+	// data: the command writes data to stdout; events and messages go to stderr.
+	data bool
 }
 
 var commands []*command
@@ -151,13 +159,14 @@ func usage() {
 }
 
 func main() {
-	isTTY := func(f *os.File) bool { st, _ := f.Stat(); return st != nil && st.Mode()&os.ModeCharDevice != 0 }
-	os.Exit(run(os.Args[1:], env{stdout: os.Stdout, stderr: os.Stderr, tty: isTTY(os.Stdout), ttyIn: isTTY(os.Stdin)}))
+	isTTY := func(f *os.File) bool { return term.IsTerminal(f.Fd()) } // not /dev/null, unlike ModeCharDevice
+	os.Exit(run(os.Args[1:], env{stdout: os.Stdout, stderr: os.Stderr, stdin: os.Stdin, tty: isTTY(os.Stdout), ttyIn: isTTY(os.Stdin)}))
 }
 
 // env is where a command line runs: its output streams, and in tests a fake camera.
 type env struct {
 	stdout, stderr io.Writer
+	stdin          io.Reader
 	tty            bool // stdout is a terminal
 	ttyIn          bool // stdin is a terminal
 	transport      osmo.Transport
@@ -254,7 +263,15 @@ func run(argv []string, e env) int {
 	}
 	a := &app{
 		g: g, log: log, events: make(chan osmo.Event, 64), transport: e.transport, configDir: e.configDir,
-		out: &printer{out: e.stdout, errOut: e.stderr, json: g.jsonOut, tty: e.tty},
+		out:    &printer{out: e.stdout, errOut: e.stderr, json: g.jsonOut, tty: e.tty},
+		stdout: e.stdout, stdin: e.stdin, stdinTTY: e.ttyIn,
+	}
+	if cmd.data {
+		if e.tty && !dataFlagSet(fs) {
+			fmt.Fprintf(e.stderr, "osmo-sync %s writes video to stdout: pipe it into a player (osmo-sync %s | ffplay -f h264 -) or pass --out FILE\n", name, name)
+			return 2
+		}
+		a.out.out, a.out.tty = e.stderr, false
 	}
 	printed := make(chan struct{})
 	go func() {

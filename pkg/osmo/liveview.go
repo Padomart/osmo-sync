@@ -107,7 +107,8 @@ type LiveView struct {
 	emitted       CameraStatus
 	haveEmitted   bool
 	touched       time.Time
-	modeAt        time.Time // the last mode command
+	modeAt        time.Time       // the last mode command
+	sub           chan LiveStatus // the running command's, nil otherwise
 	stats         LiveStats
 	ending        bool
 	reason        EndReason
@@ -307,6 +308,12 @@ func (v *LiveView) onFrame(f LiveFrame) {
 func (v *LiveView) onStatus(s LiveStatus) {
 	v.mu.Lock()
 	v.status, v.haveStatus = s, true
+	if v.sub != nil {
+		select {
+		case v.sub <- s:
+		default:
+		}
+	}
 	v.mu.Unlock()
 }
 

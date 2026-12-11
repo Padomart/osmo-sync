@@ -813,6 +813,9 @@ func (k *Control) Shutter(ctx context.Context) (ShutterAction, CameraStatus, err
 // Shutter opens a control link, presses the shutter (Control.Shutter) and closes
 // the link. A recording it starts goes on.
 func (c *Client) Shutter(ctx context.Context) (act ShutterAction, st CameraStatus, err error) {
+	if v := c.liveView(); v != nil {
+		return v.Shutter(ctx)
+	}
 	st, err = c.once(ctx, func(k *Control) (CameraStatus, error) {
 		var s CameraStatus
 		var e error
@@ -823,23 +826,41 @@ func (c *Client) Shutter(ctx context.Context) (act ShutterAction, st CameraStatu
 }
 
 // Record opens a control link, starts or stops a recording (Control.Record) and
-// closes the link. The recording goes on.
+// closes the link. The recording goes on. During a live view it goes over the
+// datalink instead (LiveView.Record), as do Photo, SetMode and Shutter.
 func (c *Client) Record(ctx context.Context, action RecordAction) (CameraStatus, error) {
+	if v := c.liveView(); v != nil {
+		return v.Record(ctx, action)
+	}
 	return c.once(ctx, func(k *Control) (CameraStatus, error) { return k.Record(ctx, action) })
 }
 
 // Photo opens a control link, takes a photo (Control.Photo) and closes the link.
 func (c *Client) Photo(ctx context.Context) (CameraStatus, error) {
+	if v := c.liveView(); v != nil {
+		return v.Photo(ctx)
+	}
 	return c.once(ctx, func(k *Control) (CameraStatus, error) { return k.Photo(ctx) })
 }
 
 // SetMode opens a control link, switches the mode (Control.SetMode) and closes the
 // link.
 func (c *Client) SetMode(ctx context.Context, mode CameraMode) (CameraStatus, error) {
+	if v := c.liveView(); v != nil {
+		return v.SetMode(ctx, mode)
+	}
 	if !rsdk.Switchable(uint8(mode)) {
 		return CameraStatus{}, fmt.Errorf("mode %s cannot be selected by osmo-sync", mode)
 	}
 	return c.once(ctx, func(k *Control) (CameraStatus, error) { return k.SetMode(ctx, mode) })
+}
+
+// liveView is the running live view, nil if none. While one runs, Shutter, Record,
+// Photo and SetMode go over its datalink instead of Bluetooth.
+func (c *Client) liveView() *LiveView {
+	c.smu.Lock()
+	defer c.smu.Unlock()
+	return c.live
 }
 
 // once runs fn on the open control link, if there is one, else on a link opened

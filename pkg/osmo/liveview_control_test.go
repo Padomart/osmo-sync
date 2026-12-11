@@ -1,0 +1,166 @@
+package osmo_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Padomart/osmo-sync/pkg/osmo"
+	"github.com/Padomart/osmo-sync/pkg/osmo/osmotest"
+)
+
+func startLive(t *testing.T, cam osmotest.Camera) (*osmo.Client, *osmotest.Transport, *recorder, *osmo.LiveView) {
+	t.Helper()
+	c, ft, rec := newClient(t, cam, nil)
+	v, err := c.StartLiveView(context.Background(), osmo.LiveViewOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	drain(v)
+	for end := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, ok := v.Status(); ok {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("no status")
+		}
+	}
+	t.Cleanup(func() { v.Stop(); rec.stop() })
+	return c, ft, rec, v
+}
+
+// During a live view, Client.Record, Photo, SetMode and Shutter go over the
+// datalink (no Bluetooth remote is opened), with the status checks and
+// confirmations.
+func TestLiveControlRoutes(t *testing.T) {
+	c, ft, rec, v := startLive(t, osmotest.Camera{})
+	ctx := context.Background()
+	if _, err := c.Record(ctx, osmo.RecordStop); !errors.Is(err, osmo.ErrNotRecording) {
+		t.Errorf("stop while idle: %v", err)
+	}
+	if _, err := c.Photo(ctx); !errors.Is(err, osmo.ErrWrongMode) {
+		t.Errorf("photo in video mode: %v", err)
+	}
+	st, err := c.Record(ctx, osmo.RecordStart)
+	if err != nil || !st.Recording {
+		t.Fatalf("record start: %v %+v", err, st)
+	}
+	if _, err := c.Record(ctx, osmo.RecordStart); !errors.Is(err, osmo.ErrAlreadyRecording) {
+		t.Errorf("start while recording: %v", err)
+	}
+	if _, err := c.SetMode(ctx, osmo.ModePhoto); !errors.Is(err, osmo.ErrCameraBusy) {
+		t.Errorf("mode while recording: %v", err)
+	}
+	act, st, err := c.Shutter(ctx)
+	if err != nil || act != osmo.ShutterStopRecording || st.Recording {
+		t.Fatalf("shutter: %s %v %+v", act, err, st)
+	}
+	if st, err = c.SetMode(ctx, osmo.ModeVideo); err != nil || st.Mode != osmo.ModeVideo {
+		t.Errorf("mode to the current one: %v", err)
+	}
+	if _, err := c.SetMode(ctx, osmo.ModeLive); err == nil {
+		t.Error("live-streaming mode accepted")
+	}
+	if st, err = c.SetMode(ctx, osmo.ModeTimelapse); err != nil || st.Mode != osmo.ModeTimelapse {
+		t.Fatalf("timelapse: %v %+v", err, st)
+	}
+	if st, err = v.SetMode(ctx, osmo.ModePhoto); err != nil || st.Mode != osmo.ModePhoto {
+		t.Fatalf("photo mode: %v %+v", err, st)
+	}
+	before := st.PhotosLeft
+	if st, err = c.Photo(ctx); err != nil {
+		t.Fatalf("photo: %v", err)
+	}
+	if got := strings.Join(ft.Commands(), ", "); got != "record start, record stop, mode timelapse, mode photo, photo" {
+		t.Errorf("commands: %s", got)
+	}
+	if ft.RemotesOpen() != 0 || len(ft.RemoteConnections()) != 0 {
+		t.Error("a Bluetooth remote was opened during the live view")
+	}
+	if ft.CameraStatus().PhotosLeft != before-1 {
+		t.Errorf("photos left %d, want %d", ft.CameraStatus().PhotosLeft, before-1)
+	}
+	var acked, done, failures int
+	for end := time.Now().Add(time.Second); time.Now().Before(end) && done < 6; time.Sleep(10 * time.Millisecond) {
+		acked, done, failures = 0, 0, 0
+		for _, e := range rec.events() {
+			switch e := e.(type) {
+			case osmo.ControlAcked:
+				acked++
+				if e.OpKind != osmo.OpLiveView {
+					t.Errorf("control_acked of %s", e.OpKind)
+				}
+			case osmo.ControlDone:
+				done++
+			case osmo.Failure:
+				failures++
+			}
+		}
+	}
+	if acked != 5 || done != 6 || failures != 5 { // done: 5 commands + the no-op mode
+		t.Errorf("acked %d, done %d, failures %d", acked, done, failures)
+	}
+}
+
+// A refused command is ErrNotAcked; a command whose effect never shows is
+// ErrNotConfirmed.
+func TestLiveControlRefusedAndUnconfirmed(t *testing.T) {
+	c, _, _, _ := startLive(t, osmotest.Camera{ControlRefuse: 1})
+	if _, err := c.Record(context.Background(), osmo.RecordStart); !errors.Is(err, osmo.ErrNotAcked) {
+		t.Errorf("refused: %v", err)
+	}
+	t.Cleanup(osmo.ShortenControlWaits(300 * time.Millisecond))
+	c2, _, _, _ := startLive(t, osmotest.Camera{ControlIgnored: true})
+	if _, err := c2.Record(context.Background(), osmo.RecordStart); !errors.Is(err, osmo.ErrNotConfirmed) {
+		t.Errorf("ignored: %v", err)
+	}
+}
+
+// The preview pauses while a photo is saved, longer than the lost time: the live
+// view goes stalled, not camera_lost.
+func TestLivePhotoPauseIsNotLost(t *testing.T) {
+	t.Cleanup(osmo.ShortenLiveTimers(300*time.Millisecond, 2*time.Second, time.Second, 100*time.Millisecond)) // after the live view's cleanup
+	c, _, rec, v := startLive(t, osmotest.Camera{PhotoTime: 50 * time.Millisecond, LivePhotoPause: 600 * time.Millisecond,
+		StatusEvery: 20 * time.Millisecond, Status: osmo.CameraStatus{Mode: osmo.ModePhoto, ModeCode: 5,
+			State: osmo.StateIdle, StorageFreeMB: 9000, PhotosLeft: 100}})
+	time.Sleep(100 * time.Millisecond)
+	if _, err := c.Photo(context.Background()); err != nil {
+		t.Fatalf("photo: %v", err)
+	}
+	time.Sleep(900 * time.Millisecond)
+	if v.Reason() != "" {
+		t.Fatalf("ended during the photo pause: %s %v", v.Reason(), v.Err())
+	}
+	var stalled, back bool
+	for _, e := range rec.events() {
+		if s, ok := e.(osmo.LiveViewState); ok {
+			stalled = stalled || s.State == osmo.LiveStalled
+			back = back || stalled && s.State == osmo.LiveRunning
+		}
+	}
+	if !stalled || !back {
+		t.Errorf("stalled %v, back to live %v", stalled, back)
+	}
+}
+
+// A live view that ends while the camera records says so; the recording goes on.
+func TestLiveEndWhileRecording(t *testing.T) {
+	c, ft, rec, v := startLive(t, osmotest.Camera{})
+	if _, err := c.Record(context.Background(), osmo.RecordStart); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if le, _ := liveEnded(rec); !le.Recording {
+		t.Errorf("live_view_ended %+v", le)
+	}
+	if !ft.CameraStatus().Recording || strings.Contains(strings.Join(ft.Commands(), ","), "stop") {
+		t.Error("the recording was stopped")
+	}
+	if _, err := v.Record(context.Background(), osmo.RecordStop); !errors.Is(err, osmo.ErrDatalink) {
+		t.Errorf("command after the end: %v", err)
+	}
+}

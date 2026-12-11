@@ -208,6 +208,13 @@ or after a mode change), `wifi_lost` (the datalink failed: this computer left th
 `wifi_connecting` … `datalink_opening`, `live_view_started`, then `live_view_state` and `camera_status`
 while it runs, then `wifi_restoring`, `wifi_restored`, `live_view_ended`.
 
+During a live view, record, photo, mode and shutter go over the camera's Wi-Fi datalink instead of
+Bluetooth: their `control_acked`, `control_done` and `error` events carry `op_kind` `live_view`, and the
+same checks apply (nothing is sent when the status says the command does not fit). A photo pauses the
+preview while the camera saves it (`live_view_state` `stalled`, then `live`); a mode change pauses it
+for about half a second. Only the modes `video`, `photo`, `slow_motion`, `timelapse`, `hyperlapse` and
+`supernight` can be selected then.
+
 ### Listing
 
 | type | fields | when |

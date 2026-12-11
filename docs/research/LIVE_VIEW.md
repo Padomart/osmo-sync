@@ -2,11 +2,12 @@
 
 Status: research, December 2026. Nothing here is in the product. Branch `research/live-view`.
 
-**DJI Mimo capture analysed (2026-12-11):** Mimo uses Bluetooth only to wake the camera's Wi-Fi and
-controls everything over the datalink, as single DUML requests. The six frames for record, photo and
-the video/photo/slow-motion modes are approved as a narrow profile (`safety.CheckLiveControl`,
-PROTOCOL.md §8.2); a test run on the camera with `liverecv --dl-control` comes next. See
-[DJI Mimo capture](#dji-mimo-capture-2026-12-11). (Paused 2026-12-10 until this capture; no PR before
+**Control during live view works (2026-12-11).** DJI Mimo uses Bluetooth only to wake the camera's
+Wi-Fi and controls everything over the datalink, as single DUML requests. Our own session sends the
+same frames under a narrow profile (`safety.CheckLiveControl`, PROTOCOL.md §8.2): record start and
+stop, photo, and all six modes were accepted and confirmed by the status in a test run, with the
+preview running throughout. See [DJI Mimo capture](#dji-mimo-capture-2026-12-11) and
+[Test run results](#test-run-results-2026-12-11). (Paused 2026-12-10 until this capture; no PR before
 the control part is settled.)
 
 Before merging into main (decision of 2026-12-10): the names of other protocol projects and their
@@ -649,8 +650,9 @@ camera accepts control from a session without them is what the test run settles.
 
 ### Control over the datalink: test run
 
-Approved 2026-12-11: the six frames of PROTOCOL.md §8.2 under `safety.CheckLiveControl`, and one try
-each of timelapse (`02`), hyperlapse (`0A`) and SuperNight (`28`) under `CheckLiveControlTrial`.
+Approved 2026-12-11: the six frames seen with Mimo under `safety.CheckLiveControl`, and one try each of
+timelapse (`02`), hyperlapse (`0A`) and SuperNight (`28`) under a separate trial check, each to join the
+profile only if it passed (all three did; the trial check is gone).
 `liverecv --dl-control` runs, one command at a time, each confirmed by its answer and the `0x02/0x80`
 status before the next:
 
@@ -668,7 +670,45 @@ go build -o ~/osmo-captures/liverecv ./docs/research/live-view/liverecv
 ~/osmo-captures/liverecv --dl-control --out ~/osmo-captures/dlctl1
 ```
 
-`--trial-modes=false` skips the three trial modes; `--pause` sets the wait between steps (3 s).
+`--pause` sets the wait between steps (3 s).
+
+### Test run results (2026-12-11)
+
+`liverecv --dl-control` (`~/osmo-captures/dlctl1`), camera about a metre away, in video mode at the
+start. **Every step was accepted and confirmed (known):**
+
+| step | answer `00` after | status confirmed after |
+|---|---|---|
+| record start | 366 ms | 774 ms (`starting` at 553 ms, then `recording`) |
+| record stop (a 5 s clip) | 14 ms | 1.41 s (`stopping`, @2 `88`, then idle) |
+| mode photo | 482 ms | 534 ms |
+| photo | 16 ms | 36 ms (capturing, photos left 2651 → 2650) |
+| mode video | 420 ms | 528 ms |
+| mode slow motion | 352 ms | 572 ms |
+| mode video | 449 ms | 628 ms |
+| mode timelapse | 596 ms | 623 ms |
+| mode video | 414 ms | 433 ms |
+| mode hyperlapse | 341 ms | 404 ms |
+| mode video | 543 ms | 866 ms |
+| mode SuperNight | 341 ms | 506 ms |
+| mode video | 453 ms | 568 ms |
+
+No command needed a second copy. So the camera accepts control from a session without Mimo's extra
+traffic (no `0x07/0xBA`, beats, polling or capability queries): registration as osmo-sync does it is
+enough. All three trial modes joined the profile.
+
+The preview, over 59 s: 1537 complete frames, none incomplete; 30 fps between commands. At each mode
+change it paused 0.4–0.8 s and a new SPS came when the picture format changed (960×720 in photo mode,
+1280×720 otherwise, level 3.1 or 3.2 by mode). After the photo it paused **2.1 s**, exactly while the
+camera reported @2 = `84` (saving a photo): a "camera lost" timeout of 3 s is close to that, so the
+live view should not count a pause as a stall while @2 shows the camera saving. Recording time left in
+the status follows the mode (1934 s video, 1240 s slow motion, 1061 s timelapse, 2156 s SuperNight).
+
+Open: during the recording the preview fell from about 2.3 to 0.14 Mbit/s (P-frames 9.7 KB → 0.6 KB,
+still 30 fps). The lens saw darkness for the whole run (average luma 17, the black level), so this may
+be only how a black picture compresses with recording's noise reduction; Mimo's preview held 3–4.5
+Mbit/s while recording a lit scene. To check with a lit scene before relying on the preview while
+recording.
 
 ### Named status messages (`0x00/0x99`)
 
@@ -717,7 +757,8 @@ inferred from `03` = 30 and `06` = 60); in slow motion only `10`/`07`, `2d`/`07`
 
 - **Control during live view:** no second Bluetooth connection is possible during the session (runs
   1 and 2, [Control during live view](#control-during-live-view-2026-12-10)); option B (control over
-  the datalink) is confirmed by the DJI Mimo capture; the test run of our own frames is next.
+  the datalink) works: record, photo and all six modes from our own session (test run of
+  2026-12-11). Open: the preview's quality while recording (lit scene).
 - **DJI Mimo latency baseline** (skipped for now, decision of 2026-12-10).
 - **Behaviour at distance or through a wall** (skipped for now, decision of 2026-12-10).
 - How the preview reacts to mode and resolution changes (new SPS, aspect ratio).
@@ -1042,7 +1083,7 @@ never talks to a camera.
 time, default 10 s), `--out` (folder), `--skip` (bytes dropped per `0x02` datagram in `stream.bin`,
 default 8), `--pipe` (complete H.264 frames to stdout, from the first IDR on, without SEI and the `0xff` NAL),
 `--pipe-raw` (with `--pipe`: frames exactly as received), `--ack` (receive slice between ACKs, default
-30 ms), `--dl-control` (the control test, with `--trial-modes` and `--pause`), `--camera`, `--debug` (the osmo-sync hex-dump log; large, since every `0x02` datagram is
+30 ms), `--dl-control` (the control test, with `--pause`), `--camera`, `--debug` (the osmo-sync hex-dump log; large, since every `0x02` datagram is
 dumped) and `--replay <capture.pcap>` (no camera: rerun a capture through the recorder). Output:
 `capture.pcap`, `stream.bin` (raw payloads), `stream.h264` (reassembled frames), `frames.csv` (per
 frame: id, fragments, bytes, first and last arrival in ms, IDR) and `rate.csv`. It takes the camera

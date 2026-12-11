@@ -85,7 +85,6 @@ func main() {
 		stepDur = flag.Duration("step", 10*time.Second, "with --with-control: length of the long phases")
 		short   = flag.Duration("short", 5*time.Second, "with --with-control: length of the phases around the photo")
 		dlCtl   = flag.Bool("dl-control", false, "run the control-over-the-datalink test (LIVE_VIEW.md): record, photo, modes, under safety.CheckLiveControl")
-		trial   = flag.Bool("trial-modes", true, "with --dl-control: also try timelapse, hyperlapse and SuperNight, one each")
 		pause   = flag.Duration("pause", 3*time.Second, "with --dl-control: wait between steps")
 	)
 	flag.Parse()
@@ -104,7 +103,7 @@ func main() {
 		os.Exit(2)
 	case *dlCtl:
 		script = func(ctx context.Context, t *transport, rec *recorder) []string {
-			return runDLControl(ctx, t, rec, *pause, *trial)
+			return runDLControl(ctx, t, rec, *pause)
 		}
 	case *withCtl:
 		script = func(ctx context.Context, t *transport, rec *recorder) []string {

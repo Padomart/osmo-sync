@@ -89,7 +89,7 @@ func runAgainst(t *testing.T, refuse ...uint8) ([]string, []string) {
 			time.Sleep(50 * time.Millisecond)
 		}
 	}()
-	steps := runDLControl(ctx, tr, rec, 100*time.Millisecond, true)
+	steps := runDLControl(ctx, tr, rec, 100*time.Millisecond)
 	stop()
 	<-loopDone
 	s.T.Close()

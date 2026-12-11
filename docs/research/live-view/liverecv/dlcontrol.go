@@ -6,8 +6,7 @@ package main
 // 0x02/0x80 status push.
 //
 // Every control frame goes through datalink.Transport.SendLiveControl, which checks
-// it with safety.CheckLiveControl (or CheckLiveControlTrial for the trial modes:
-// timelapse, hyperlapse, SuperNight). Nothing else new is sent: the session is the
+// it with safety.CheckLiveControl. Nothing else new is sent: the session is the
 // same as a plain liverecv run (registration, ACKs, presence beat). The script stops
 // at the first answer that is not 00, the first missing answer, the first status that
 // does not confirm, or a stalled stream; then it stops a recording it started and
@@ -193,7 +192,7 @@ func (e *dlExp) phase(name string, d time.Duration) error {
 // send sends one control frame and waits up to 5 s for its answer. With resend, a
 // frame not answered within 1.5 s goes out once more with the same DUML seq (never
 // for the photo). It returns the answer's first byte.
-func (e *dlExp) send(ctx context.Context, id, arg uint8, trial, resend bool) (uint8, time.Duration, error) {
+func (e *dlExp) send(ctx context.Context, id, arg uint8, resend bool) (uint8, time.Duration, error) {
 	for drained := false; !drained; { // drop stale answers
 		select {
 		case <-e.d.answers:
@@ -207,7 +206,7 @@ func (e *dlExp) send(ctx context.Context, id, arg uint8, trial, resend bool) (ui
 	}
 	f := duml.Frame{Receiver: duml.AddrCamera, Flags: duml.FlagRequest, CmdSet: 0x02, CmdID: id, Payload: []byte{arg}}
 	t0 := time.Now()
-	raw, err := s.T.SendLiveControl(f, trial)
+	raw, err := s.T.SendLiveControl(f)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -230,7 +229,7 @@ func (e *dlExp) send(ctx context.Context, id, arg uint8, trial, resend bool) (ui
 			return a.payload[0], a.at.Sub(t0), nil
 		case <-retry:
 			retry = nil
-			if err := s.T.ResendLiveControl(raw, trial); err != nil {
+			if err := s.T.ResendLiveControl(raw); err != nil {
 				return 0, 0, err
 			}
 			say("no answer after 1.5 s: resent %s (same DUML seq)", hex.EncodeToString(raw))
@@ -243,10 +242,10 @@ func (e *dlExp) send(ctx context.Context, id, arg uint8, trial, resend bool) (ui
 }
 
 // step sends a command and waits up to within for the status to satisfy want.
-func (e *dlExp) step(name string, id, arg uint8, trial, resend bool, within time.Duration, want func(camStatus) bool) error {
+func (e *dlExp) step(name string, id, arg uint8, resend bool, within time.Duration, want func(camStatus) bool) error {
 	e.rec.mark(name)
 	t0 := time.Now()
-	ret, took, err := e.send(e.ctx, id, arg, trial, resend)
+	ret, took, err := e.send(e.ctx, id, arg, resend)
 	if err != nil {
 		e.result("%s: %v", name, err)
 		return err
@@ -269,15 +268,15 @@ func (e *dlExp) step(name string, id, arg uint8, trial, resend bool, within time
 	return nil
 }
 
-func (e *dlExp) mode(m uint8, trial bool) error {
-	return e.step("mode-"+modeName(m), dlMode, m, trial, true, 8*time.Second, func(s camStatus) bool { return s.mode == m })
+func (e *dlExp) mode(m uint8) error {
+	return e.step("mode-"+modeName(m), dlMode, m, true, 8*time.Second, func(s camStatus) bool { return s.mode == m })
 }
 
 // dlLong is the length of the preview phases and of the recording; tests shorten it.
 var dlLong = 5 * time.Second
 
 // runDLControl is the script. pause is the wait between steps.
-func runDLControl(ctx context.Context, t *transport, rec *recorder, pause time.Duration, trialModes bool) []string {
+func runDLControl(ctx context.Context, t *transport, rec *recorder, pause time.Duration) []string {
 	e := &dlExp{ctx: ctx, t: t, rec: rec, d: t.dl}
 	recStarted, recStopped := false, false
 	leftVideo := false
@@ -288,11 +287,11 @@ func runDLControl(ctx context.Context, t *transport, rec *recorder, pause time.D
 		defer cancel()
 		e.ctx = cctx
 		if recStarted && !recStopped {
-			ret, _, err := e.send(cctx, dlRecord, 0x00, false, true)
+			ret, _, err := e.send(cctx, dlRecord, 0x00, true)
 			e.result("cleanup: record stop: answer %02x, err %v", ret, err)
 		}
 		if st, ok := e.d.status(); leftVideo && ok && st.mode != modeVideo && !st.recording() && !st.capturing() {
-			ret, _, err := e.send(cctx, dlMode, modeVideo, false, true)
+			ret, _, err := e.send(cctx, dlMode, modeVideo, true)
 			e.result("cleanup: mode video: answer %02x, err %v", ret, err)
 		}
 		e.rec.mark("done")
@@ -320,20 +319,20 @@ func runDLControl(ctx context.Context, t *transport, rec *recorder, pause time.D
 	}
 	if st, _ := e.d.status(); st.mode != modeVideo {
 		leftVideo = true
-		if e.mode(modeVideo, false) != nil {
+		if e.mode(modeVideo) != nil {
 			return e.steps
 		}
 	}
 
 	// Record: start, 5 s, stop.
 	recStarted = true
-	if e.step("record-start", dlRecord, 0x01, false, true, 6*time.Second, func(s camStatus) bool { return s.state&0xC0 == 0x80 }) != nil {
+	if e.step("record-start", dlRecord, 0x01, true, 6*time.Second, func(s camStatus) bool { return s.state&0xC0 == 0x80 }) != nil {
 		return e.steps
 	}
 	if e.phase("recording", dlLong) != nil {
 		return e.steps
 	}
-	if e.step("record-stop", dlRecord, 0x00, false, true, 8*time.Second, func(s camStatus) bool { return !s.recording() }) != nil {
+	if e.step("record-stop", dlRecord, 0x00, true, 8*time.Second, func(s camStatus) bool { return !s.recording() }) != nil {
 		return e.steps
 	}
 	recStopped = true
@@ -343,7 +342,7 @@ func runDLControl(ctx context.Context, t *transport, rec *recorder, pause time.D
 
 	// Photo mode, one photo, back to video.
 	leftVideo = true
-	if e.mode(modePhoto, false) != nil || e.phase("photo-mode", pause) != nil {
+	if e.mode(modePhoto) != nil || e.phase("photo-mode", pause) != nil {
 		return e.steps
 	}
 	st, _ = e.d.status()
@@ -353,7 +352,7 @@ func runDLControl(ctx context.Context, t *transport, rec *recorder, pause time.D
 	}
 	before := st.photosLeft
 	seen := false
-	if e.step("photo", dlShoot, 0x01, false, false, 5*time.Second, func(s camStatus) bool {
+	if e.step("photo", dlShoot, 0x01, false, 5*time.Second, func(s camStatus) bool {
 		seen = seen || s.capturing()
 		return seen || s.photosLeft != before
 	}) != nil {
@@ -362,27 +361,17 @@ func runDLControl(ctx context.Context, t *transport, rec *recorder, pause time.D
 	if e.phase("after-photo", pause) != nil {
 		return e.steps
 	}
-	if e.mode(modeVideo, false) != nil || e.phase("video", pause) != nil {
+	if e.mode(modeVideo) != nil || e.phase("video", pause) != nil {
 		return e.steps
 	}
 
-	// Slow motion, approved and seen with Mimo.
-	if e.mode(modeSlowMotion, false) != nil || e.phase("slow-motion", pause) != nil {
-		return e.steps
-	}
-	if e.mode(modeVideo, false) != nil || e.phase("video", pause) != nil {
-		return e.steps
-	}
-
-	// The trial modes: each once, then back to video; stop at the first failure.
-	if trialModes {
-		for _, m := range []uint8{modeTimelapse, modeHyperlapse, modeSuperNight} {
-			if e.mode(m, true) != nil || e.phase(modeName(m), pause) != nil {
-				return e.steps
-			}
-			if e.mode(modeVideo, false) != nil || e.phase("video", pause) != nil {
-				return e.steps
-			}
+	// The other modes, each once, then back to video; stop at the first failure.
+	for _, m := range []uint8{modeSlowMotion, modeTimelapse, modeHyperlapse, modeSuperNight} {
+		if e.mode(m) != nil || e.phase(modeName(m), pause) != nil {
+			return e.steps
+		}
+		if e.mode(modeVideo) != nil || e.phase("video", pause) != nil {
+			return e.steps
 		}
 	}
 	leftVideo = false

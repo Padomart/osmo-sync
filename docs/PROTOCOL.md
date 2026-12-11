@@ -712,13 +712,20 @@ is wrapped in the usual type-`0x05` datalink packet with its routing header (§4
 | mode video | `e1 01` | `55 0e 04 66 02 01 01 fd 40 02 e1 01 00 60` |
 | mode photo | `e1 05` | `55 0e 04 66 02 01 0b fc 40 02 e1 05 6e 04` |
 | mode slow motion | `e1 00` | `55 0e 04 66 02 01 87 fd 40 02 e1 00 d1 6c` |
+| mode timelapse | `e1 02` | (ours) `55 0e 04 66 02 01 1f a0 40 02 e1 02 9f 20` |
+| mode hyperlapse | `e1 0a` | (ours) `55 0e 04 66 02 01 26 a0 40 02 e1 0a 74 4e` |
+| mode SuperNight | `e1 28` | (ours) `55 0e 04 66 02 01 2d a0 40 02 e1 28 41 61` |
 
 The record argument is `01` start, `00` stop (the other way round from R-SDK, §10.7). The mode codes are
-those of §10.5. Timelapse `02`, hyperlapse `0A` and SuperNight `28` pass only `CheckLiveControlTrial`,
-which the research tool `liverecv` uses for one test of each; each joins the table once it is verified.
+those of §10.5, the same six the R-SDK control profile allows. DJI Mimo was not seen selecting the last
+three; the frames shown for them are osmo-sync's own. All nine were verified on the A5P: each answered `00`
+and the status confirmed it.
 
-The camera answers each command with flags `c0` and payload `00` when it accepts it (0.3–0.5 s for record
-and mode, about 10 ms for a photo). A command may be sent again with the same DUML seq when the answer is
+The camera answers each command with flags `c0` and payload `00` when it accepts it (0.3–0.6 s for record
+start and mode, about 15 ms for record stop and a photo). The status confirms a mode within about 0.6 s,
+recording within 0.8 s, the end of a recording within 1.5 s and a photo at once. The preview keeps
+running; it pauses about 0.5 s at a mode change and about 2 s while a photo is saved (@2 = `84`), and
+in photo mode it is 960×720. A command may be sent again with the same DUML seq when the answer is
 late, as DJI Mimo does; the camera answers each copy. The photo command is never sent twice.
 
 The result shows in the `0x02/0x80` push (§4.7), which the camera sends at about 10 Hz on every datalink
@@ -734,7 +741,7 @@ session:
 | @57 | the mode (§10.5) |
 
 `02/18` (video resolution and frame rate), `02/8E` (parameters) and every other command stay refused.
-`internal/safety/livecontrol_test.go` pins the six frames above, changes every field to every value and
+`internal/safety/livecontrol_test.go` pins the nine frames above, changes every field to every value and
 checks that only the listed commands pass.
 
 ---

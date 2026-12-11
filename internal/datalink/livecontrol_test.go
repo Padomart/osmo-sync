@@ -32,24 +32,24 @@ func TestSendLiveControl(t *testing.T) {
 		t.Fatalf("register: %v %v", ok, err)
 	}
 
-	start, err := s.T.SendLiveControl(liveCmd(0x02, 0x01), false)
+	start, err := s.T.SendLiveControl(liveCmd(0x02, 0x01))
 	if err != nil {
 		t.Fatalf("record start: %v", err)
 	}
 	if err := s.T.SendDUML(liveCmd(0x02, 0x01)); !errors.Is(err, safety.ErrBlocked) {
 		t.Errorf("record start through SendDUML (Policy): err = %v, want ErrBlocked", err)
 	}
-	if _, err := s.T.SendLiveControl(liveCmd(0xE1, 0x0A), false); !errors.Is(err, safety.ErrBlocked) {
-		t.Errorf("hyperlapse without trial: err = %v, want ErrBlocked", err)
+	if _, err := s.T.SendLiveControl(liveCmd(0xE1, 0x1A)); !errors.Is(err, safety.ErrBlocked) {
+		t.Errorf("mode live streaming (1a): err = %v, want ErrBlocked", err)
 	}
 	if _, err := s.T.SendLiveControl(duml.Frame{Receiver: duml.AddrCamera, Flags: duml.FlagRequest,
-		CmdSet: 0x02, CmdID: 0x18, Payload: []byte{0x10, 0x06, 0, 0, 0}}, true); !errors.Is(err, safety.ErrBlocked) {
-		t.Errorf("video format even with trial: err = %v, want ErrBlocked", err)
+		CmdSet: 0x02, CmdID: 0x18, Payload: []byte{0x10, 0x06, 0, 0, 0}}); !errors.Is(err, safety.ErrBlocked) {
+		t.Errorf("video format: err = %v, want ErrBlocked", err)
 	}
-	if _, err := s.T.SendLiveControl(liveCmd(0xE1, 0x0A), true); err != nil {
-		t.Errorf("hyperlapse with trial: %v", err)
+	if _, err := s.T.SendLiveControl(liveCmd(0xE1, 0x0A)); err != nil {
+		t.Errorf("hyperlapse: %v", err)
 	}
-	if err := s.T.ResendLiveControl(start, false); err != nil {
+	if err := s.T.ResendLiveControl(start); err != nil {
 		t.Errorf("resend: %v", err)
 	}
 	time.Sleep(200 * time.Millisecond)

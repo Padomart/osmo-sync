@@ -19,10 +19,13 @@ Research-branch only: delete this file before the PR into main.
 Captures and analysis scripts stay outside the repository: `~/osmo-captures/mimo1/` (with
 `analysis/`), decrypt check `~/osmo-captures/check-capture.py`.
 
+The `liverecv --dl-control` run (2026-12-11, `~/osmo-captures/dlctl1`) passed every step: record,
+photo and all six modes are in the profile (LIVE_VIEW.md, "Test run results").
+
 ## Waiting on the user
 
-1. Live view: the `liverecv --dl-control` run on the camera (LIVE_VIEW.md, "Control over the
-   datalink: test run"), output in `~/osmo-captures/dlctl1`.
+1. Live view, optional: a short run with a lit scene, to see whether the preview really drops to
+   ~0.14 Mbit/s while recording (the test run looked at darkness).
 2. Live view, later: `0x07/0xBA` (named status pushes, parked as the candidate for reading the video
    parameters) is decided together with `02/18` (resolution and frame rate) and a narrow CLAUDE.md
    rule change; not now (decision of 2026-12-11).
@@ -31,11 +34,9 @@ Captures and analysis scripts stay outside the repository: `~/osmo-captures/mimo
 
 ## Next steps
 
-1. After the test run: promote each trial mode that passed (timelapse `02`, hyperlapse `0A`,
-   SuperNight `28`) from `liveTrialModes` to `liveModes`, drop the rest and `CheckLiveControlTrial`
-   once nothing is on trial; update PROTOCOL.md §8.2 and the tests.
-2. Finish "Proposed API" (control part: `LiveView.Record`, `Photo`, `SetMode`, status from
-   `0x02/0x80`). Then: strip other projects' names from LIVE_VIEW.md (sources stay on this branch),
+1. Finish "Proposed API" (control part: `LiveView.Record`, `Photo`, `SetMode`, status from
+   `0x02/0x80`; no stall while @2 = `84`, a photo being saved).
+2. Then: strip other projects' names from LIVE_VIEW.md (sources stay on this branch),
    THIRD_PARTY_LICENSES for anything from djictl, delete this file, PR into main with a light
    independent review (sonnet, effort medium, reviewer gets a `git archive`), squash-merge, no release.
 3. Windows: analyse the log, swap in the anonymized fixture, push, watch CI, PR, release v0.3.1 only

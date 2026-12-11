@@ -57,7 +57,7 @@ type Camera struct {
 }
 
 // AllowLiveControl makes the fake also accept the live-view control frames
-// (safety.CheckLiveControlTrial) besides what Policy allows. Off by default: every
+// (safety.CheckLiveControl) besides what Policy allows. Off by default: every
 // other test still fails on a control frame.
 //
 // With it the fake also acts the commands out in its 0x02/0x80 push: recording
@@ -217,7 +217,7 @@ func (c *Camera) serve() {
 				c.mu.Lock()
 				live := c.liveCtl
 				c.mu.Unlock()
-				if !live || safety.CheckLiveControlTrial(pkt[datalink.HeaderLen+datalink.RoutingLen:]) != nil {
+				if !live || safety.CheckLiveControl(pkt[datalink.HeaderLen+datalink.RoutingLen:]) != nil {
 					c.t.Errorf("dltest: camera received a refused frame: %v", err)
 				}
 			}

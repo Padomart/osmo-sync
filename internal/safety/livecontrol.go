@@ -18,7 +18,8 @@ import (
 //
 // app (02) to camera (01), flags 40 (request, answer wanted), cmd set 02; only the
 // DUML seq SS SS and the CRC16 CC CC vary. The templates are the frames DJI Mimo sends
-// for these actions (pinned in livecontrol_test.go).
+// for these actions, and the same template for the three modes Mimo was not seen to
+// select (pinned in livecontrol_test.go).
 
 // liveControlLen is the size of every allowed frame: 13 bytes of overhead, 1 argument.
 const liveControlLen = duml.Overhead + 1
@@ -30,24 +31,17 @@ const (
 	liveCmdMode   = 0xE1 // arg: the mode code (docs/PROTOCOL.md §10.5)
 )
 
-// liveModes are the modes a live-view mode switch may select: video, photo and slow
-// motion, each verified with DJI Mimo over the datalink.
-var liveModes = map[uint8]string{0x01: "video", 0x05: "photo", 0x00: "slow motion"}
-
-// liveTrialModes are switched to only by CheckLiveControlTrial: timelapse, hyperlapse
-// and SuperNight, approved for one test run each. A mode that passes moves to
-// liveModes; one that fails is removed. Research only (liverecv --dl-control).
-var liveTrialModes = map[uint8]string{0x02: "timelapse", 0x0A: "hyperlapse", 0x28: "SuperNight"}
+// liveModes are the modes a live-view mode switch may select, the same six as the
+// R-SDK control profile (docs/PROTOCOL.md §8.1). Video, photo and slow motion were seen with DJI Mimo;
+// all six were verified on the A5P with liverecv --dl-control (2026-12-11).
+var liveModes = map[uint8]string{
+	0x01: "video", 0x05: "photo", 0x00: "slow motion",
+	0x02: "timelapse", 0x0A: "hyperlapse", 0x28: "SuperNight",
+}
 
 // CheckLiveControl decodes raw as exactly one DUML frame and decides whether the
 // live-view session may send it on the datalink.
-func CheckLiveControl(raw []byte) error { return checkLiveControl(raw, false) }
-
-// CheckLiveControlTrial is CheckLiveControl plus the mode switches still under test
-// (liveTrialModes). Only liverecv's --dl-control test calls it.
-func CheckLiveControlTrial(raw []byte) error { return checkLiveControl(raw, true) }
-
-func checkLiveControl(raw []byte, trial bool) error {
+func CheckLiveControl(raw []byte) error {
 	f, err := duml.Decode(raw)
 	if err != nil {
 		return fmt.Errorf("%w live control: not a single valid DUML frame: %v", ErrBlocked, err)
@@ -79,9 +73,6 @@ func checkLiveControl(raw []byte, trial bool) error {
 		}
 	case liveCmdMode:
 		if _, ok := liveModes[arg]; ok {
-			return nil
-		}
-		if _, ok := liveTrialModes[arg]; ok && trial {
 			return nil
 		}
 		return block("mode %02x may not be selected", arg)

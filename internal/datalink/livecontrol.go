@@ -6,11 +6,11 @@ import (
 )
 
 // SendLiveControl stamps f with our DUML seq and sends it as a type-0x05 command,
-// like SendDUML, but checked by the live-view control profile (safety.CheckLiveControl,
-// or CheckLiveControlTrial when trial is set) instead of the transport's Policy.
+// like SendDUML, but checked by the live-view control profile (safety.CheckLiveControl)
+// instead of the transport's Policy.
 // Only the live-view session calls it. It returns the frame as sent, for
 // ResendLiveControl.
-func (t *Transport) SendLiveControl(f duml.Frame, trial bool) ([]byte, error) {
+func (t *Transport) SendLiveControl(f duml.Frame) ([]byte, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	f.Sender = duml.AddrApp
@@ -19,7 +19,7 @@ func (t *Transport) SendLiveControl(f duml.Frame, trial bool) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := t.sendLiveControl(raw, trial); err != nil {
+	if err := t.sendLiveControl(raw); err != nil {
 		return nil, err
 	}
 	t.dumlSeq++
@@ -30,19 +30,15 @@ func (t *Transport) SendLiveControl(f duml.Frame, trial bool) ([]byte, error) {
 // (the camera answers each copy; DJI Mimo resends the same way when an answer is
 // late) and a new datalink seq. It is checked again. Never used for the photo
 // command: a second copy could take a second photo.
-func (t *Transport) ResendLiveControl(raw []byte, trial bool) error {
+func (t *Transport) ResendLiveControl(raw []byte) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.sendLiveControl(raw, trial)
+	return t.sendLiveControl(raw)
 }
 
 // sendLiveControl checks raw and writes it; the caller holds mu.
-func (t *Transport) sendLiveControl(raw []byte, trial bool) error {
-	check := safety.CheckLiveControl
-	if trial {
-		check = safety.CheckLiveControlTrial
-	}
-	if err := check(raw); err != nil {
+func (t *Transport) sendLiveControl(raw []byte) error {
+	if err := safety.CheckLiveControl(raw); err != nil {
 		t.log.Eventf("BLOCKED %v", err)
 		return err
 	}

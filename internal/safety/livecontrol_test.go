@@ -20,14 +20,26 @@ var mimoLiveControl = map[string]string{
 	"mode slow motion": "550e046602 0187fd 4002 e100 d16c",
 }
 
-func TestLiveControlAllowsMimoFrames(t *testing.T) {
-	for name, h := range mimoLiveControl {
+// The three modes Mimo was not seen to select, as liverecv --dl-control sent them on
+// 2026-12-11 (each answered 00 and confirmed by the status).
+var ownLiveControl = map[string]string{
+	"mode timelapse":  "550e046602 011fa0 4002 e102 9f20",
+	"mode hyperlapse": "550e046602 0126a0 4002 e10a 744e",
+	"mode SuperNight": "550e046602 012da0 4002 e128 4161",
+}
+
+func TestLiveControlAllowsVerifiedFrames(t *testing.T) {
+	all := map[string]string{}
+	for k, v := range mimoLiveControl {
+		all[k] = v
+	}
+	for k, v := range ownLiveControl {
+		all[k] = v
+	}
+	for name, h := range all {
 		raw := hexb(t, strings.ReplaceAll(h, " ", ""))
 		if err := CheckLiveControl(raw); err != nil {
 			t.Errorf("%s: %v", name, err)
-		}
-		if err := CheckLiveControlTrial(raw); err != nil {
-			t.Errorf("%s (trial): %v", name, err)
 		}
 		// The media path's Policy stays as it was: it refuses every one of them.
 		for _, p := range []Policy{{}, {Keepalive: true, SyncTime: true}} {
@@ -43,24 +55,11 @@ func TestLiveControlAllowsMimoFrames(t *testing.T) {
 // Any DUML seq is fine: it is the one field (with the CRC16) the profile lets vary.
 func TestLiveControlAnySeq(t *testing.T) {
 	for _, seq := range []uint16{0, 1, 0xA000, 0xFFFF} {
-		for _, c := range []struct{ id, arg uint8 }{{0x02, 1}, {0x02, 0}, {0x01, 1}, {0xE1, 1}, {0xE1, 5}, {0xE1, 0}} {
+		for _, c := range []struct{ id, arg uint8 }{{0x02, 1}, {0x02, 0}, {0x01, 1}, {0xE1, 1}, {0xE1, 5}, {0xE1, 0}, {0xE1, 2}, {0xE1, 0x0A}, {0xE1, 0x28}} {
 			raw := liveFrame(seq, c.id, c.arg)
 			if err := CheckLiveControl(raw); err != nil {
 				t.Errorf("seq %04x %02x/%02x: %v", seq, c.id, c.arg, err)
 			}
-		}
-	}
-}
-
-// Timelapse, hyperlapse and SuperNight pass only the trial check.
-func TestLiveControlTrialModes(t *testing.T) {
-	for _, m := range []uint8{0x02, 0x0A, 0x28} {
-		raw := liveFrame(0x1234, 0xE1, m)
-		if err := CheckLiveControl(raw); !errors.Is(err, ErrBlocked) {
-			t.Errorf("mode %02x: CheckLiveControl err = %v, want ErrBlocked", m, err)
-		}
-		if err := CheckLiveControlTrial(raw); err != nil {
-			t.Errorf("mode %02x: CheckLiveControlTrial: %v", m, err)
 		}
 	}
 }
@@ -104,10 +103,7 @@ func TestLiveControlRefused(t *testing.T) {
 	}
 	for name, raw := range cases {
 		if err := CheckLiveControl(raw); !errors.Is(err, ErrBlocked) {
-			t.Errorf("%s: CheckLiveControl err = %v, want ErrBlocked", name, err)
-		}
-		if err := CheckLiveControlTrial(raw); !errors.Is(err, ErrBlocked) {
-			t.Errorf("%s: CheckLiveControlTrial err = %v, want ErrBlocked", name, err)
+			t.Errorf("%s: err = %v, want ErrBlocked", name, err)
 		}
 	}
 }
@@ -121,7 +117,7 @@ func liveFrame(seq uint16, id, arg uint8) []byte {
 // pass, from the app to the camera, as requests. (Length and CRCs are covered by
 // TestLiveControlRefused; the seq may take any value.)
 func TestLiveControlEveryFieldValue(t *testing.T) {
-	allowed := func(trial bool, snd, rcv, flags, set, id, arg uint8) bool {
+	allowed := func(snd, rcv, flags, set, id, arg uint8) bool {
 		if snd != duml.AddrApp || rcv != duml.AddrCamera || flags != duml.FlagRequest || set != 0x02 {
 			return false
 		}
@@ -131,7 +127,7 @@ func TestLiveControlEveryFieldValue(t *testing.T) {
 		case 0x01:
 			return arg == 0x01
 		case 0xE1:
-			return arg == 0x01 || arg == 0x05 || arg == 0x00 || (trial && (arg == 0x02 || arg == 0x0A || arg == 0x28))
+			return arg == 0x01 || arg == 0x05 || arg == 0x00 || arg == 0x02 || arg == 0x0A || arg == 0x28
 		}
 		return false
 	}
@@ -146,11 +142,9 @@ func TestLiveControlEveryFieldValue(t *testing.T) {
 					y[4] = id
 				}
 				raw := duml.Frame{Sender: y[0], Receiver: y[1], Seq: 0x4242, Flags: y[2], CmdSet: y[3], CmdID: y[4], Payload: []byte{y[5]}}.MustEncode()
-				for _, trial := range []bool{false, true} {
-					err := checkLiveControl(raw, trial)
-					if want := allowed(trial, y[0], y[1], y[2], y[3], y[4], y[5]); (err == nil) != want {
-						t.Errorf("trial=%v %x: err = %v, want allowed=%v", trial, raw, err, want)
-					}
+				err := CheckLiveControl(raw)
+				if want := allowed(y[0], y[1], y[2], y[3], y[4], y[5]); (err == nil) != want {
+					t.Errorf("%x: err = %v, want allowed=%v", raw, err, want)
 				}
 			}
 		}

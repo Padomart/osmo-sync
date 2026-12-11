@@ -52,6 +52,11 @@ func TestSendLiveControl(t *testing.T) {
 	if err := s.T.ResendLiveControl(start); err != nil {
 		t.Errorf("resend: %v", err)
 	}
+	photo := duml.Frame{Sender: duml.AddrApp, Receiver: duml.AddrCamera, Seq: 7, Flags: duml.FlagRequest,
+		CmdSet: 0x02, CmdID: 0x01, Payload: []byte{0x01}}.MustEncode()
+	if err := s.T.ResendLiveControl(photo); !errors.Is(err, datalink.ErrNoPhotoResend) {
+		t.Errorf("photo resend: err = %v, want ErrNoPhotoResend", err)
+	}
 	time.Sleep(200 * time.Millisecond)
 	s.T.Close()
 

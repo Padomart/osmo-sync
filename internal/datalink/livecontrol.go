@@ -1,6 +1,8 @@
 package datalink
 
 import (
+	"errors"
+
 	"github.com/Padomart/osmo-sync/internal/duml"
 	"github.com/Padomart/osmo-sync/internal/safety"
 )
@@ -28,13 +30,19 @@ func (t *Transport) SendLiveControl(f duml.Frame) ([]byte, error) {
 
 // ResendLiveControl sends a frame SendLiveControl sent again, with the same DUML seq
 // (the camera answers each copy; DJI Mimo resends the same way when an answer is
-// late) and a new datalink seq. It is checked again. Never used for the photo
-// command: a second copy could take a second photo.
+// late) and a new datalink seq. It is checked again. It refuses the photo command:
+// a second copy could take a second photo.
 func (t *Transport) ResendLiveControl(raw []byte) error {
+	if len(raw) > 10 && raw[9] == 0x02 && raw[10] == 0x01 {
+		return ErrNoPhotoResend
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.sendLiveControl(raw)
 }
+
+// ErrNoPhotoResend is ResendLiveControl's answer for the photo command.
+var ErrNoPhotoResend = errors.New("datalink: the photo command is never sent twice")
 
 // sendLiveControl checks raw and writes it; the caller holds mu.
 func (t *Transport) sendLiveControl(raw []byte) error {

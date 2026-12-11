@@ -178,7 +178,10 @@ func (t *Transport) liveStatus() osmo.LiveStatus {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	st := t.status
-	st.ModeName, st.ModeParams, st.Overheat, st.Asleep = "", "", 0, false
+	st.ModeName, st.ModeParams, st.Overheat, st.Asleep = "", "", 0, false // not in 0x02/0x80
+	if st.StorageTotalMB == 0 {
+		st.StorageTotalMB = 128000 // 0x02/0x80 has the capacity
+	}
 	return osmo.LiveStatus{CameraStatus: st, SavingPhoto: time.Now().Before(t.savingTill) && st.State != osmo.StateCapturing, At: time.Now()}
 }
 

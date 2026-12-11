@@ -53,6 +53,11 @@ come.
   there now come before it. `considered` keeps its meaning (candidates after the date filter), so it
   can be larger than `to_download`.
 
+### Changes after 0.4.0
+
+- **`camera_status` during a live view now has the battery** (`battery_percent`, 0 until its first
+  push, within a second) and the new `storage_total_mb`, omitted when not known.
+
 ### Changes with live view
 
 - **New operation `live_view`** (`state.op.kind`), for as long as a live view runs (`StartLiveView`;
@@ -131,8 +136,9 @@ What a consumer written against the earlier events must know:
 | `state` | string | `screen_off`, `idle`, `playback`, `capturing`, `pre_recording`, or `state_0x..` |
 | `recording` | bool | capturing or pre-recording outside photo mode |
 | `record_time_ns` | int | length of the current recording |
-| `battery_percent` | int | |
+| `battery_percent` | int | 0 while not known yet (a live view's first second) |
 | `storage_free_mb` | int | free space, MB |
+| `storage_total_mb` | int | capacity of that storage, MB; omitted if not known (known during a live view) |
 | `photos_left` | int | photos left; reported in photo mode only (0 in the others) |
 | `time_left_ns` | int | recording time left; reported outside photo mode only (0 in photo mode) |
 | `asleep` | bool | |

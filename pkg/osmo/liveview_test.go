@@ -93,6 +93,9 @@ func TestLiveViewStartStop(t *testing.T) {
 	if s, ok := v.Status(); !ok || s.Mode != osmo.ModeVideo {
 		t.Errorf("status %+v %v", s, ok)
 	}
+	if s := c.State().Status; s == nil || s.Battery != 87 || s.StorageTotalMB != 128000 || !s.Live {
+		t.Errorf("State().Status during the live view: %+v", s)
+	}
 	if err := v.Stop(); err != nil {
 		t.Errorf("Stop: %v", err)
 	}

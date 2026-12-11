@@ -51,6 +51,11 @@ func TestLiveViewWired(t *testing.T) {
 		t.Fatalf("timed out waiting for %s", what)
 	}
 	waitFor("frames and a status", func() bool { return len(frames) > 20 && st.ModeCode == 0x01 })
+	// The battery's push comes from the battery (0x05), not the camera.
+	waitFor("the battery", func() bool { return st.Battery == 55 })
+	if st.StorageTotalMB != 120000 || st.StorageFreeMB != 60000 {
+		t.Errorf("storage %d of %d MB", st.StorageFreeMB, st.StorageTotalMB)
+	}
 
 	if err := ls.Record(ctx, osmo.RecordStart); err != nil {
 		t.Fatalf("record start: %v", err)

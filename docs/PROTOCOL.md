@@ -51,6 +51,7 @@ although the frames we send are at most ~55 bytes.
 | App | `0x02` | sender of every frame we send |
 | Camera | `0x01` | `0x02/0x0c`, `0x00/0x26` |
 | Gimbal | `0x03` | `0x03/0xDA` (registration) |
+| Battery | `0x05` | sends `0x0d/0x02` (§2.7, §4.7) |
 | WiFi | `0x07` | `0x07/0x45`, `0x07/0x07`, `0x07/0x0e`, `0x07/0x47` |
 | DM368 id1 | `0x28` | `0x00/0x88`, `0x00/0x99`, `0x00/0x6A` |
 | DM368 id2 | `0x48` | `0x00/0x81` |
@@ -182,7 +183,8 @@ A 32-character ASCII string; the camera stores its pairing approval under it.
 ### 2.7 Battery
 
 Before pairing the camera pushes `0x0d/0x02` from the battery once a second (`0x05 → 0x25`, 34 bytes):
-voltage in mV, signed current in mA, charge in %. **Verified on the A5P:** 4310 mV, −383 mA, 95 %.
+voltage in mV, signed current in mA, charge in %. **Verified on the A5P:** 4310 mV, −383 mA, 95 %. The
+same push comes over the datalink (§4.7).
 
 ---
 
@@ -339,9 +341,33 @@ come from the hold loop (§4.6).
 
 ### 4.7 Pushes and camera requests over UDP (A5P)
 
+All of these come unrequested from the start of every session, playback or live view; osmo-sync sends
+nothing to get them.
+
 - `0x02/0x80` at about 10 Hz: the playback bit; u32 @5 and @9 are the total and free space of the active
-  storage in MiB.
-- `0x02/0x82`, `0x02/0xdc` (storage status), `0x00/0xf1`, `0x0d/0x02` (battery).
+  storage in MiB (live view: §4.10, §8.2).
+- `0x0d/0x02` from the **battery**, `0x05 → 0x02`, about once a second: the 34-byte payload of §2.7. u16
+  @1 mV, i32 @5 mA (negative while the camera runs on its battery), u8 @20 charge in %. **Verified on the
+  A5P** in live view: 3910 mV, −449 mA, 55 %. A Pocket 3 description reads byte 32 as charging (`00`
+  no, `01` yes); on the A5P it was `00` in every capture, all taken on battery: not confirmed yet.
+- `0x02/0xdc` from the camera, about 2.5 Hz, 40 bytes on the A5P: the storage list. u8 @2 is the number
+  of stores, then one 18-byte record per store from @4:
+
+  | offset in the record | field |
+  |---|---|
+  | +0 | store id |
+  | +1 | state |
+  | +2 | u32 total, MiB |
+  | +6 | u32 free, MiB |
+  | +10 | u32 photos left (photo mode) |
+  | +14 | u32 seconds of recording left (video modes) |
+
+  In every A5P capture: two stores. Record 0 is id `00`, state `02`, all figures 0: presumably the
+  microSD slot, empty during these captures (to confirm with a card in). Record 1 is id `01`, state
+  `01`, 48980 MiB total: the internal storage, with the same figures as `0x02/0x80`. osmo-sync reads
+  `0x02/0x80` instead, which comes four times as often. The record layout follows a Pocket 3
+  description (one 22-byte record there: total @6, free @10).
+- `0x02/0x82`, `0x00/0xf1`: not decoded.
 - Camera requests: `48→02 0x00/0x81` once a second, `88→02 0x00/0x74`, `28→02 0x00/0x88`. We do not
   answer them over UDP, and the camera works regardless.
 

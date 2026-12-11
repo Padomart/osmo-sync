@@ -413,6 +413,11 @@ func (t *transport) Remote(context.Context, osmo.Camera, osmo.RemoteRequest) (os
 	return nil, errUnsupported
 }
 
+// LiveView is osmo-sync's own live view; this tool records through Open instead.
+func (t *transport) LiveView(context.Context, osmo.LiveViewRequest) (osmo.LiveSession, error) {
+	return nil, errUnsupported
+}
+
 // session is the osmo.Session the client holds while we record.
 type session struct {
 	s      *datalink.Session

@@ -26,6 +26,28 @@ func OpenWired(ctx context.Context, port int, warn func(string)) (Session, *data
 	return startSession(dlHolder{s}, nil, held, warn), s, nil
 }
 
+// OpenWiredLive opens a real live-view datalink session against a fake camera on
+// 127.0.0.1:port (internal/datalink/dltest).
+func OpenWiredLive(ctx context.Context, port int, req LiveViewRequest) (LiveSession, error) {
+	s, err := datalink.Open(ctx, datalink.Options{IP: "127.0.0.1", Port: port})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.Register(); err != nil {
+		s.Close()
+		return nil, err
+	}
+	return startLive(s, nil, req), nil
+}
+
+// ShortenLiveAnswer makes live-view commands wait d for an answer and resend after
+// resend.
+func ShortenLiveAnswer(d, resend time.Duration) (restore func()) {
+	a, r := liveAnswerWait, liveResendWait
+	liveAnswerWait, liveResendWait = d, resend
+	return func() { liveAnswerWait, liveResendWait = a, r }
+}
+
 // OpenSession is the session of a connected client.
 func (c *Client) OpenSession() Session {
 	c.mu.Lock()

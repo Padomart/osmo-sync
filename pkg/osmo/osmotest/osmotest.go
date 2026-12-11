@@ -78,6 +78,16 @@ type Camera struct {
 	// PlaybackExit is how long the camera's status keeps saying playback mode after
 	// a datalink session closed (it says so while one is open).
 	PlaybackExit time.Duration
+
+	// Live view (Transport.LiveView): a preview frame every LiveFrameEvery (default
+	// 10 ms), a keyframe every LiveKeyEvery frames (default 10). After a photo the
+	// preview pauses for PhotoTime plus LivePhotoPause, and the status says the photo
+	// is being saved. The status is pushed every StatusEvery. LiveErr fails LiveView.
+	// The control fields above apply to its commands as well.
+	LiveFrameEvery time.Duration
+	LiveKeyEvery   int
+	LivePhotoPause time.Duration
+	LiveErr        error
 }
 
 // Transport is a fake osmo.Transport. Close it when done.
@@ -100,6 +110,14 @@ type Transport struct {
 	exitGen   int              // the playback exit to apply (a newer session cancels an older exit)
 	remoteErr error            // see SetRemoteErr
 	statusGen int              // bumped by SetStatus and each photo
+
+	live        int       // live-view sessions open
+	liveViews   int       // live-view sessions opened
+	savingTill  time.Time // a photo is being saved: the preview pauses
+	liveRestart bool      // the mode changed: the next frame is a keyframe at timestamp 0
+	videoOff    bool      // StopVideo: no preview frames
+	loseFrames  int       // LoseFrames: frame ids to skip
+	liveDrops   []chan error
 }
 
 // SetRemoteErr makes the next remote connections fail with err (nil: succeed).
@@ -502,7 +520,7 @@ func (t *Transport) Remote(ctx context.Context, cam osmo.Camera, req osmo.Remote
 	if rerr != nil {
 		return nil, rerr
 	}
-	if t.OpenSessions() > 0 {
+	if t.OpenSessions() > 0 || t.LiveSessions() > 0 {
 		return nil, fmt.Errorf("fake camera: remote link opened while a datalink session is open")
 	}
 	if req.DeviceID == 0 {
@@ -610,45 +628,53 @@ func noAnswer(ctx context.Context) error {
 }
 
 func (r *remote) Record(ctx context.Context, action osmo.RecordAction) error {
-	t := r.t
-	return r.command(ctx, "record "+action.String(), func() {
-		t.mu.Lock()
-		defer t.mu.Unlock()
-		st := &t.status
-		switch {
-		case action == osmo.RecordStart && st.Mode == osmo.ModePhoto:
-			st.State = osmo.StateCapturing
-			st.PhotosLeft--
-			d := t.cam.PhotoTime
-			if d == 0 {
-				d = 3 * t.cam.StatusEvery
-			}
-			t.statusGen++
-			gen := t.statusGen
-			time.AfterFunc(d, func() {
-				t.mu.Lock()
-				if t.statusGen == gen {
-					t.status.State = osmo.StateIdle
-				}
-				t.mu.Unlock()
-			})
-		case action == osmo.RecordStart:
-			st.State, st.Recording = osmo.StateCapturing, true
-		case action == osmo.RecordStop:
-			st.State, st.Recording, st.RecordTime = osmo.StateIdle, false, 0
+	return r.command(ctx, "record "+action.String(), func() { r.t.applyRecord(action) })
+}
+
+// applyRecord acts out a record command (in photo mode, record start takes a photo).
+func (t *Transport) applyRecord(action osmo.RecordAction) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	st := &t.status
+	switch {
+	case action == osmo.RecordStart && st.Mode == osmo.ModePhoto:
+		st.State = osmo.StateCapturing
+		st.PhotosLeft--
+		d := t.cam.PhotoTime
+		if d == 0 {
+			d = 3 * t.cam.StatusEvery
 		}
-	})
+		t.statusGen++
+		gen := t.statusGen
+		t.savingTill = time.Now().Add(d + t.cam.LivePhotoPause)
+		time.AfterFunc(d, func() {
+			t.mu.Lock()
+			if t.statusGen == gen {
+				t.status.State = osmo.StateIdle
+			}
+			t.mu.Unlock()
+		})
+	case action == osmo.RecordStart:
+		st.State, st.Recording = osmo.StateCapturing, true
+	case action == osmo.RecordStop:
+		st.State, st.Recording, st.RecordTime = osmo.StateIdle, false, 0
+	}
 }
 
 func (r *remote) SetMode(ctx context.Context, mode osmo.CameraMode) error {
-	t := r.t
-	return r.command(ctx, "mode "+mode.String(), func() {
-		time.AfterFunc(t.cam.ModeSwitchTime, func() {
-			t.mu.Lock()
-			t.status.Mode, t.status.ModeCode = mode, uint8(mode)
-			t.status.ModeName, t.status.ModeParams = "", ""
-			t.mu.Unlock()
-		})
+	return r.command(ctx, "mode "+mode.String(), func() { r.t.applyMode(mode) })
+}
+
+// applyMode acts out a mode switch, after ModeSwitchTime.
+func (t *Transport) applyMode(mode osmo.CameraMode) {
+	time.AfterFunc(t.cam.ModeSwitchTime, func() {
+		t.mu.Lock()
+		if t.status.Mode != mode {
+			t.liveRestart = true // the preview restarts its clock with a keyframe
+		}
+		t.status.Mode, t.status.ModeCode = mode, uint8(mode)
+		t.status.ModeName, t.status.ModeParams = "", ""
+		t.mu.Unlock()
 	})
 }
 

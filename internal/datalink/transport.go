@@ -175,7 +175,12 @@ func (t *Transport) Recv(d time.Duration) []Datagram {
 		}
 		raw := append([]byte(nil), t.buf[:n]...)
 		h, _ := ParseHeader(raw)
-		t.log.Bytes("UDP<", fmt.Sprintf("udp/%d %s", t.port, h), raw)
+		video := n > HeaderLen && raw[6] == TypeVideo
+		if video { // the preview: 350 packets a second; its headers are enough
+			t.log.Bytes("UDP<", fmt.Sprintf("udp/%d %s (video, %d bytes)", t.port, h, n), raw[:min(n, HeaderLen+FragmentHeaderLen)])
+		} else {
+			t.log.Bytes("UDP<", fmt.Sprintf("udp/%d %s", t.port, h), raw)
+		}
 		t.mu.Lock()
 		if n >= 10 {
 			if ch := binary.LittleEndian.Uint16(raw[8:10]); ch != 0 {
@@ -191,7 +196,7 @@ func (t *Transport) Recv(d time.Duration) []Datagram {
 		}
 		t.mu.Unlock()
 		dg := Datagram{At: time.Now(), Raw: raw, Header: h}
-		if n > HeaderLen {
+		if n > HeaderLen && !video { // video carries no DUML frames
 			dg.Frames = duml.Scan(raw[HeaderLen:])
 			for i := range dg.Frames {
 				dg.Frames[i].Offset += HeaderLen

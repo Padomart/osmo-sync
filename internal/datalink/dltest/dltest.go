@@ -49,6 +49,49 @@ type Camera struct {
 	inPlay   bool
 	packets  []Packet
 	segments []*segment
+	liveCtl  bool
+	recState uint8 // live control: 0x00 idle, 0x80 recording (@0 of 0x02/0x80)
+	mode     uint8 // live control: the mode code (@57 of 0x02/0x80)
+	photos   uint16
+	refuse   map[uint8]bool // live control: modes answered with 01
+}
+
+// AllowLiveControl makes the fake also accept the live-view control frames
+// (safety.CheckLiveControl) besides what Policy allows. Off by default: every
+// other test still fails on a control frame.
+//
+// With it the fake also acts the commands out in its 0x02/0x80 push: recording
+// (@0), the mode (@57, video at first) and photos left (@13), and refuses the modes
+// passed here (answer 01, nothing changes).
+func (c *Camera) AllowLiveControl(refuseModes ...uint8) {
+	c.mu.Lock()
+	c.liveCtl, c.mode, c.photos = true, 0x01, 100
+	c.refuse = map[uint8]bool{}
+	for _, m := range refuseModes {
+		c.refuse[m] = true
+	}
+	c.mu.Unlock()
+}
+
+// liveControl acts out a live-view control command and returns the answer byte.
+func (c *Camera) liveControl(fr duml.Frame) uint8 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.liveCtl || fr.CmdSet != 0x02 || len(fr.Payload) != 1 {
+		return 0
+	}
+	switch arg := fr.Payload[0]; fr.CmdID {
+	case 0x02:
+		c.recState = map[uint8]uint8{1: 0x80, 0: 0x00}[arg]
+	case 0x01:
+		c.photos--
+	case 0xE1:
+		if c.refuse[arg] {
+			return 1
+		}
+		c.mode = arg
+	}
+	return 0
 }
 
 // Start listens on 127.0.0.1. dump, if non-nil, is a list dump to answer from.
@@ -106,6 +149,11 @@ func (c *Camera) push80(to *net.UDPAddr) {
 	c.mu.Lock()
 	if c.inPlay {
 		binary.LittleEndian.PutUint32(p, 0x40000000)
+	}
+	if c.liveCtl {
+		p[0] = 0x01 | c.recState
+		binary.LittleEndian.PutUint16(p[13:], c.photos)
+		p[57] = c.mode
 	}
 	c.mu.Unlock()
 	binary.LittleEndian.PutUint32(p[5:], 120000)
@@ -166,7 +214,12 @@ func (c *Camera) serve() {
 				continue
 			}
 			if err := (safety.Policy{}).Check(safety.UDP, fr); err != nil {
-				c.t.Errorf("dltest: camera received a refused frame: %v", err)
+				c.mu.Lock()
+				live := c.liveCtl
+				c.mu.Unlock()
+				if !live || safety.CheckLiveControl(pkt[datalink.HeaderLen+datalink.RoutingLen:]) != nil {
+					c.t.Errorf("dltest: camera received a refused frame: %v", err)
+				}
 			}
 			p.Frame = fr
 		}
@@ -195,7 +248,7 @@ func (c *Camera) serve() {
 				c.answer(from, fr.Payload)
 				continue
 			}
-			c.send(from, typeReply, fr.Reply([]byte{0}).MustEncode())
+			c.send(from, typeReply, fr.Reply([]byte{c.liveControl(fr)}).MustEncode())
 			c.push80(from)
 		}
 	}

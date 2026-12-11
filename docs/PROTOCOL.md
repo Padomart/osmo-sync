@@ -264,7 +264,7 @@ routing hdr:
 |---|---|
 | `0x00` | handshake |
 | `0x01` | camera status and telemetry; the 34-byte ones carry the window cursors |
-| `0x02` | the camera's stream: 1472-byte packets of high-entropy data (presumably video) |
+| `0x02` | the camera's live view: H.264 frames in fragments (§4.10) |
 | `0x03` | camera replies carrying DUML frames |
 | `0x04` | our ACK of the camera's stream |
 | `0x05` | our command carrying a DUML frame |
@@ -372,6 +372,73 @@ The cause is a seq outside the camera's receive window (§4.3, §4.4 step 5). Th
 Sent after registration and before entering playback, followed by a 300 ms receive + ACK. The reply is
 `C0 00 6A` with payload byte 0 = `0x00` for OK. The zone name comes from the `/etc/localtime` link
 (macOS, Linux). This is the only command that changes camera state, so it is off by default.
+
+### 4.10 Live view (`pktType 0x02`)
+
+**Verified on the A5P** (December 2026, research only: osmo-sync does not use it yet; the
+measurements and the receiver are in `docs/research/LIVE_VIEW.md`).
+
+**When it flows.** After the handshake and registration (§4.4, §4.5) the camera streams its preview
+as `pktType 0x02` for as long as the session is **not** in playback mode (§4.6). Entering playback
+stops it, which is why a healthy download session sees only about 200 such packets and a deaf one
+thousands (§4.8). No extra command starts it; the stream needs the same ACKs as everything else
+(§4.4 step 6), sent often enough that the camera's window never fills (100 packets, the value in our
+handshake; inferred, not measured): at 350 packets a second that means at least every 250 ms. The
+research receiver ACKs every 30 ms.
+
+**Packet.** After the 8-byte udp hdr (§4.2) comes a 12-byte fragment header, then up to 1452 bytes
+of one video frame:
+
+```
+fragment hdr (offsets after the udp hdr):
+  0  u16-LE  varies; its value is what moves bytes 8–9 of the camera's packets (§4.4 step 5)
+  2  u16-LE  the seq of the udp hdr again
+  4  4×00
+  8  u8      frame id, +1 per frame (wraps)
+  9  u16-LE  bits 0–6   number of fragments of this frame
+             bits 7–12  index of this fragment, from 0
+             bits 13–15 constant within a frame, meaning unknown
+  11 u8      constant within a frame, meaning unknown (mostly 0)
+```
+
+The udp hdr seq grows by 8 per packet. Every fragment but the last of a frame is full size (1472-byte
+datagram).
+
+**Reassembly.** Collect the fragments of a frame id by index; once all of them are in, concatenate
+them in index order. A packet of another frame id ends the current frame: if it is still incomplete,
+drop it, and drop the frames after it until the next keyframe (a P-frame refers to the one before).
+Fragments of a frame arrive within a few milliseconds of each other.
+
+**Content.** Each frame is one H.264 access unit in Annex B form (start codes, no length prefixes):
+
+1. an SEI NAL (type 6) with a buffering period that names SPS id 32, which the stream never sends;
+2. an access-unit delimiter (type 9);
+3. a 17-byte DJI metadata NAL whose header byte is `0xff` (forbidden bit set, type 31), meaning of
+   its contents unknown;
+4. on keyframes, SPS (type 7) and PPS (type 8);
+5. the slice: IDR (type 5) or non-IDR (type 1).
+
+Strip 1 and 3 before decoding: decoders reject or complain about them, and the picture does not
+need them. What remains decodes as a standard stream.
+
+**Stream parameters (A5P, video mode):** H.264 High, level 3.2, 1280×720, 4:2:0, 8 bit, BT.709, limited
+range, progressive; about 30 fps; a keyframe (IDR with SPS and PPS) every 30 frames, i.e. once a
+second; I and P frames only (no B-frames, so no reorder delay); 3.7–4.1 Mbit/s, about 350 packets a
+second; P frames around 16 KB, keyframes 17–36 KB, at most 25 fragments seen per frame.
+
+**No timestamps.** The SPS carries no timing information and nothing in the packet is a known
+timestamp, so a player shows each frame when it is complete and does not pace playback itself. A
+viewer joining mid-stream waits up to a second for the next keyframe.
+
+**Verified:** 303 of 303 frames complete in 10 s and 1020 of 1020 in 34 s at about a metre, 30.00
+fps; glass-to-glass latency about 115 ms through ffplay on a Mac. Not yet known: behaviour at
+distance and under loss, and whether the preview changes with the recording mode.
+
+**No second Bluetooth connection during the session (verified on the A5P).** While the datalink runs,
+the camera does not advertise and does not accept a new Bluetooth connection, even after the wake's
+link is closed: a separate R-SDK link (§10) cannot be opened alongside the live view. How DJI Mimo
+controls the camera meanwhile is not established yet; DUML control frames over the datalink are the
+likely way (refused by the allowlist today, §8).
 
 ---
 
@@ -625,6 +692,57 @@ listed. Delete, format, factory reset, firmware and Wi-Fi or network settings ha
 list at all. The tests in `internal/safety/rsdk_test.go` change every payload byte (to every value for the control
 frames), every length and every cmd_type of the allowed frames and check that only the listed variations
 pass, under the right profile only.
+
+### 8.2 Live-view control: DUML frames on the datalink
+
+While the live view runs (§4.10) the camera offers no Bluetooth connection, so its controls travel as DUML
+on the datalink, as DJI Mimo sends them. These frames go through a third check, `safety.CheckLiveControl`,
+which only the live-view session calls. `Policy.CheckRaw` above keeps refusing all of them, so `scan`,
+`pair`, `list`, `pull` and `sync` cannot send one.
+
+Every allowed frame is one 14-byte template, `55 0e 04 66 02 01 SS SS 40 02 <id> <arg> CC CC`: app (`02`)
+to camera (`01`), flags `40`, command set `02`; only the DUML seq `SS SS` and the CRC16 `CC CC` vary. Each
+is wrapped in the usual type-`0x05` datalink packet with its routing header (§4.2).
+
+| command | `<id> <arg>` | DJI Mimo's frame (from a capture) |
+|---|---|---|
+| record start | `02 01` | `55 0e 04 66 02 01 96 f8 40 02 02 01 66 de` |
+| record stop | `02 00` | `55 0e 04 66 02 01 25 f9 40 02 02 00 a4 0a` |
+| photo | `01 01` | `55 0e 04 66 02 01 8f fc 40 02 01 01 dd be` |
+| mode video | `e1 01` | `55 0e 04 66 02 01 01 fd 40 02 e1 01 00 60` |
+| mode photo | `e1 05` | `55 0e 04 66 02 01 0b fc 40 02 e1 05 6e 04` |
+| mode slow motion | `e1 00` | `55 0e 04 66 02 01 87 fd 40 02 e1 00 d1 6c` |
+| mode timelapse | `e1 02` | (ours) `55 0e 04 66 02 01 1f a0 40 02 e1 02 9f 20` |
+| mode hyperlapse | `e1 0a` | (ours) `55 0e 04 66 02 01 26 a0 40 02 e1 0a 74 4e` |
+| mode SuperNight | `e1 28` | (ours) `55 0e 04 66 02 01 2d a0 40 02 e1 28 41 61` |
+
+The record argument is `01` start, `00` stop (the other way round from R-SDK, §10.7). The mode codes are
+those of §10.5, the same six the R-SDK control profile allows. DJI Mimo was not seen selecting the last
+three; the frames shown for them are osmo-sync's own. All nine were verified on the A5P: each answered `00`
+and the status confirmed it.
+
+The camera answers each command with flags `c0` and payload `00` when it accepts it (0.3–0.6 s for record
+start and mode, about 15 ms for record stop and a photo). The status confirms a mode within about 0.6 s,
+recording within 0.8 s, the end of a recording within 1.5 s and a photo at once. The preview keeps
+running; it pauses about 0.5 s at a mode change and about 2 s while a photo is saved (@2 = `84`), and
+in photo mode it is 960×720. A command may be sent again with the same DUML seq when the answer is
+late, as DJI Mimo does; the camera answers each copy. The photo command is never sent twice.
+
+The result shows in the `0x02/0x80` push (§4.7), which the camera sends at about 10 Hz on every datalink
+session:
+
+| offset | meaning |
+|---|---|
+| @0 | `01` idle; `+40` record start requested, `+80` recording, `c0` stopping; `+08` taking a photo |
+| @2 | `80` idle, `88` finishing a video, `84` saving a photo |
+| @13 | u16 LE photos left (photo mode) |
+| @17 | u16 LE seconds of recording left (video modes) |
+| @29 | u16 LE seconds recorded |
+| @57 | the mode (§10.5) |
+
+`02/18` (video resolution and frame rate), `02/8E` (parameters) and every other command stay refused.
+`internal/safety/livecontrol_test.go` pins the nine frames above, changes every field to every value and
+checks that only the listed commands pass.
 
 ---
 

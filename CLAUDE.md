@@ -16,6 +16,10 @@ The protocol is described in `docs/PROTOCOL.md`; code comments refer to its sect
   not change. A control profile may only be enabled by the control commands; never delete, format,
   reset, firmware, Wi-Fi/network settings or anything persistent. The remote device id and MAC are
   masked in debug logs.
+- **Live-view control.** Record, photo and mode switches during the live view are DUML frames on the
+  datalink; they pass only `safety.CheckLiveControl` (`docs/PROTOCOL.md` §8.2), exact 14-byte templates,
+  called only by the live-view session. `Policy` keeps refusing them. A new frame there needs the exact
+  bytes approved first and a test in `internal/safety`.
 - **Privacy.** Never log the camera's Wi-Fi password, the names of the user's Wi-Fi networks, or the
   names of non-camera Bluetooth devices. The config file and debug logs are created with mode `0600`.
 - **Self-contained.** The repository does not reference or depend on other protocol projects. The only

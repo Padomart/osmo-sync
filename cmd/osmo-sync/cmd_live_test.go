@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,8 +16,24 @@ import (
 func runLiveCLI(t *testing.T, ft *osmotest.Transport, stdout *bytes.Buffer, stdin string, args ...string) (stderr string, code int) {
 	t.Helper()
 	var errOut bytes.Buffer
-	code = run(args, env{stdout: stdout, stderr: &errOut, stdin: strings.NewReader(stdin), transport: ft})
+	code = run(args, env{stdout: stdout, stderr: &errOut, stdin: &typist{r: strings.NewReader(stdin)}, transport: ft})
 	return errOut.String(), code
+}
+
+// typist holds the commands back for a moment, as a person would: the fake camera
+// answers so fast that they could otherwise all be done before the picture is
+// reported live.
+type typist struct {
+	r       io.Reader
+	started bool
+}
+
+func (t *typist) Read(p []byte) (int, error) {
+	if !t.started {
+		t.started = true
+		time.Sleep(300 * time.Millisecond)
+	}
+	return t.r.Read(p)
 }
 
 // live writes the H.264 stream to stdout and everything else to stderr; the

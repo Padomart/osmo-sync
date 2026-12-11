@@ -1,20 +1,20 @@
 # Live view from the Osmo Action 5 Pro: feasibility study
 
-Status: research, December 2026. Nothing here is in the product. Branch `research/live-view`.
+Status: research, December 2026. Not yet in the product: the live-view control profile
+(`internal/safety`) and its send path (`internal/datalink`) are in place but unused by `pkg/osmo`;
+the research tool is `docs/research/live-view/liverecv`.
 
 **Control during live view works (2026-12-11).** DJI Mimo uses Bluetooth only to wake the camera's
 Wi-Fi and controls everything over the datalink, as single DUML requests. Our own session sends the
 same frames under a narrow profile (`safety.CheckLiveControl`, PROTOCOL.md §8.2): record start and
 stop, photo, and all six modes were accepted and confirmed by the status in a test run, with the
 preview running throughout. See [DJI Mimo capture](#dji-mimo-capture-2026-12-11) and
-[Test run results](#test-run-results-2026-12-11). (Paused 2026-12-10 until this capture; no PR before
-the control part is settled.)
+[Test run results](#test-run-results-2026-12-11). Next: live view in the core (`pkg/osmo`), following
+[Proposed API](#proposed-api-design-only-2026-12-10).
 
-Before merging into main (decision of 2026-12-10): the names of other protocol projects and their
-file references are taken out of this document, as the repository's self-contained rule requires;
-the full sources stay on the `research/live-view` branch. Anything taken from djictl into code or test
-data (for example the `RMVT` bytes, if ever used) gets its entry in `THIRD_PARTY_LICENSES`, like the
-other third-party material.
+For main, the names of other protocol projects and their file references were taken out of this
+document, as the repository's self-contained rule requires; the full text with sources is in the
+history of the `research/live-view` branch. No code or test data comes from them.
 
 Decisions (2026-12-10): Step 0 and Step 1 of the [spike](#spike-plan) are approved; Step 1's receiver
 may send only frames from the current allowlist and never enters playback. Step 2 (`RMVT`) is
@@ -37,9 +37,8 @@ Confidence tags used throughout:
 - **inferred**: follows from several independent facts, not observed directly;
 - **guess**: plausible, no evidence. Treat as a hypothesis to test.
 
-References to `reference/...` are local research checkouts (git-ignored): Osmosis at `0de3bfc`
-(MIT), DJI-Remote at `8b264c2` (MIT, with DJI-EULA material). All protocol descriptions below are in
-our own words; no code was copied.
+"Public research" below means other people's published protocol notes and code, read for this
+study. All protocol descriptions are in our own words; no code was copied.
 
 ## TL;DR
 
@@ -76,14 +75,13 @@ These facts come from osmo-sync's own A5P sessions and code, not from other proj
 3. **The transport already has a "video" window, and we already acknowledge it.** (known) The ACK we
    send carries three window groups: video, download, control (`docs/PROTOCOL.md` §4.4 step 6,
    `internal/datalink/packet.go:98-108`). We echo the camera's video cursor (u16 @10 of its 34-byte
-   `0x01` packets, `internal/datalink/transport.go`). Osmosis documents the same cursor as "the peer's
-   reliable video window end" and notes the camera "holds off streaming until its window is
-   acknowledged" (`reference/osmosis/app/src/main/java/dev/konraditurbe/osmosis/net/DumlTransport.kt:64-67`).
-   Osmosis's ACK is described as 34 bytes: that is our 26-byte body plus the 8-byte header, the same
+   `0x01` packets, `internal/datalink/transport.go`). Public research describes the same cursor as
+   the end of the peer's reliable video window and says the camera holds off streaming until that
+   window is acknowledged; its 34-byte ACK is our 26-byte body plus the 8-byte header, the same
    layout.
 4. **Our handshake was replayed from a DJI Mimo capture** (known, `packet.go:83-84`). It declares
-   per-channel parameters: window 100 (`64 00`), MTU 1472 (`c0 05`), 20 (`14 00`; djictl calls it a
-   20 ms interval). The camera has no way to tell us from Mimo at this layer, which is why it starts
+   per-channel parameters: window 100 (`64 00`), MTU 1472 (`c0 05`), 20 (`14 00`; read as a 20 ms
+   interval in public research). The camera has no way to tell us from Mimo at this layer, which is why it starts
    streaming to us.
 5. **Our debug log already records every received datagram in full.** (known)
    `internal/datalink/transport.go:178` calls `debuglog.Bytes("UDP<", ...)`, which hex-dumps the whole
@@ -100,26 +98,23 @@ These facts come from osmo-sync's own A5P sessions and code, not from other proj
 that we use for media, as datalink packet type `0x02`. Evidence:
 
 - our own observations above (§1, items 1–3);
-- djictl, a CC0 Go project for DJI Osmo devices, names datalink type `0x02` "video" and describes it
-  as H.264/H.265 video packets (`pkg/djiwifi/message_type.go` in
-  https://github.com/xaionaro-go/djictl). It defines only one UDP port, 9004
-  (`pkg/djiwifi/constants.go`);
-- no project we found uses a separate port, RTSP or RTP for the preview. The A5P's only other open
+- public research names datalink type `0x02` "video" (H.264/H.265 video packets) and knows only one
+  UDP port, 9004;
+- nothing we read uses a separate port, RTSP or RTP for the preview. The A5P's only other open
   ports we know of are TCP 7001 (the poke) and HTTP for downloads (`docs/PROTOCOL.md` §4, §6).
 
 What is **not** known:
 
 - **Framing inside `0x02`.** Whether there is an inner header (frame number, fragment index, timestamp)
   before the bitstream, and whether the bitstream is Annex-B (`00 00 00 01` start codes) or
-  length-prefixed. Nobody public documents it: not Osmosis (`MEDIA_PROTOCOL.md:657-662` lists no
-  `0x02`), not DJI-Remote, not djictl (it names the type and stops there), not node-osmo or Moblin
-  (both only drive RTMP). **Unknown.**
-- **Codec, resolution, bitrate.** djictl's comment allows both H.264 and H.265. Phone previews from
+  length-prefixed. Nothing public documents it: the type is at most named, and the projects that
+  touch streaming only drive RTMP. **Unknown.**
+- **Codec, resolution, bitrate.** The one public description allows both H.264 and H.265. Phone previews from
   DJI cameras are commonly 720p-ish, a few Mbit/s (guess). Our 2–4 Mbit/s estimate above is the only
   number we have.
 - **Reliability.** The transport has a window and an ACK; whether lost `0x02` packets are
-  retransmitted (a reliable window) or skipped is unknown. Osmosis's comments call all three windows
-  "reliable" (DumlTransport.kt:159-162), which suggests retransmission (inferred, low).
+  retransmitted (a reliable window) or skipped is unknown. Public research calls all three windows
+  "reliable", which suggests retransmission (inferred, low).
 
 **Start and stop.** (inferred, medium)
 
@@ -128,9 +123,8 @@ What is **not** known:
   video window. This is what our deaf session showed.
 - *Stop:* entering playback (`0x02/0x0c 01010001`, already in our allowlist) stops or nearly stops it
   (§1 item 2); closing the datalink stops it.
-- djictl has an extra datalink handshake with the ASCII magic `RMVT`, commented as "triggers video
-  streaming" (`pkg/djiwifi/constants.go`, `controller.go` `SendVideoHandshake`). We have never sent it
-  and the A5P streamed without it. It is a candidate only if a no-playback session turns out *not* to
+- Public research has an extra datalink handshake with the ASCII magic `RMVT`, said to trigger video
+  streaming. We have never sent it and the A5P streamed without it. It is a candidate only if a no-playback session turns out *not* to
   stream (see [New frames that would need approval](#new-frames-that-would-need-approval)).
 - Switching modes (photo, slow motion) presumably changes the preview's aspect ratio or resolution
   mid-stream; a decoder must handle a new SPS (guess; the capture guide covers it).
@@ -140,24 +134,16 @@ Estimate from the pipeline (camera encode ≈ 30–60 ms, Wi-Fi ≈ 5–30 ms wi
 display ≈ 16–33 ms): **100–250 ms glass to glass** (guess). The capture guide below includes a
 stopwatch method to measure it.
 
-**What the other projects offer, in short.**
-
-| project | licence | live view over Wi-Fi | RTMP | notes |
-|---|---|---|---|---|
-| Osmosis (`reference/osmosis`) | MIT | no; HTTP playback of `.LRF` proxies only (`docs/01-protocol-map.md:336-347`) | yes, BLE DUML, verified on an Action 4 (`MEDIA_PROTOCOL.md:1310-1408`) | names the video window cursor |
-| djictl (xaionaro-go) | CC0-1.0 | names `0x02` "video", `RMVT` trigger, no receiver | yes (its one working command) | no model list in README |
-| node-osmo (datagutt) | MIT | no | yes, Action 3/4/5 Pro, Pocket 3 (`src/message.ts`) | credits earlier RE |
-| Moblin (eerimoq) | MIT | no | yes, starts the camera's stream over BLE ("tested with OA4, OA3, OA6, OP3, Pocket 4") | iOS streaming app, `Moblin/Integrations/Dji/` |
-| DJI-Remote (rhoenschrat) | MIT + DJI EULA parts | no | no | R-SDK mode codes `0x1A` live stream, `0x23` UVC (`protocol/dji_protocol_data_structures.h:61-62`) |
-| DJI Osmo-GPS-Controller-Demo | DJI EULA / MIT | no | no | R-SDK has no stream or preview commands (`docs/protocol.md`) |
+**What public research offers, in short.** None of it receives the live view over Wi-Fi. Several
+projects start the camera's own RTMP stream over Bluetooth (verified on an Action 4 and other models);
+one lists the R-SDK mode codes `1A` (live stream) and `23` (UVC); DJI's R-SDK documentation has no
+stream or preview command.
 
 ## 3. Q2: RTMP livestreaming built into the camera
 
 **How it works** (known for the Action 4, inferred for the A5P). The phone app tells the camera, over
 BLE DUML, which Wi-Fi network to join and which RTMP URL to push to; the camera joins that network and
-pushes FLV/RTMP itself. The sequence, as documented by Osmosis from djictl
-(`reference/osmosis/MEDIA_PROTOCOL.md:1310-1408`; builders at
-`app/src/main/java/dev/konraditurbe/osmosis/duml/OsmoCommands.kt:161-222`):
+pushes FLV/RTMP itself. The sequence, as public research documents it:
 
 1. prepare, two stages (`0x02/0xE1`, then `0x02/0x8E` to the video-transmission receiver `0x08`);
 2. **join a network**: `0x07/0x47` with SSID and passphrase;
@@ -166,14 +152,13 @@ pushes FLV/RTMP itself. The sequence, as documented by Osmosis from djictl
    bytes), and a model byte (`0x2e` for the A5P, unverified);
 5. start / stop (`0x02/0x8E`, payloads differing in the last byte).
 
-Osmosis verified on an **Action 4** (October 2026, with ffprobe on the receiving host): all three
-resolutions, 30 fps, 6000 and 10000 kbps honoured, stop and restart three times. The A5P values come
-from djictl and are **unverified** (Osmosis `MEDIA_PROTOCOL.md:1317-1325`). Third parties put the
+It was verified on an **Action 4** (October 2026, with ffprobe on the receiving host): all three
+resolutions, 30 fps, 6000 and 10000 kbps honoured, stop and restart three times. The A5P values are
+**unverified**. Third parties put the
 ceiling at 1080p30 (Magewell KB, https://www.magewell.com/kb/detail/0008020015/All, medium).
 
 **Can we configure it ourselves?** Technically yes, over the same BLE DUML session we already open; it
-is not part of R-SDK (the R-SDK command table has nothing for streaming:
-https://github.com/dji-sdk/Osmo-GPS-Controller-Demo/blob/main/docs/protocol.md). **But our rules
+is not part of R-SDK (DJI's R-SDK command table has nothing for streaming). **But our rules
 forbid it as it stands:** CLAUDE.md allows no Wi-Fi/network-settings writes, and step 2 is exactly
 that (we already know `0x07/0x47` as `ConnectToWiFi` and treat it as secret-bearing,
 `internal/debuglog/debuglog.go:103-106`). `0x02/0x8E` is also on our "never send" list because it
@@ -183,8 +168,8 @@ change, not an allowlist extension.
 **Pointing it at a local RTMP server in our app.** Possible: a pure-Go RTMP server
 (`yutopp/go-rtmp`, Apache-2.0; `bluenviron/gortmplib`, MIT) receiving FLV, depacketizing AVC/HEVC.
 The camera and the computer must be on the same network: **the camera must join a router or a phone
-hotspot**, it cannot push over its own AP (known: the AP drops when it joins, Osmosis
-`MEDIA_PROTOCOL.md:1406-1407`). With the computer on the same router, the RTMP URL would be
+hotspot**, it cannot push over its own AP (known from public research: the AP drops when it
+joins). With the computer on the same router, the RTMP URL would be
 `rtmp://<computer-LAN-IP>:1935/...`.
 
 **Latency.** No measurements published. RTMP from action cameras typically uses a 1–2 s GOP and the
@@ -192,8 +177,7 @@ encoder's rate control; with a receiver that renders immediately (no player buff
 plausible; with a player (ffplay defaults, OBS) 1–3 s (guess).
 
 **BLE control meanwhile.** (inferred, medium) The BLE DUML session stays up: the camera pushes battery
-frames (`0x0d/0x02`) over it while streaming, and stop is sent over it (Osmosis
-`MEDIA_PROTOCOL.md:1400-1404`). R-SDK control *at the same time* is untested; our §10.6 policy keeps
+frames (`0x0d/0x02`) over it while streaming, and stop is sent over it (public research). R-SDK control *at the same time* is untested; our §10.6 policy keeps
 R-SDK and DUML on separate connections, never both.
 
 **Media access meanwhile.** None: the camera's AP is gone, so the datalink and HTTP downloads are
@@ -204,8 +188,7 @@ direct stream and Mimo's real-time preview are mutually exclusive
 ## 4. Q3: USB webcam (UVC) mode
 
 For comparison only. When plugged into a computer the camera offers a USB-mode choice; webcam mode
-makes it a standard UVC device (R-SDK mode code `0x23` "UVC live stream",
-`reference/DJI-Remote/protocol/dji_protocol_data_structures.h:61`).
+makes it a standard UVC device (R-SDK mode code `0x23`, "UVC live stream").
 
 - Formats: user-submitted reports say 1280×720 at 30 fps for the A5P
   (https://webcamtests.com/reviews/198866) and 1080p for the Action 4
@@ -787,8 +770,8 @@ None of these has been sent, and none is planned now.
    in our framing: [u16-LE 0x8000|24][sessionId][seq][00][xor] + payload  (24 bytes)
    ```
 
-   Why: djictl sends it to "trigger video streaming" (`pkg/djiwifi/constants.go`, `controller.go`,
-   CC0). Its README does not say it was verified on any model. Risk: unknown semantics at the transport
+   Why: public research sends it to trigger video streaming, without saying it was verified on any
+   model. Risk: unknown semantics at the transport
    layer; the worst plausible case is that the camera resets the datalink session, which osmo-sync
    already recovers from. It is not a DUML command, so `internal/safety` would need a separate
    datalink-level rule. I will ask again with the final bytes before sending it.
@@ -955,8 +938,7 @@ osmo-sync send anything.
   android-platform-tools`) and Wireshark (it includes `tshark`).
 - For Wi-Fi: PCAPdroid on the phone (Google Play or F-Droid), or, as the fallback, the Mac sniffing
   the camera's Wi-Fi (below).
-- A folder outside the repository, for example `~/osmo-captures/` (or `reference/captures/`, which is
-  git-ignored).
+- A folder outside the repository, for example `~/osmo-captures/`.
 
 ### Privacy before you start
 
@@ -1104,28 +1086,16 @@ Our repository: `docs/PROTOCOL.md` §4.2, §4.4, §4.6, §4.8, §10.3, §10.6; `
 `internal/datalink/transport.go:107,178`; `internal/debuglog/debuglog.go:81-106`;
 `pkg/osmo/real.go:225-260`; `cmd/osmo-sync/cmd_session.go`.
 
-Local reference checkouts (git-ignored):
-
-- Osmosis `0de3bfc`: `MEDIA_PROTOCOL.md:640-662` (datalink, packet types), `:1310-1408` (RTMP);
-  `app/src/main/java/dev/konraditurbe/osmosis/net/DumlTransport.kt:64-73,159-175` (window cursors,
-  ACK); `.../duml/OsmoCommands.kt:161-222` (RTMP frame builders); `docs/01-protocol-map.md:336-347`
-  (LRF preview over HTTP).
-- DJI-Remote `8b264c2`: `protocol/dji_protocol_data_structures.h:61-62` (mode and state codes);
-  `THIRD_PARTY_NOTICES.md` (DJI EULA parts: not used here).
+Public protocol research: other projects' notes and code, named in the `research/live-view`
+branch history only (this repository's self-contained rule).
 
 Web (read December 2026):
 
-- djictl, CC0-1.0: https://github.com/xaionaro-go/djictl (`pkg/djiwifi/message_type.go`,
-  `constants.go`, `controller.go`); notes: https://github.com/xaionaro/reverse-engineering-dji
-- node-osmo, MIT: https://github.com/datagutt/node-osmo (`src/message.ts`, `src/enums.ts`)
-- Moblin, MIT: https://github.com/eerimoq/moblin (`Moblin/Integrations/Dji/`)
-- DJI R-SDK protocol: https://github.com/dji-sdk/Osmo-GPS-Controller-Demo/blob/main/docs/protocol.md
 - RTMP limits: https://www.magewell.com/kb/detail/0008020015/All , https://upstream.so/integrations/dji/
 - Streaming vs Mimo preview (Pocket 3): https://forum.dji.com/thread-290285-1-1.html
 - UVC reports: https://webcamtests.com/reviews/198866 (A5P), https://webcamtests.com/reviews/167113 (Action 4)
 - MyGo, MIT: `github.com/egoist/mygo@v1.0.0-beta.10` (`ui/yuv.go`, `ui/image.go`, `docs/ui/video.md`)
 - WebCodecs in WebKit: https://bugs.webkit.org/show_bug.cgi?id=262950 , https://bugs.webkit.org/show_bug.cgi?id=260124
-- Drone-side analogies, not read in depth: https://github.com/samuelsadok/dji_protocol/blob/master/udp_protocol.md
 
 Searched without result: any public description of the `0x02` framing, the Mimo preview codec or
 latency, an A5P RTMP verification, UVC pixel formats for the A5P.

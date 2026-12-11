@@ -60,6 +60,13 @@ func TestParseStatus(t *testing.T) {
 // reached the camera.
 func runAgainst(t *testing.T, refuse ...uint8) ([]string, []string) {
 	t.Helper()
+	return runScriptAgainst(t, func(ctx context.Context, tr *transport, rec *recorder) []string {
+		return runDLControl(ctx, tr, rec, 100*time.Millisecond)
+	}, refuse...)
+}
+
+func runScriptAgainst(t *testing.T, script func(context.Context, *transport, *recorder) []string, refuse ...uint8) ([]string, []string) {
+	t.Helper()
 	dlLong = 300 * time.Millisecond
 	cam := dltest.Start(t, nil)
 	cam.AllowLiveControl(refuse...)
@@ -89,7 +96,7 @@ func runAgainst(t *testing.T, refuse ...uint8) ([]string, []string) {
 			time.Sleep(50 * time.Millisecond)
 		}
 	}()
-	steps := runDLControl(ctx, tr, rec, 100*time.Millisecond)
+	steps := script(ctx, tr, rec)
 	stop()
 	<-loopDone
 	s.T.Close()
@@ -133,5 +140,17 @@ func TestDLControlStopsAtRefusal(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("no refusal result:\n%s", strings.Join(steps, "\n"))
+	}
+}
+
+func TestDLRecordScript(t *testing.T) {
+	steps, sent := runScriptAgainst(t, func(ctx context.Context, tr *transport, rec *recorder) []string {
+		return runDLRecord(ctx, tr, rec, 300*time.Millisecond)
+	})
+	if got := strings.Join(sent, " "); got != "0201 0200" {
+		t.Errorf("commands sent: %s, want 0201 0200", got)
+	}
+	if last := steps[len(steps)-1]; last != "recording check complete" {
+		t.Errorf("last result %q; all:\n%s", last, strings.Join(steps, "\n"))
 	}
 }

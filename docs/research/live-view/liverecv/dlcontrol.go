@@ -379,3 +379,52 @@ func runDLControl(ctx context.Context, t *transport, rec *recorder, pause time.D
 	e.result("script complete")
 	return e.steps
 }
+
+// runDLRecord is the short recording check (--dl-record): preview, record start,
+// recFor, record stop, preview. With --pipe it shows whether the preview stays sharp
+// while the camera records. It sends only record start and stop (and video mode
+// first if the camera is in another mode).
+func runDLRecord(ctx context.Context, t *transport, rec *recorder, recFor time.Duration) []string {
+	e := &dlExp{ctx: ctx, t: t, rec: rec, d: t.dl}
+	recStarted, recStopped := false, false
+	defer func() {
+		if recStarted && !recStopped {
+			cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			e.ctx = cctx
+			ret, _, err := e.send(cctx, dlRecord, 0x00, true)
+			e.result("cleanup: record stop: answer %02x, err %v", ret, err)
+		}
+		e.rec.mark("done")
+	}()
+	e.rec.mark("waiting-live")
+	if ok, err := e.wait(10*time.Second, func(camStatus) bool { return rec.sinceFrame() > 0 }); err != nil || !ok {
+		e.result("waiting for the preview and the status: ok=%v err=%v", ok, err)
+		return e.steps
+	}
+	if e.phase("preview-before", dlLong) != nil {
+		return e.steps
+	}
+	st, _ := e.d.status()
+	if st.recording() || st.capturing() {
+		e.result("the camera is recording or capturing already: nothing sent")
+		return e.steps
+	}
+	if st.mode != modeVideo && e.mode(modeVideo) != nil {
+		return e.steps
+	}
+	recStarted = true
+	if e.step("record-start", dlRecord, 0x01, true, 6*time.Second, func(s camStatus) bool { return s.state&0xC0 == 0x80 }) != nil {
+		return e.steps
+	}
+	if e.phase("recording", recFor) != nil {
+		return e.steps
+	}
+	if e.step("record-stop", dlRecord, 0x00, true, 8*time.Second, func(s camStatus) bool { return !s.recording() }) != nil {
+		return e.steps
+	}
+	recStopped = true
+	e.phase("preview-after", dlLong)
+	e.result("recording check complete")
+	return e.steps
+}

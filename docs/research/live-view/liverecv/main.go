@@ -86,6 +86,7 @@ func main() {
 		short   = flag.Duration("short", 5*time.Second, "with --with-control: length of the phases around the photo")
 		dlCtl   = flag.Bool("dl-control", false, "run the control-over-the-datalink test (LIVE_VIEW.md): record, photo, modes, under safety.CheckLiveControl")
 		pause   = flag.Duration("pause", 3*time.Second, "with --dl-control: wait between steps")
+		dlRec   = flag.Duration("dl-record", 0, "record for this long under live-view control (preview, start, wait, stop, preview); 0 = off")
 	)
 	flag.Parse()
 	pipeClean = !*pipeRaw
@@ -98,9 +99,13 @@ func main() {
 	}
 	var script func(ctx context.Context, t *transport, rec *recorder) []string
 	switch {
-	case btoi(*withCtl)+btoi(*bleDiag)+btoi(*dlCtl) > 1:
-		fmt.Fprintln(os.Stderr, "liverecv: --with-control, --ble-diag and --dl-control are separate runs")
+	case btoi(*withCtl)+btoi(*bleDiag)+btoi(*dlCtl)+btoi(*dlRec > 0) > 1:
+		fmt.Fprintln(os.Stderr, "liverecv: --with-control, --ble-diag, --dl-control and --dl-record are separate runs")
 		os.Exit(2)
+	case *dlRec > 0:
+		script = func(ctx context.Context, t *transport, rec *recorder) []string {
+			return runDLRecord(ctx, t, rec, *dlRec)
+		}
 	case *dlCtl:
 		script = func(ctx context.Context, t *transport, rec *recorder) []string {
 			return runDLControl(ctx, t, rec, *pause)

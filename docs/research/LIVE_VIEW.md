@@ -708,7 +708,13 @@ Open: during the recording the preview fell from about 2.3 to 0.14 Mbit/s (P-fra
 still 30 fps). The lens saw darkness for the whole run (average luma 17, the black level), so this may
 be only how a black picture compresses with recording's noise reduction; Mimo's preview held 3–4.5
 Mbit/s while recording a lit scene. To check with a lit scene before relying on the preview while
-recording.
+recording, watching the preview while the camera records 10 s:
+
+```bash
+~/osmo-captures/liverecv --dl-record 10s --pipe --out ~/osmo-captures/dlrec1 \
+  | ffplay -hide_banner -fflags nobuffer -flags low_delay -framedrop \
+      -probesize 32 -analyzeduration 0 -vf setpts=0 -f h264 -
+```
 
 ### Named status messages (`0x00/0x99`)
 
@@ -1083,7 +1089,8 @@ never talks to a camera.
 time, default 10 s), `--out` (folder), `--skip` (bytes dropped per `0x02` datagram in `stream.bin`,
 default 8), `--pipe` (complete H.264 frames to stdout, from the first IDR on, without SEI and the `0xff` NAL),
 `--pipe-raw` (with `--pipe`: frames exactly as received), `--ack` (receive slice between ACKs, default
-30 ms), `--dl-control` (the control test, with `--pause`), `--camera`, `--debug` (the osmo-sync hex-dump log; large, since every `0x02` datagram is
+30 ms), `--dl-control` (the control test, with `--pause`), `--dl-record <d>` (preview, record for
+`d`, stop, preview), `--camera`, `--debug` (the osmo-sync hex-dump log; large, since every `0x02` datagram is
 dumped) and `--replay <capture.pcap>` (no camera: rerun a capture through the recorder). Output:
 `capture.pcap`, `stream.bin` (raw payloads), `stream.h264` (reassembled frames), `frames.csv` (per
 frame: id, fragments, bytes, first and last arrival in ms, IDR) and `rate.csv`. It takes the camera

@@ -420,6 +420,15 @@ slice(s); SPS and PPS precede each IDR. Strict decoders (VideoToolbox) will like
 and the odd SEI removed when we build their samples (**inferred**, to try). The stream has no VUI
 timing (ffprobe reports a meaningless frame rate), so a player must clock frames by arrival time.
 
+**Correction (2026-12-12).** The order above is wrong, and the frame does carry a timestamp. A public
+description of the Pocket 3's protocol reads the start of each frame as a marker, a length and a
+timestamp-like counter; checked against our A5P captures (2,557 frames, two sessions), every frame
+starts with a 16-byte media header: `00 00 01 ff`, the u32-LE length of the access unit after it,
+four bytes of unknown meaning, and a u32-LE timestamp in milliseconds (1000 Hz measured; it restarts
+at 0 on a mode change). The access unit after it is SPS and PPS (keyframes), the slice, then the SEI
+and the delimiter. What we took for a 17-byte "0xff NAL" was this header plus the next start code.
+Current description: `docs/PROTOCOL.md` §4.10; reassembly: `internal/datalink/video.go`.
+
 `liverecv` now does this reassembly (`stream.h264`, `frames.csv`, and complete frames on `--pipe`);
 `--replay capture.pcap` reruns an earlier capture through it, without the camera. Replaying this
 capture gives a `stream.h264` identical to an independent reassembly in Python.
@@ -851,7 +860,7 @@ func (v *LiveView) Done() <-chan struct{}
 func (v *LiveView) Reason() EndReason
 
 type Frame struct {
-	AU       []byte    // H.264 Annex B, SEI and the DJI metadata NAL stripped (§4.10)
+	AU       []byte    // H.264 Annex B, SEI and delimiter stripped (§4.10)
 	Keyframe bool      // IDR, with SPS and PPS in AU
 	Width    int       // from the SPS last seen
 	Height   int

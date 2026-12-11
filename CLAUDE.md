@@ -20,6 +20,10 @@ The protocol is described in `docs/PROTOCOL.md`; code comments refer to its sect
   datalink; they pass only `safety.CheckLiveControl` (`docs/PROTOCOL.md` §8.2), exact 14-byte templates,
   called only by the live-view session. `Policy` keeps refusing them. A new frame there needs the exact
   bytes approved first and a test in `internal/safety`.
+- **Live view only on request.** `StartLiveView` runs only on an explicit user action (front ends never
+  start it implicitly, e.g. on connect or at start-up); it takes this computer off the internet, so it
+  always ends on idle, on a maximum duration and on exit, with Wi-Fi restored. Media operations never end
+  a live view on their own: only with `EndLiveView`, set after asking the user.
 - **Privacy.** Never log the camera's Wi-Fi password, the names of the user's Wi-Fi networks, or the
   names of non-camera Bluetooth devices. The config file and debug logs are created with mode `0600`.
 - **Self-contained.** The repository does not reference or depend on other protocol projects. The only
@@ -29,7 +33,9 @@ The protocol is described in `docs/PROTOCOL.md`; code comments refer to its sect
   events and returns typed errors (`docs/EVENTS.md` documents the JSON form; keep it in sync).
 - **OS-independent protocol code.** Only `internal/wifi` (per-OS backends behind `wifi.Backend`) and
   small per-OS helpers (such as `internal/pull/free_*.go`, `internal/proclock/lock_*.go`) may contain
-  OS-specific code.
+  OS-specific code. The one exception is the live view's decoder, `pkg/osmo/video`
+  (`decode_darwin.go`, cgo with VideoToolbox; `decode_other.go` returns `ErrNoDecoder`): it decodes
+  pictures and never talks to the camera.
 - **One process at a time.** Every `Client` operation holds `camera.lock` in the config directory
   (`internal/proclock`, an OS file lock with the owner's PID) for its duration, and a Wi-Fi connection
   until `Disconnect`; another osmo-sync gets `ErrInUse` ("camera is busy"). Config paths go
@@ -55,6 +61,7 @@ go run ./internal/tools/golicenses -check   # after go.mod changes: make license
 | `cmd/osmo-sync` | CLI: `scan`, `pair`, `list`, `pull`, `sync`, diagnostics, `licenses`; `--json` |
 | `pkg/osmo` | public core: `Client`, events, typed errors, `Transport` seam |
 | `pkg/osmo/osmotest` | fake camera for tests |
+| `pkg/osmo/video` | live-view frames to pictures: VideoToolbox on macOS, `ErrNoDecoder` elsewhere |
 | `internal/tui` | the terminal UI (Bubble Tea); imports `pkg/osmo` only |
 | `internal/duml` | DUML frame codec, CRCs, addresses |
 | `internal/ble` | BLE scan, session, pairing, Wi-Fi credentials; the R-SDK remote link |

@@ -53,6 +53,19 @@ come.
   there now come before it. `considered` keeps its meaning (candidates after the date filter), so it
   can be larger than `to_download`.
 
+### Changes with live view
+
+- **New operation `live_view`** (`state.op.kind`), for as long as a live view runs (`StartLiveView`;
+  the `live` command). Meanwhile `list`, `pull`, `sync`, `connect` and the Bluetooth operations fail with
+  the new error kind `live_view_active` (nothing sent, no `error` event: like `busy`, the operation never
+  started), unless a media operation asks to end the live view first.
+- **New state field `live_view`** and the link value `live_view` (Wi-Fi and the datalink outside
+  playback mode).
+- **New events:** `live_view_started`, `live_view_state`, `live_view_ended`. `camera_status` also comes
+  during a live view (from the datalink, about once a second while something changes).
+- **Frames are never events**: they have no JSON form. The `live` command writes the video to stdout
+  and its events (with `--json`, these JSON lines) to **stderr**.
+
 ### Changes with Camera control
 
 What a consumer written against the earlier events must know:
@@ -131,11 +144,12 @@ What a consumer written against the earlier events must know:
 |---|---|---|
 | `version` | int | grows with every `state_changed`; of two snapshots the higher is newer |
 | `camera` | object | omitted if no camera is known: `id`, `name`, `model` (omitted), `paired` (bool: for syncing), `remote_approved` (bool: as a remote, for control), `last_sync` (omitted) |
-| `link` | string | `none`, `ble_control` (the Bluetooth remote link), `media_session` (Wi-Fi and the datalink) |
+| `link` | string | `none`, `ble_control` (the Bluetooth remote link), `media_session` (Wi-Fi and the datalink), `live_view` (Wi-Fi and the datalink outside playback mode) |
 | `wifi` | string | `usual`, `joining` (leaving it for the camera's), `camera` (no internet), `restoring`, `unknown` (restoring failed) |
 | `control` | string | the control link: `closed`, `opening`, `live`, `suspended` |
-| `op` | object | omitted when idle: the running operation, else the open control link. `id` (also in every event's `op`, see below), `kind` (`scan`, `pair`, `connect`, `list`, `pull`, `sync`, `status`, `control`, `probe`, `battery`, `disconnect`), `phase` (`starting`, `finding`, `pairing`, `joining_wifi`, `opening_datalink`, `connected`, `listing`, `downloading`, `restoring_wifi`, `suspending_control`, `resuming_control`, `connecting_remote`, `live`, `command`), `started`, `progress` (omitted: `list_page`, `files_done`, `files_total`, `bytes_done`, `bytes_total`, `file`, `file_done`, `file_size`, `bytes_per_sec`), `approval` (omitted: `code`, `until`: the camera waits for confirmation on its screen) |
+| `op` | object | omitted when idle: the running operation, else the open control link. `id` (also in every event's `op`, see below), `kind` (`scan`, `pair`, `connect`, `list`, `pull`, `sync`, `status`, `control`, `probe`, `battery`, `disconnect`, `live_view`), `phase` (`starting`, `finding`, `pairing`, `joining_wifi`, `opening_datalink`, `connected`, `listing`, `downloading`, `restoring_wifi`, `suspending_control`, `resuming_control`, `connecting_remote`, `live`, `command`), `started`, `progress` (omitted: `list_page`, `files_done`, `files_total`, `bytes_done`, `bytes_total`, `file`, `file_done`, `file_size`, `bytes_per_sec`), `approval` (omitted: `code`, `until`: the camera waits for confirmation on its screen) |
 | `status` | object | omitted if never seen: the camera's last known CameraStatus, plus `seen` (time) and `live` (bool: from an open control link right now). When not live it may come from an earlier run or another osmo-sync (kept per camera in the config directory); its age is the time since `seen`. A status another process saw changes `Client.State()` without a `state_changed` |
+| `live_view` | string | `off`, `starting` (waking the camera, joining its Wi-Fi), `waiting_keyframe` (the datalink is up, no picture yet), `live`, `stalled` (no frame for a second: a photo being saved, a mode change, or trouble), `ending` (closing the datalink, restoring Wi-Fi) |
 
 **PullSummary**: `saved` (int), `saved_bytes` (int), `skipped` (int, already downloaded), `no_proxy`
 (int, videos without a proxy), `failed` (array of file names, omitted).
@@ -179,6 +193,28 @@ then every change. A recording started with `record start` goes on after osmo-sy
 | `wifi_restoring` [WiFiRestoring] | | leaving the camera's network |
 | `wifi_restored` [WiFiRestored] | `error` (omitted on success) | Wi-Fi is back, or why not |
 | `disconnected` [Disconnected] | | the session is closed |
+
+### Live view
+
+| type | fields | when |
+|---|---|---|
+| `live_view_started` [LiveViewStarted] | `camera`, `ssid`, `interface`, `no_internet` (bool, always true), `idle_timeout_ns`, `max_duration_ns` | the live view's datalink is up; frames follow. **No internet from here until `wifi_restored`** |
+| `live_view_state` [LiveViewState] | `state` (`waiting_keyframe`, `live`, `stalled`) | the picture started, stopped or came back |
+| `live_view_ended` [LiveViewEnded] | `reason`, `error` (omitted), `duration_ns`, `frames` (delivered), `dropped` (received, not delivered: before a keyframe, or the reader was slow), `lost` (never arrived whole), `recording` (bool: the camera was recording; the recording goes on) | the live view is over; Wi-Fi was restored before it (`wifi_restoring`, `wifi_restored`) |
+
+`reason` is one of `user` (stopped), `idle` (nobody watched for `idle_timeout_ns`), `max_duration`,
+`canceled` (the program is quitting), `camera_lost` (no picture for 3 s; 10 s while a photo is being saved
+or after a mode change), `wifi_lost` (the datalink failed: this computer left the camera's network),
+`media_operation` (a `list`, `pull` or `sync` asked to end it), `error`. The sequence is
+`wifi_connecting` … `datalink_opening`, `live_view_started`, then `live_view_state` and `camera_status`
+while it runs, then `wifi_restoring`, `wifi_restored`, `live_view_ended`.
+
+During a live view, record, photo, mode and shutter go over the camera's Wi-Fi datalink instead of
+Bluetooth: their `control_acked`, `control_done` and `error` events carry `op_kind` `live_view`, and the
+same checks apply (nothing is sent when the status says the command does not fit). A photo pauses the
+preview while the camera saves it (`live_view_state` `stalled`, then `live`); a mode change pauses it
+for about half a second. Only the modes `video`, `photo`, `slow_motion`, `timelapse`, `hyperlapse` and
+`supernight` can be selected then.
 
 ### Listing
 
@@ -231,6 +267,8 @@ that is not a core event:
 | `record`, `photo`, `mode` | CameraStatus after the command |
 | `shutter` | `action` (`take_photo`, `start_recording`, `stop_recording`: what it did), `status` (CameraStatus after it) |
 | `mode` (`--list`) | `modes` (array of mode names) |
+| `live` | `reason` (why it ended), `frames`, `dropped`, `lost` |
+| `live_record`, `live_photo`, `live_mode`, `live_shutter` | CameraStatus after a command typed during `live` |
 | `session` (every 5 s) | `playback_known`, `playback`, `storage_total`, `storage_free`, `battery` (omitted) |
 
 ## Errors
@@ -259,6 +297,7 @@ A failed command prints an `error` object and exits with status 1, or 130 if it 
 | `no_sync_history` | `sync` without `--since` or `--all`, and no earlier sync with this camera |
 | `busy` | another operation of the same process was running (operations are not queued) |
 | `in_use` | another osmo-sync process is using the camera (`camera is busy`, with its PID); nothing was sent |
+| `live_view_active` | a live view is running; stop it first (nothing was sent) |
 | `control_suspended` | a control command while the control link is suspended for a media session (or reopening); nothing was sent |
 | `no_remote_reply` | the camera did not answer the remote connection (`status`) |
 | `remote_rejected` | the remote connection was declined on the camera |

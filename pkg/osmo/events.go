@@ -318,6 +318,49 @@ type ControlDone struct {
 	Status    CameraStatus `json:"status"`
 }
 
+// LiveViewStarted: the live view's datalink is up (StartLiveView); frames follow.
+// This computer has no internet until wifi_restored.
+type LiveViewStarted struct {
+	OpRef
+	Camera      Camera        `json:"camera"`
+	SSID        string        `json:"ssid"`
+	Interface   string        `json:"interface"`
+	NoInternet  bool          `json:"no_internet"`
+	IdleTimeout time.Duration `json:"idle_timeout_ns"`
+	MaxDuration time.Duration `json:"max_duration_ns"`
+}
+
+// LiveViewState: the live view moved to State: waiting_keyframe (no picture yet),
+// live, or stalled (no frame for a second).
+type LiveViewState struct {
+	OpRef
+	State LiveState `json:"state"`
+}
+
+// LiveViewEnded: the live view is over, for Reason; Wi-Fi was restored before it
+// (wifi_restored). Recording: the camera's last status said it was recording (a
+// recording goes on). Frames were delivered, Dropped were received but not
+// delivered (before a keyframe, or the reader was slow), Lost never arrived whole.
+type LiveViewEnded struct {
+	OpRef
+	Reason    EndReason     `json:"reason"`
+	Err       string        `json:"error,omitempty"`
+	Duration  time.Duration `json:"duration_ns"`
+	Frames    int           `json:"frames"`
+	Dropped   int           `json:"dropped"`
+	Lost      int           `json:"lost"`
+	Recording bool          `json:"recording"`
+}
+
+// Type is "live_view_started".
+func (LiveViewStarted) Type() string { return "live_view_started" }
+
+// Type is "live_view_state".
+func (LiveViewState) Type() string { return "live_view_state" }
+
+// Type is "live_view_ended".
+func (LiveViewEnded) Type() string { return "live_view_ended" }
+
 // Type is "control_acked".
 func (ControlAcked) Type() string { return "control_acked" }
 

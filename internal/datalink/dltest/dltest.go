@@ -54,6 +54,25 @@ type Camera struct {
 	mode     uint8 // live control: the mode code (@57 of 0x02/0x80)
 	photos   uint16
 	refuse   map[uint8]bool // live control: modes answered with 01
+
+	peer       *net.UDPAddr  // the last handshake's sender
+	video      bool          // StreamVideo: preview on
+	period     time.Duration // between frames
+	keyEvery   int           // a keyframe every keyEvery frames
+	frameID    uint8
+	frameN     int    // frames since the last keyframe; -1: the next is one
+	ts         uint32 // the media header's timestamp, ms
+	photoPause time.Duration
+	savingTill time.Time // a photo is being saved: no preview, 0x84 @2
+	videoDone  chan struct{}
+	mute       bool // Mute: live-control commands are acted out but not answered
+}
+
+// Mute makes the fake act out live-control commands without answering them.
+func (c *Camera) Mute(on bool) {
+	c.mu.Lock()
+	c.mute = on
+	c.mu.Unlock()
 }
 
 // AllowLiveControl makes the fake also accept the live-view control frames
@@ -85,13 +104,126 @@ func (c *Camera) liveControl(fr duml.Frame) uint8 {
 		c.recState = map[uint8]uint8{1: 0x80, 0: 0x00}[arg]
 	case 0x01:
 		c.photos--
+		c.savingTill = time.Now().Add(c.photoPause)
 	case 0xE1:
 		if c.refuse[arg] {
 			return 1
 		}
+		if c.mode != arg {
+			c.ts, c.frameN = 0, -1 // the camera's clock restarts with a keyframe
+		}
 		c.mode = arg
 	}
 	return 0
+}
+
+// The A5P's preview parameter sets (1280×720), from our own capture.
+var (
+	videoSPS = []byte{0x67, 0x64, 0x00, 0x20, 0xac, 0xb4, 0x02, 0x80, 0x2d, 0xd3, 0x50, 0x10, 0x10, 0x10, 0x6d, 0x0a, 0x13, 0x50}
+	videoPPS = []byte{0x68, 0xee, 0x06, 0xf2, 0xc0}
+)
+
+// StreamVideo makes the fake stream a preview while the session is not in playback
+// mode, as the camera does (docs/PROTOCOL.md §4.10): a frame every period, a
+// keyframe (SPS, PPS, IDR) every keyEvery frames, sent as 0x02 fragments with the
+// media header. With AllowLiveControl, a photo pauses it for SetPhotoPause; a mode
+// change restarts the timestamp with a keyframe. StopVideo ends it.
+func (c *Camera) StreamVideo(period time.Duration, keyEvery int) {
+	c.mu.Lock()
+	if c.video {
+		c.mu.Unlock()
+		return
+	}
+	c.video, c.period, c.keyEvery, c.frameN = true, period, keyEvery, -1
+	done := make(chan struct{})
+	c.videoDone = done
+	c.mu.Unlock()
+	go func() {
+		tick := time.NewTicker(period)
+		defer tick.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-tick.C:
+			}
+			c.mu.Lock()
+			to, play, saving := c.peer, c.inPlay, time.Now().Before(c.savingTill)
+			c.mu.Unlock()
+			if to == nil || play || saving {
+				continue
+			}
+			for _, frag := range c.nextFrame() {
+				c.send(to, datalink.TypeVideo, frag)
+			}
+		}
+	}()
+	c.t.Cleanup(c.StopVideo)
+}
+
+// StopVideo stops the preview (the camera goes silent on it).
+func (c *Camera) StopVideo() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.video {
+		c.video = false
+		close(c.videoDone)
+	}
+}
+
+// SetPhotoPause is how long the preview pauses while a photo is saved (0x84 @2).
+func (c *Camera) SetPhotoPause(d time.Duration) {
+	c.mu.Lock()
+	c.photoPause = d
+	c.mu.Unlock()
+}
+
+// nextFrame builds the next frame and cuts it into 0x02 payloads (fragment header
+// and up to 1452 bytes each).
+func (c *Camera) nextFrame() [][]byte {
+	c.mu.Lock()
+	key := c.frameN < 0 || c.frameN >= c.keyEvery-1
+	if key {
+		c.frameN = 0
+	} else {
+		c.frameN++
+	}
+	id, ts := c.frameID, c.ts
+	c.frameID++
+	c.ts += uint32(c.period / time.Millisecond)
+	c.mu.Unlock()
+	var au []byte
+	nal := func(b ...byte) { au = append(append(au, 0, 0, 0, 1), b...) }
+	size := 900
+	if key {
+		nal(videoSPS...)
+		nal(videoPPS...)
+		nal(0x65, 0x88, 0x84)
+		size = 3500
+	} else {
+		nal(0x41, 0x9a, 0x02)
+	}
+	for len(au) < size {
+		au = append(au, byte(len(au))|0x01)
+	}
+	nal(0x06, 0x00, 0x01, 0x80)
+	nal(0x09, 0xf0)
+	b := make([]byte, datalink.MediaHeaderLen, datalink.MediaHeaderLen+len(au))
+	copy(b, []byte{0, 0, 1, 0xff})
+	binary.LittleEndian.PutUint32(b[4:], uint32(len(au)))
+	binary.LittleEndian.PutUint32(b[8:], 0x00a61190)
+	binary.LittleEndian.PutUint32(b[12:], ts)
+	b = append(b, au...)
+	const max = 1452
+	n := (len(b) + max - 1) / max
+	out := make([][]byte, 0, n)
+	for i := range n {
+		fh := make([]byte, datalink.FragmentHeaderLen, datalink.FragmentHeaderLen+max)
+		fh[8] = id
+		binary.LittleEndian.PutUint16(fh[9:], uint16(n)|uint16(i)<<7|0x6000)
+		out = append(out, append(fh, b[i*max:min(len(b), (i+1)*max)]...))
+	}
+	return out
 }
 
 // Start listens on 127.0.0.1. dump, if non-nil, is a list dump to answer from.
@@ -152,6 +284,10 @@ func (c *Camera) push80(to *net.UDPAddr) {
 	}
 	if c.liveCtl {
 		p[0] = 0x01 | c.recState
+		p[2] = 0x80
+		if time.Now().Before(c.savingTill) {
+			p[2] = 0x84
+		}
 		binary.LittleEndian.PutUint16(p[13:], c.photos)
 		p[57] = c.mode
 	}
@@ -230,7 +366,7 @@ func (c *Camera) serve() {
 		switch h.Type {
 		case datalink.TypeHandshake:
 			c.mu.Lock()
-			c.session = h.Session
+			c.session, c.peer = h.Session, from
 			c.mu.Unlock()
 			c.send(from, datalink.TypeHandshake, pkt[8:10])
 			c.status(from)
@@ -248,7 +384,13 @@ func (c *Camera) serve() {
 				c.answer(from, fr.Payload)
 				continue
 			}
-			c.send(from, typeReply, fr.Reply([]byte{c.liveControl(fr)}).MustEncode())
+			code := c.liveControl(fr)
+			c.mu.Lock()
+			mute := c.mute && fr.CmdSet == 0x02
+			c.mu.Unlock()
+			if !mute {
+				c.send(from, typeReply, fr.Reply([]byte{code}).MustEncode())
+			}
 			c.push80(from)
 		}
 	}

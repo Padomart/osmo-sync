@@ -18,14 +18,15 @@
 //	              Wireshark and stream_probe.py read it
 //	stream.bin    the 0x02 payloads in arrival order, --skip bytes dropped from each
 //	stream.h264   the H.264 elementary stream (Annex B): the 0x02 datagrams put back
-//	              together into frames by their fragment header; incomplete frames
-//	              are dropped
+//	              together into frames (datalink.Assembler), without their 16-byte
+//	              media header; incomplete frames are dropped
 //	frames.csv    one line per frame: id, fragments, bytes, arrival of its first and
-//	              last datagram, whether it carries an IDR slice
+//	              last datagram, whether it carries an IDR slice, the phase, the
+//	              camera's timestamp (ms) and whether it is decodable
 //	rate.csv      per-second packets and bytes of the 0x02 stream
 //
 // Each 0x02 datagram is the 8-byte datalink header, a 12-byte fragment header and
-// up to 1452 bytes of the frame (LIVE_VIEW.md, "Step 1 results"):
+// up to 1452 bytes of the frame (docs/PROTOCOL.md §4.10):
 //
 //	8..9    varies, meaning unknown
 //	10..11  the datalink seq again
@@ -37,8 +38,9 @@
 //
 // With --pipe the complete frames also go to stdout, for example into ffplay, to
 // watch the stream live and measure latency (LIVE_VIEW.md, step 3): from the first
-// IDR on, and without the DJI metadata NAL (header byte 0xff) and the SEI, which
-// only make decoders complain (--pipe-raw keeps them). The pipe never holds up the
+// IDR on, skipping frames after a loss until the next IDR, and without the SEI and
+// delimiter, which only make decoders complain (--pipe-raw keeps them and sends
+// every complete frame). The pipe never holds up the
 // receive loop: frames it cannot take at once are dropped and counted.
 package main
 
@@ -62,12 +64,13 @@ import (
 	"github.com/Padomart/osmo-sync/internal/datalink"
 	"github.com/Padomart/osmo-sync/internal/debuglog"
 	"github.com/Padomart/osmo-sync/internal/duml"
+	"github.com/Padomart/osmo-sync/internal/h264"
 	"github.com/Padomart/osmo-sync/internal/safety"
 	"github.com/Padomart/osmo-sync/internal/wifi"
 	"github.com/Padomart/osmo-sync/pkg/osmo"
 )
 
-const typeStream = 0x02 // docs/PROTOCOL.md §4.2
+const typeStream = datalink.TypeVideo
 
 func main() {
 	var (
@@ -75,7 +78,7 @@ func main() {
 		out     = flag.String("out", "", "output folder (default: ./liverecv-<time>)")
 		skip    = flag.Int("skip", datalink.HeaderLen, "bytes to drop from each 0x02 datagram in stream.bin / --pipe")
 		pipe    = flag.Bool("pipe", false, "also write the reassembled H.264 frames to stdout (for ffplay)")
-		pipeRaw = flag.Bool("pipe-raw", false, "with --pipe: send frames as received (keep the 0xff NAL and SEI, do not wait for an IDR)")
+		pipeRaw = flag.Bool("pipe-raw", false, "with --pipe: send every complete frame as received (keep the SEI and delimiter, do not wait for an IDR)")
 		camera  = flag.String("camera", "", "camera to use: part of its BLE name, or its ID (default: the Action 5 Pro)")
 		ack     = flag.Duration("ack", 30*time.Millisecond, "receive slice; an ACK goes out after each")
 		debug   = flag.Bool("debug", false, "also write the osmo-sync hex-dump debug log (large: every 0x02 datagram)")
@@ -410,6 +413,11 @@ func (t *transport) Remote(context.Context, osmo.Camera, osmo.RemoteRequest) (os
 	return nil, errUnsupported
 }
 
+// LiveView is osmo-sync's own live view; this tool records through Open instead.
+func (t *transport) LiveView(context.Context, osmo.LiveViewRequest) (osmo.LiveSession, error) {
+	return nil, errUnsupported
+}
+
 // session is the osmo.Session the client holds while we record.
 type session struct {
 	s      *datalink.Session
@@ -439,7 +447,6 @@ type recorder struct {
 	pcap, bin, csv *os.File
 	h264, frames   *os.File
 	pipeCh         chan []byte // complete frames for --pipe
-	pipeStarted    bool        // an IDR went to the pipe (clean mode)
 	pipeDone       chan struct{}
 	skip           int
 	local          net.IP
@@ -462,9 +469,8 @@ type recorder struct {
 	sizes    map[int]int
 	playback *bool
 
-	asm       assembly // the frame being put together
-	nFrames   int      // complete frames written
-	nDropped  int      // incomplete frames dropped
+	asm       datalink.Assembler
+	nFrames   int // complete frames written
 	nIDR      int
 	nPipeDrop int
 	frameSize map[int]int // fragment count -> frames
@@ -489,37 +495,6 @@ type phaseStats struct {
 	resolution         string
 }
 
-// assembly collects the fragments of one frame.
-type assembly struct {
-	active      bool
-	id          uint8
-	count       int
-	have        int
-	parts       [][]byte
-	first, last time.Time
-}
-
-// fragment parses the 12-byte fragment header after the datalink header.
-func fragment(raw []byte) (id uint8, count, index int, ok bool) {
-	const h = datalink.HeaderLen
-	if len(raw) < h+12 {
-		return 0, 0, 0, false
-	}
-	v := binary.LittleEndian.Uint16(raw[h+9:])
-	count, index = int(v&0x7f), int(v>>7&0x3f)
-	return raw[h+8], count, index, count > 0 && index < count
-}
-
-// hasIDR reports whether an Annex B frame contains an IDR slice (NAL type 5).
-func hasIDR(b []byte) bool {
-	for i := 0; i+3 < len(b); i++ {
-		if b[i] == 0 && b[i+1] == 0 && b[i+2] == 1 && b[i+3]&0x1f == 5 {
-			return true
-		}
-	}
-	return false
-}
-
 func newRecorder(dir string, skip int, pipe bool) (*recorder, error) {
 	r := &recorder{skip: skip, types: map[uint8]int{}, seqs: map[int]int{}, sizes: map[int]int{}, start: time.Now()}
 	var err error
@@ -537,7 +512,7 @@ func newRecorder(dir string, skip int, pipe bool) (*recorder, error) {
 		return nil, err
 	}
 	r.frameSize = map[int]int{}
-	fmt.Fprintln(r.frames, "frame,id,fragments,bytes,first_ms,last_ms,idr,phase")
+	fmt.Fprintln(r.frames, "frame,id,fragments,bytes,first_ms,last_ms,idr,phase,ts_ms,decodable")
 	if pipe {
 		r.pipeCh, r.pipeDone = make(chan []byte, 64), make(chan struct{})
 		go func() {
@@ -616,64 +591,43 @@ func (r *recorder) datagram(dg datalink.Datagram) {
 	r.reassemble(dg)
 }
 
-// reassemble adds a 0x02 datagram to the frame being put together and writes the
-// frame once all its fragments are in. A datagram of another frame ends the current
-// one: complete or not, it is never continued.
+// reassemble adds a 0x02 datagram to the frame being put together
+// (datalink.Assembler) and writes the frame once all its fragments are in.
 func (r *recorder) reassemble(dg datalink.Datagram) {
-	id, count, index, ok := fragment(dg.Raw)
+	vf, ok := r.asm.Add(dg.At, dg.Raw)
 	if !ok {
 		return
 	}
-	a := &r.asm
-	if a.active && (id != a.id || count != a.count) {
-		r.nDropped++
-		a.active = false
-	}
-	if !a.active {
-		*a = assembly{active: true, id: id, count: count, parts: make([][]byte, count), first: dg.At}
-	}
-	if a.parts[index] == nil {
-		a.parts[index] = dg.Raw[datalink.HeaderLen+12:]
-		a.have++
-	}
-	a.last = dg.At
-	if a.have < a.count {
-		return
-	}
-	var frame []byte
-	for _, p := range a.parts {
-		frame = append(frame, p...)
-	}
-	idr := hasIDR(frame)
+	idr := vf.Keyframe
 	if idr {
 		r.nIDR++
-		r.checkSPS(frame, a.last)
+		r.checkSPS(vf.AU, vf.Last)
 	}
 	if r.ph != nil {
 		r.ph.frames++
 		if idr {
 			r.ph.idr++
 		}
-		if !r.lastFrameAt.IsZero() && a.last.Sub(r.lastFrameAt) > r.ph.maxGap && r.lastFrameAt.After(r.ph.start) {
-			r.ph.maxGap = a.last.Sub(r.lastFrameAt)
+		if !r.lastFrameAt.IsZero() && vf.Last.Sub(r.lastFrameAt) > r.ph.maxGap && r.lastFrameAt.After(r.ph.start) {
+			r.ph.maxGap = vf.Last.Sub(r.lastFrameAt)
 		}
 	}
-	r.lastFrameAt = a.last
-	r.frameSize[a.count]++
-	r.maxFrame = max(r.maxFrame, len(frame))
+	r.lastFrameAt = vf.Last
+	r.frameSize[vf.Fragments]++
+	r.maxFrame = max(r.maxFrame, len(vf.AU)+datalink.MediaHeaderLen)
 	ms := func(t time.Time) float64 { return float64(t.Sub(r.first).Microseconds()) / 1000 }
 	phase := ""
 	if r.ph != nil {
 		phase = r.ph.name
 	}
-	fmt.Fprintf(r.frames, "%d,%d,%d,%d,%.3f,%.3f,%v,%s\n", r.nFrames, a.id, a.count, len(frame), ms(a.first), ms(a.last), idr, phase)
-	r.h264.Write(frame)
+	fmt.Fprintf(r.frames, "%d,%d,%d,%d,%.3f,%.3f,%v,%s,%d,%v\n", r.nFrames, vf.ID, vf.Fragments, len(vf.AU)+datalink.MediaHeaderLen,
+		ms(vf.First), ms(vf.Last), idr, phase, vf.Timestamp, vf.Decodable)
+	r.h264.Write(vf.AU)
 	r.nFrames++
-	if r.pipeCh != nil && (!pipeClean || r.pipeStarted || idr) {
-		out := frame
+	if r.pipeCh != nil && (!pipeClean || vf.Decodable) {
+		out := vf.AU
 		if pipeClean {
-			r.pipeStarted = true
-			out = cleanAU(frame)
+			out = h264.Clean(vf.AU)
 		}
 		select {
 		case r.pipeCh <- out:
@@ -681,7 +635,6 @@ func (r *recorder) reassemble(dg datalink.Datagram) {
 			r.nPipeDrop++
 		}
 	}
-	a.active = false
 }
 
 func (r *recorder) flushSecond() {
@@ -757,7 +710,7 @@ func (r *recorder) summary(dir string) {
 		}
 		say("0x02 sizes: %v; seq steps: %v", top(r.sizes, 5), top(r.seqs, 5))
 		say("frames: %d complete (%.1f/s), %d incomplete dropped, %d with an IDR slice; largest %d bytes; fragments per frame: %v",
-			r.nFrames, float64(r.nFrames)/max(span, 1e-9), r.nDropped, r.nIDR, r.maxFrame, top(r.frameSize, 5))
+			r.nFrames, float64(r.nFrames)/max(span, 1e-9), r.asm.Lost, r.nIDR, r.maxFrame, top(r.frameSize, 5))
 		if r.pipeCh != nil {
 			say("--pipe: %d frames dropped because the reader was slow", r.nPipeDrop)
 		}
@@ -850,37 +803,8 @@ func replayPcap(path, out string, skip int, pipe bool) error {
 	return nil
 }
 
-// pipeClean: --pipe sends cleaned frames from the first IDR on (not --pipe-raw).
+// pipeClean: --pipe sends cleaned, decodable frames (not --pipe-raw).
 var pipeClean = true
-
-// cleanAU returns an Annex B access unit without its SEI NAL units and without NAL
-// units whose forbidden bit is set (the DJI metadata NAL, header byte 0xff). Every
-// NAL unit kept gets a 4-byte start code.
-func cleanAU(b []byte) []byte {
-	var starts []int // index of the first byte after each 00 00 01
-	for i := 0; i+2 < len(b); i++ {
-		if b[i] == 0 && b[i+1] == 0 && b[i+2] == 1 {
-			starts = append(starts, i+3)
-			i += 2
-		}
-	}
-	out := make([]byte, 0, len(b))
-	for k, s := range starts {
-		e := len(b)
-		if k+1 < len(starts) {
-			e = starts[k+1] - 3
-			for e > s && b[e-1] == 0 { // trailing zeros belong to the next start code
-				e--
-			}
-		}
-		if s >= e || b[s]&0x80 != 0 || b[s]&0x1f == 6 {
-			continue
-		}
-		out = append(out, 0, 0, 0, 1)
-		out = append(out, b[s:e]...)
-	}
-	return out
-}
 
 // mark ends the current phase (logging what the stream did in it) and starts name.
 func (r *recorder) mark(name string) {
@@ -924,13 +848,13 @@ func (r *recorder) sinceFrame() time.Duration {
 
 // checkSPS notes the first SPS and every change of it, with the picture size.
 func (r *recorder) checkSPS(frame []byte, at time.Time) {
-	sps := nalOfType(frame, 7)
+	sps := h264.Find(frame, h264.TypeSPS)
 	if sps == nil || string(sps) == string(r.sps) {
 		return
 	}
 	first := r.sps == nil
 	r.sps = append([]byte(nil), sps...)
-	w, h, ok := spsSize(sps)
+	w, h, ok := h264.PictureSize(sps)
 	r.resolution = "?"
 	if ok {
 		r.resolution = fmt.Sprintf("%dx%d", w, h)
@@ -947,103 +871,4 @@ func (r *recorder) checkSPS(frame []byte, at time.Time) {
 		r.ph.sps++
 	}
 	say("SPS CHANGED at frame %d: %s (% x)", r.nFrames, r.resolution, sps[:min(len(sps), 8)])
-}
-
-// nalOfType returns the first NAL unit of type t in an Annex B access unit (from its
-// header byte to the next start code), nil if none.
-func nalOfType(b []byte, t byte) []byte {
-	for i := 0; i+3 < len(b); i++ {
-		if b[i] == 0 && b[i+1] == 0 && b[i+2] == 1 && b[i+3]&0x1f == t {
-			s, e := i+3, len(b)
-			for j := s; j+2 < len(b); j++ {
-				if b[j] == 0 && b[j+1] == 0 && (b[j+2] == 1 || b[j+2] == 0) {
-					e = j
-					break
-				}
-			}
-			return b[s:e]
-		}
-	}
-	return nil
-}
-
-// spsSize reads the picture size from an H.264 SPS NAL unit (header byte included).
-// It handles what this camera sends (no scaling matrices, POC type 0 or 2) and
-// reports !ok otherwise.
-func spsSize(nal []byte) (w, h int, ok bool) {
-	var rb []byte // without emulation-prevention bytes
-	for i := 1; i < len(nal); i++ {
-		if i >= 3 && nal[i] == 3 && nal[i-1] == 0 && nal[i-2] == 0 {
-			continue
-		}
-		rb = append(rb, nal[i])
-	}
-	pos := 0
-	bad := false
-	bit := func() int {
-		if pos >= len(rb)*8 {
-			bad = true
-			return 0
-		}
-		v := int(rb[pos/8]>>(7-pos%8)) & 1
-		pos++
-		return v
-	}
-	bits := func(n int) int {
-		v := 0
-		for range n {
-			v = v<<1 | bit()
-		}
-		return v
-	}
-	ue := func() int {
-		z := 0
-		for bit() == 0 && !bad && z < 32 {
-			z++
-		}
-		return 1<<z - 1 + bits(z)
-	}
-	profile := bits(8)
-	bits(16) // constraint flags, level
-	ue()     // sps id
-	chroma := 1
-	switch profile {
-	case 100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135:
-		if chroma = ue(); chroma == 3 {
-			bit()
-		}
-		ue()
-		ue()
-		bit()
-		if bit() == 1 { // scaling matrices: not handled
-			return 0, 0, false
-		}
-	}
-	ue() // log2_max_frame_num
-	switch ue() {
-	case 0:
-		ue()
-	case 1:
-		return 0, 0, false
-	}
-	ue()  // max_num_ref_frames
-	bit() // gaps allowed
-	wmbs, hmaps := ue()+1, ue()+1
-	frameMbsOnly := bit()
-	if frameMbsOnly == 0 {
-		bit()
-	}
-	bit() // direct_8x8
-	var cl, cr, ct, cb int
-	if bit() == 1 {
-		cl, cr, ct, cb = ue(), ue(), ue(), ue()
-	}
-	if bad {
-		return 0, 0, false
-	}
-	cx, cy := 1, 2-frameMbsOnly
-	if chroma == 1 {
-		cx, cy = 2, 2*(2-frameMbsOnly)
-	}
-	return wmbs*16 - cx*(cl+cr), (2-frameMbsOnly)*hmaps*16 - cy*(ct+cb), true
 }

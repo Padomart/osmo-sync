@@ -36,6 +36,86 @@ type Transport interface {
 	// Remote returns. No Wi-Fi is involved. The link must not be open while a Session
 	// is (docs/PROTOCOL.md §10).
 	Remote(ctx context.Context, cam Camera, req RemoteRequest) (Remote, error)
+	// LiveView opens the camera's datalink from req.LocalAddr without entering
+	// playback mode, so the camera streams its preview (docs/PROTOCOL.md §4.10), and
+	// reports frames and statuses until the LiveSession is closed or the datalink
+	// stops. Its commands go over the datalink under the live-view control profile
+	// (docs/PROTOCOL.md §8.2).
+	LiveView(ctx context.Context, req LiveViewRequest) (LiveSession, error)
+}
+
+// LiveViewRequest configures Transport.LiveView.
+type LiveViewRequest struct {
+	LocalAddr string // this computer's address on the camera network
+	Note      func(string)
+	Warn      func(string)
+	// Frame is called with every complete preview frame, in order, from the receive
+	// loop: it must not block.
+	Frame func(LiveFrame)
+	// Status is called with every status the camera pushes over the datalink (about
+	// ten a second), from the receive loop: it must not block.
+	Status func(LiveStatus)
+}
+
+// LiveFrame is one complete preview frame as Transport.LiveView delivers it.
+type LiveFrame struct {
+	AU        []byte // H.264 Annex B as received (the SEI and delimiter still in)
+	Keyframe  bool   // an IDR, with SPS and PPS
+	Decodable bool   // false before the first keyframe and after a loss up to the next
+	// Timestamp is the camera's clock for the frame, in milliseconds; it restarts at 0
+	// when the camera changes mode.
+	Timestamp uint32
+	Arrived   time.Time
+	Lost      int // frames lost since the previous frame delivered
+}
+
+// LiveStatus is the camera's status as it pushes it over the datalink during live
+// view: the fields of CameraStatus it carries (no mode name or parameters, no
+// overheat or sleep), and what the control commands wait for.
+type LiveStatus struct {
+	CameraStatus
+	Starting       bool // a recording start was requested and has not begun yet
+	Stopping       bool // a recording is stopping
+	SavingPhoto    bool // a photo is being saved: the preview pauses meanwhile
+	FinishingVideo bool // a recording's file is being closed
+	At             time.Time
+}
+
+// LiveSession is an open live-view datalink (Transport.LiveView).
+type LiveSession interface {
+	// Record sends record start or stop and waits for the camera's answer (5 s; one
+	// resend after 1.5 s): nil if it accepted it, ErrNotAcked if it refused it,
+	// ErrNoAnswer (also an ErrNotAcked) if no answer came. It does not wait for the
+	// status.
+	Record(ctx context.Context, action RecordAction) error
+	// Photo sends the photo command once (never resent: a second copy could take a
+	// second photo) and waits for the answer, like Record.
+	Photo(ctx context.Context) error
+	// SetMode sends a mode switch and waits for the answer, like Record. Only the
+	// modes of the live-view control profile can be sent (LiveViewModes).
+	SetMode(ctx context.Context, mode CameraMode) error
+	// Done is closed when the datalink stops: Close, or on its own (Err says why).
+	Done() <-chan struct{}
+	// Err is why the datalink stopped on its own; nil while it runs and after Close.
+	Err() error
+	// Close stops the receive loop and closes the datalink. The camera keeps doing
+	// what it does: a recording goes on.
+	Close() error
+}
+
+// LiveViewModes are the modes SetMode can select during live view (the live-view
+// control profile, docs/PROTOCOL.md §8.2).
+func LiveViewModes() []CameraMode {
+	return []CameraMode{ModeVideo, ModePhoto, ModeSlowMotion, ModeTimelapse, ModeHyperlapse, ModeSuperNight}
+}
+
+func liveViewMode(m CameraMode) bool {
+	for _, x := range LiveViewModes() {
+		if x == m {
+			return true
+		}
+	}
+	return false
 }
 
 // RemoteRequest configures Transport.Remote.

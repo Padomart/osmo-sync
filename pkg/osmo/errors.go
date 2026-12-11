@@ -65,6 +65,10 @@ var (
 	// ErrMediaConnected: the operation needs the remote link, which must not be open
 	// alongside the Wi-Fi connection (Connect); Disconnect first.
 	ErrMediaConnected = errors.New("camera is connected over Wi-Fi")
+	// ErrLiveViewActive: the operation needs the camera, which a live view holds
+	// (StartLiveView). Nothing was sent. List, Pull and Sync can end the live view
+	// instead (EndLiveView), after asking the user.
+	ErrLiveViewActive = errors.New("live view is running")
 
 	// Control (Record, Photo, SetMode). Nothing is sent when one of the checks on the
 	// camera's status fails (ErrWrongMode, ErrCameraBusy, ErrNoStorage,
@@ -171,6 +175,7 @@ var kinds = []struct {
 	{ErrIncomplete, "incomplete", "Run the pull again: unfinished files resume from their .part files."},
 	{ErrNoSyncHistory, "no_sync_history", "This is the first sync with this camera: choose the date to start from, or take everything on the camera."},
 	{ErrBusy, "busy", "Wait for the running operation to finish or cancel it."},
+	{ErrLiveViewActive, "live_view_active", "Stop the live view first; the camera serves one of them at a time."},
 	{ErrInUse, "in_use", "Another osmo-sync (the terminal UI, or a command in another window) is using the camera. Let it finish or quit it, then try again."},
 	{ErrControlSuspended, "control_suspended", "The camera is serving a sync or the file list over Wi-Fi; control comes back when that ends (disconnect a held session)."},
 	{ErrNoRemoteReply, "no_remote_reply", "Make sure no phone or remote is connected to the camera, then try again."},

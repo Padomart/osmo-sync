@@ -26,6 +26,28 @@ func OpenWired(ctx context.Context, port int, warn func(string)) (Session, *data
 	return startSession(dlHolder{s}, nil, held, warn), s, nil
 }
 
+// OpenWiredLive opens a real live-view datalink session against a fake camera on
+// 127.0.0.1:port (internal/datalink/dltest).
+func OpenWiredLive(ctx context.Context, port int, req LiveViewRequest) (LiveSession, error) {
+	s, err := datalink.Open(ctx, datalink.Options{IP: "127.0.0.1", Port: port})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.Register(); err != nil {
+		s.Close()
+		return nil, err
+	}
+	return startLive(s, nil, req), nil
+}
+
+// ShortenLiveAnswer makes live-view commands wait d for an answer and resend after
+// resend.
+func ShortenLiveAnswer(d, resend time.Duration) (restore func()) {
+	a, r := liveAnswerWait, liveResendWait
+	liveAnswerWait, liveResendWait = d, resend
+	return func() { liveAnswerWait, liveResendWait = a, r }
+}
+
 // OpenSession is the session of a connected client.
 func (c *Client) OpenSession() Session {
 	c.mu.Lock()
@@ -60,4 +82,16 @@ func ShortenCacheStat() (restore func()) {
 	s := cacheStat
 	cacheStat = 0
 	return func() { cacheStat = s }
+}
+
+// ShortenLiveTimers shortens the live view's checks: lost (no frame received),
+// grace (the same while a photo is saved or after a mode change), start (for the
+// first frame) and stall (state stalled).
+func ShortenLiveTimers(lost, grace, start, stall time.Duration) (restore func()) {
+	t, l, g, s, st, mp := liveTick, liveLostAfter, livePauseGrace, liveStartGrace, liveStallAfter, liveModePause
+	liveTick, liveLostAfter, livePauseGrace, liveStartGrace, liveStallAfter = 10*time.Millisecond, lost, grace, start, stall
+	liveModePause = min(mp, grace)
+	return func() {
+		liveTick, liveLostAfter, livePauseGrace, liveStartGrace, liveStallAfter, liveModePause = t, l, g, s, st, mp
+	}
 }

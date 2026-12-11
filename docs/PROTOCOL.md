@@ -375,8 +375,8 @@ Sent after registration and before entering playback, followed by a 300 ms recei
 
 ### 4.10 Live view (`pktType 0x02`)
 
-**Verified on the A5P** (December 2026, research only: osmo-sync does not use it yet; the
-measurements and the receiver are in `docs/research/LIVE_VIEW.md`).
+**Verified on the A5P** (December 2026; the measurements and the research receiver are in
+`docs/research/LIVE_VIEW.md`; reassembly is `internal/datalink/video.go`).
 
 **When it flows.** After the handshake and registration (§4.4, §4.5) the camera streams its preview
 as `pktType 0x02` for as long as the session is **not** in playback mode (§4.6). Entering playback
@@ -407,28 +407,40 @@ datagram).
 **Reassembly.** Collect the fragments of a frame id by index; once all of them are in, concatenate
 them in index order. A packet of another frame id ends the current frame: if it is still incomplete,
 drop it, and drop the frames after it until the next keyframe (a P-frame refers to the one before).
-Fragments of a frame arrive within a few milliseconds of each other.
+The same holds when a frame id is skipped entirely; frame ids run on without a gap across mode
+changes. Fragments of a frame arrive within a few milliseconds of each other.
 
-**Content.** Each frame is one H.264 access unit in Annex B form (start codes, no length prefixes):
+**Frame.** Each reassembled frame starts with a 16-byte media header, then one H.264 access unit:
 
-1. an SEI NAL (type 6) with a buffering period that names SPS id 32, which the stream never sends;
-2. an access-unit delimiter (type 9);
-3. a 17-byte DJI metadata NAL whose header byte is `0xff` (forbidden bit set, type 31), meaning of
-   its contents unknown;
-4. on keyframes, SPS (type 7) and PPS (type 8);
-5. the slice: IDR (type 5) or non-IDR (type 1).
+```
+media hdr:
+  0   00 00 01 ff  marker (it reads like a start code and a NAL header byte with the forbidden bit set)
+  4   u32-LE       length of the access unit that follows (= frame length - 16; held in every frame)
+  8   u32-LE       meaning unknown: the low u16 is constant (0x1190), the high u16 varies per frame
+  12  u32-LE       timestamp, milliseconds: +33/+34 per frame at 30 fps, 1000.1 ticks a second over
+                   34 s; it restarts at 0 when the camera changes mode (the next frame is a keyframe)
+```
 
-Strip 1 and 3 before decoding: decoders reject or complain about them, and the picture does not
-need them. What remains decodes as a standard stream.
+The access unit is in Annex B form (start codes, no length prefixes), in this order:
+
+1. on keyframes, SPS (type 7) and PPS (type 8);
+2. the slice: IDR (type 5) or non-IDR (type 1), one per frame;
+3. an SEI NAL (type 6) with a buffering period that names SPS id 32, which the stream never sends;
+4. an access-unit delimiter (type 9), at the end rather than the start.
+
+Drop 3 and 4 before decoding: decoders reject or complain about them, and the picture does not
+need them. What remains decodes as a standard stream. (Checked on 2,557 frames from two sessions:
+every frame has the marker, its length field matches, and the order is as above.)
 
 **Stream parameters (A5P, video mode):** H.264 High, level 3.2, 1280×720, 4:2:0, 8 bit, BT.709, limited
 range, progressive; about 30 fps; a keyframe (IDR with SPS and PPS) every 30 frames, i.e. once a
 second; I and P frames only (no B-frames, so no reorder delay); 3.7–4.1 Mbit/s, about 350 packets a
 second; P frames around 16 KB, keyframes 17–36 KB, at most 25 fragments seen per frame.
 
-**No timestamps.** The SPS carries no timing information and nothing in the packet is a known
-timestamp, so a player shows each frame when it is complete and does not pace playback itself. A
-viewer joining mid-stream waits up to a second for the next keyframe.
+**Timing.** The SPS carries no timing information; the media header's millisecond timestamp is the
+only clock. A live viewer shows each frame as soon as it is complete and uses the timestamp for
+statistics and to detect gaps (a jump of 491 ms when a recording started, 2,092 ms across the pause
+while a photo was saved). A viewer joining mid-stream waits up to a second for the next keyframe.
 
 **Verified:** 303 of 303 frames complete in 10 s and 1020 of 1020 in 34 s at about a metre, 30.00
 fps; glass-to-glass latency about 115 ms through ffplay on a Mac. Not yet known: behaviour at

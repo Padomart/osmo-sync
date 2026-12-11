@@ -82,6 +82,9 @@ type ScanResult struct {
 type ListOptions struct {
 	// Dump receives the raw list frames, for debugging; see DecodeDump.
 	Dump io.Writer
+	// EndLiveView ends a running live view (reason media_operation) instead of
+	// failing with ErrLiveViewActive. Front ends set it only after asking the user.
+	EndLiveView bool
 }
 
 // PullOptions configure Pull.
@@ -99,6 +102,8 @@ type PullOptions struct {
 	DryRun bool
 	// Dump: as in ListOptions, when Files is nil.
 	Dump io.Writer
+	// EndLiveView: as in ListOptions.
+	EndLiveView bool
 }
 
 // PullSummary counts the outcome of a pull.
@@ -147,6 +152,7 @@ type Client struct {
 	cache   *statusCache // each camera's last status, on disk
 	ctlOp   *Operation   // the control link's operation, while it is open
 	mediaOp *Operation   // the running operation's, in State
+	live    *LiveView    // the running live view (it holds op), guarded by smu
 
 	mu   sync.Mutex // guards conn and writes to cfg
 	conn *connection
@@ -183,7 +189,7 @@ func New(opts Options) (*Client, error) {
 		t = newRealTransport(opts.DebugLog.logger(), safety.Policy{Keepalive: opts.Keepalive, SyncTime: opts.SyncTime})
 	}
 	c := &Client{opts: opts, t: t, cfg: cfg, log: opts.DebugLog}
-	c.state = State{Link: LinkNone, WiFi: WiFiStateUsual, Control: ControlClosed}
+	c.state = State{Link: LinkNone, WiFi: WiFiStateUsual, Control: ControlClosed, LiveView: LiveOff}
 	c.cache = newStatusCache(filepath.Dir(cfg.Path()))
 	return c, nil
 }
@@ -426,10 +432,13 @@ func (c *Client) note(msg string) { c.emit(Note{Message: msg}) }
 func (c *Client) warn(msg string) { c.emit(Warning{Message: msg}) }
 
 // fail reports err as the Failure of op.
-func (c *Client) fail(op OpKind, err error) {
+func (c *Client) fail(op OpKind, err error) { c.failAs(OpRef{}, op, err) }
+
+// failAs is fail, as an event of operation ref.
+func (c *Client) failAs(ref OpRef, op OpKind, err error) {
 	err = classify(err)
 	c.log.Logf("%s: error: %v", op, err)
-	c.emit(Failure{Op: string(op), Err: err.Error(), Kind: ErrorKind(err), Hint: Hint(err)})
+	c.emitAs(ref, Failure{Op: string(op), Err: err.Error(), Kind: ErrorKind(err), Hint: Hint(err)})
 }
 
 // idleDisconnect ends a held media session that stayed idle for
@@ -467,7 +476,24 @@ const recordingAge = time.Minute
 // reports err. A control link is suspended for the operation, and reopened after it
 // unless a media session stays connected.
 func (c *Client) begin(kind OpKind, err *error) (func(), error) {
+	return c.beginOp(kind, err, false)
+}
+
+// beginOp is begin; endLive lets a media operation end a running live view first
+// (reason media_operation) instead of failing with ErrLiveViewActive.
+func (c *Client) beginOp(kind OpKind, err *error, endLive bool) (func(), error) {
 	c.smu.Lock()
+	if v := c.live; v != nil {
+		c.smu.Unlock()
+		if !endLive || !kind.media() {
+			// Like ErrBusy: the operation never started, so no Failure event.
+			*err = withKind(ErrLiveViewActive, fmt.Errorf("%s: live view is running; stop it first", kind))
+			return nil, *err
+		}
+		v.end(EndMediaOperation, nil)
+		<-v.Done()
+		c.smu.Lock()
+	}
 	if c.op != nil {
 		running := c.op.kind
 		c.smu.Unlock()
@@ -761,7 +787,32 @@ func (c *Client) connectTo(ctx context.Context, cam Camera) (err error) {
 			c.teardown(conn, OpRef{}) // a restore error is reported by WiFiRestored
 		}
 	}()
+	addr, err := c.wakeAndJoin(ctx, conn)
+	if err != nil {
+		return err
+	}
 
+	// 3. Datalink, playback mode.
+	c.emit(DatalinkOpening{})
+	conn.sess, err = c.t.Open(ctx, OpenRequest{
+		LocalAddr: addr, SyncTime: c.opts.SyncTime, Now: time.Now(), TimeZone: localZoneName(),
+		Note: c.note, Warn: c.warn,
+	})
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.conn = conn
+	c.mu.Unlock()
+	c.emit(Connected{Camera: cam, Playback: conn.sess.Playback()})
+	return nil
+}
+
+// wakeAndJoin wakes conn.cam over Bluetooth and joins its Wi-Fi, filling conn as it
+// goes so that teardown undoes whatever was done. It returns this computer's address
+// on the camera network.
+func (c *Client) wakeAndJoin(ctx context.Context, conn *connection) (string, error) {
+	cam := conn.cam
 	// 1. Bluetooth: pair (silently, if already approved), wake, credentials. The
 	// link stays up for the whole session and answers the camera's requests on it;
 	// a drop after the Wi-Fi handoff is normal and not an error.
@@ -778,48 +829,34 @@ func (c *Client) connectTo(ctx context.Context, cam Camera) (err error) {
 	switch {
 	case err == nil:
 		if err := c.save(cam, id, w); err != nil {
-			return err
+			return "", err
 		}
 	case errors.Is(classify(err), ErrNoCredentials) && saved.SSID != "" && saved.Password != "":
 		c.note("no credentials over BLE; using the saved ones")
 		w.SSID, w.Password = saved.SSID, saved.Password
 	default:
-		return err
+		return "", err
 	}
 
 	// 2. Wi-Fi.
 	wf, err := c.t.WiFi()
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := wf.Prepare(ctx); err != nil {
-		return err
+		return "", err
 	}
 	c.emit(WiFiConnecting{SSID: w.SSID, Interface: wf.Interface()})
 	conn.wifi, conn.ssid = wf, w.SSID // restore even if joining fails halfway
 	addr, err := wf.Connect(ctx, w.SSID, w.Password, c.opts.WiFiTimeout, c.note)
 	if err != nil {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return "", ctx.Err()
 		}
-		return withKind(ErrWiFiJoin, err)
+		return "", withKind(ErrWiFiJoin, err)
 	}
 	c.emit(WiFiConnected{SSID: w.SSID, Address: addr})
-
-	// 3. Datalink, playback mode.
-	c.emit(DatalinkOpening{})
-	conn.sess, err = c.t.Open(ctx, OpenRequest{
-		LocalAddr: addr, SyncTime: c.opts.SyncTime, Now: time.Now(), TimeZone: localZoneName(),
-		Note: c.note, Warn: c.warn,
-	})
-	if err != nil {
-		return err
-	}
-	c.mu.Lock()
-	c.conn = conn
-	c.mu.Unlock()
-	c.emit(Connected{Camera: cam, Playback: conn.sess.Playback()})
-	return nil
+	return addr, nil
 }
 
 // Disconnect leaves playback mode, closes the datalink, puts Wi-Fi back and drops the
@@ -941,7 +978,7 @@ func (c *Client) Battery(ctx context.Context) (b Battery, err error) {
 // List reads the media list of both storages, with series expanded into their files.
 // On error it may still return what was listed.
 func (c *Client) List(ctx context.Context, opts ListOptions) (files []File, err error) {
-	end, err := c.begin(OpList, &err)
+	end, err := c.beginOp(OpList, &err, opts.EndLiveView)
 	if err != nil {
 		return nil, err
 	}
@@ -973,7 +1010,7 @@ func (c *Client) list(ctx context.Context, sess Session, dump io.Writer) ([]File
 // the same name and size. Interrupted downloads stay as <name>.part and resume on the
 // next pull. Stalled files are skipped and reported with ErrIncomplete.
 func (c *Client) Pull(ctx context.Context, opts PullOptions) (sum PullSummary, err error) {
-	end, err := c.begin(OpPull, &err)
+	end, err := c.beginOp(OpPull, &err, opts.EndLiveView)
 	if err != nil {
 		return sum, err
 	}
@@ -1056,10 +1093,11 @@ type SyncOptions struct {
 	Since time.Time
 	// All takes every file on the camera, instead of those new since the last sync.
 	All bool
-	// WithProxies, DryRun, Dump: as in PullOptions.
+	// WithProxies, DryRun, Dump, EndLiveView: as in PullOptions.
 	WithProxies bool
 	DryRun      bool
 	Dump        io.Writer
+	EndLiveView bool
 }
 
 // SyncHistory is what the config remembers about the last successful sync with a
@@ -1107,7 +1145,7 @@ func (c *Client) History(id string) SyncHistory {
 // Wi-Fi, unless opts.Since or opts.All says where to start. Files already in Dest are
 // skipped as in Pull, so overlap is harmless.
 func (c *Client) Sync(ctx context.Context, opts SyncOptions) (sum PullSummary, err error) {
-	end, err := c.begin(OpSync, &err)
+	end, err := c.beginOp(OpSync, &err, opts.EndLiveView)
 	if err != nil {
 		return sum, err
 	}

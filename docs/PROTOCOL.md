@@ -693,6 +693,50 @@ list at all. The tests in `internal/safety/rsdk_test.go` change every payload by
 frames), every length and every cmd_type of the allowed frames and check that only the listed variations
 pass, under the right profile only.
 
+### 8.2 Live-view control: DUML frames on the datalink
+
+While the live view runs (§4.10) the camera offers no Bluetooth connection, so its controls travel as DUML
+on the datalink, as DJI Mimo sends them. These frames go through a third check, `safety.CheckLiveControl`,
+which only the live-view session calls. `Policy.CheckRaw` above keeps refusing all of them, so `scan`,
+`pair`, `list`, `pull` and `sync` cannot send one.
+
+Every allowed frame is one 14-byte template, `55 0e 04 66 02 01 SS SS 40 02 <id> <arg> CC CC`: app (`02`)
+to camera (`01`), flags `40`, command set `02`; only the DUML seq `SS SS` and the CRC16 `CC CC` vary. Each
+is wrapped in the usual type-`0x05` datalink packet with its routing header (§4.2).
+
+| command | `<id> <arg>` | DJI Mimo's frame (from a capture) |
+|---|---|---|
+| record start | `02 01` | `55 0e 04 66 02 01 96 f8 40 02 02 01 66 de` |
+| record stop | `02 00` | `55 0e 04 66 02 01 25 f9 40 02 02 00 a4 0a` |
+| photo | `01 01` | `55 0e 04 66 02 01 8f fc 40 02 01 01 dd be` |
+| mode video | `e1 01` | `55 0e 04 66 02 01 01 fd 40 02 e1 01 00 60` |
+| mode photo | `e1 05` | `55 0e 04 66 02 01 0b fc 40 02 e1 05 6e 04` |
+| mode slow motion | `e1 00` | `55 0e 04 66 02 01 87 fd 40 02 e1 00 d1 6c` |
+
+The record argument is `01` start, `00` stop (the other way round from R-SDK, §10.7). The mode codes are
+those of §10.5. Timelapse `02`, hyperlapse `0A` and SuperNight `28` pass only `CheckLiveControlTrial`,
+which the research tool `liverecv` uses for one test of each; each joins the table once it is verified.
+
+The camera answers each command with flags `c0` and payload `00` when it accepts it (0.3–0.5 s for record
+and mode, about 10 ms for a photo). A command may be sent again with the same DUML seq when the answer is
+late, as DJI Mimo does; the camera answers each copy. The photo command is never sent twice.
+
+The result shows in the `0x02/0x80` push (§4.7), which the camera sends at about 10 Hz on every datalink
+session:
+
+| offset | meaning |
+|---|---|
+| @0 | `01` idle; `+40` record start requested, `+80` recording, `c0` stopping; `+08` taking a photo |
+| @2 | `80` idle, `88` finishing a video, `84` saving a photo |
+| @13 | u16 LE photos left (photo mode) |
+| @17 | u16 LE seconds of recording left (video modes) |
+| @29 | u16 LE seconds recorded |
+| @57 | the mode (§10.5) |
+
+`02/18` (video resolution and frame rate), `02/8E` (parameters) and every other command stay refused.
+`internal/safety/livecontrol_test.go` pins the six frames above, changes every field to every value and
+checks that only the listed commands pass.
+
 ---
 
 ## 9. Verified on the Osmo Action 5 Pro (December 2026, macOS 26.7.2, Apple Silicon)

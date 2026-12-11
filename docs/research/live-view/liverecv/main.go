@@ -84,6 +84,9 @@ func main() {
 		bleDiag = flag.Bool("ble-diag", false, "run the Bluetooth diagnostic during live view (scans and a write-free GATT connect; no frames)")
 		stepDur = flag.Duration("step", 10*time.Second, "with --with-control: length of the long phases")
 		short   = flag.Duration("short", 5*time.Second, "with --with-control: length of the phases around the photo")
+		dlCtl   = flag.Bool("dl-control", false, "run the control-over-the-datalink test (LIVE_VIEW.md): record, photo, modes, under safety.CheckLiveControl")
+		trial   = flag.Bool("trial-modes", true, "with --dl-control: also try timelapse, hyperlapse and SuperNight, one each")
+		pause   = flag.Duration("pause", 3*time.Second, "with --dl-control: wait between steps")
 	)
 	flag.Parse()
 	pipeClean = !*pipeRaw
@@ -96,9 +99,13 @@ func main() {
 	}
 	var script func(ctx context.Context, t *transport, rec *recorder) []string
 	switch {
-	case *withCtl && *bleDiag:
-		fmt.Fprintln(os.Stderr, "liverecv: --with-control and --ble-diag are separate runs")
+	case btoi(*withCtl)+btoi(*bleDiag)+btoi(*dlCtl) > 1:
+		fmt.Fprintln(os.Stderr, "liverecv: --with-control, --ble-diag and --dl-control are separate runs")
 		os.Exit(2)
+	case *dlCtl:
+		script = func(ctx context.Context, t *transport, rec *recorder) []string {
+			return runDLControl(ctx, t, rec, *pause, *trial)
+		}
 	case *withCtl:
 		script = func(ctx context.Context, t *transport, rec *recorder) []string {
 			return runControlExperiment(ctx, t, rec, *stepDur, *short)
@@ -112,6 +119,13 @@ func main() {
 		fmt.Fprintln(os.Stderr, "liverecv:", err)
 		os.Exit(1)
 	}
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 func say(format string, a ...any) {
@@ -158,7 +172,7 @@ func run(dur time.Duration, out string, skip int, pipe bool, camera string, ack 
 			}
 		}
 	}()
-	t := &transport{log: log, rec: rec, ack: ack}
+	t := &transport{log: log, rec: rec, ack: ack, dl: newDLState()}
 	c, err := osmo.New(osmo.Options{Camera: camera, Events: events, Transport: t})
 	if err != nil {
 		return err
@@ -200,6 +214,15 @@ type transport struct {
 	seen      map[string]ble.Found
 	woken     ble.Found    // the camera Wake connected to
 	wakeClose func() error // closes the DUML Bluetooth link of the wake, once
+
+	dl  *dlState          // --dl-control: status and answers seen by the loop
+	dls *datalink.Session // the open datalink session, for --dl-control
+}
+
+func (t *transport) dlSession() *datalink.Session {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.dls
 }
 
 func (t *transport) found() ble.Found {
@@ -328,6 +351,9 @@ func (t *transport) Open(ctx context.Context, req osmo.OpenRequest) (osmo.Sessio
 		s.Close()
 		return nil, err
 	}
+	t.mu.Lock()
+	t.dls = s
+	t.mu.Unlock()
 	lctx, cancel := context.WithCancel(context.Background())
 	r := &session{s: s, cancel: cancel, done: make(chan struct{})}
 	go func() {
@@ -353,6 +379,9 @@ func (t *transport) loop(ctx context.Context, s *datalink.Session) error {
 	for ctx.Err() == nil {
 		for _, dg := range s.T.Recv(t.ack) {
 			t.rec.datagram(dg)
+			if t.dl != nil {
+				t.dl.frames(dg)
+			}
 		}
 		if err := s.T.Ack(); err != nil {
 			return err

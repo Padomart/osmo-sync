@@ -2,11 +2,12 @@
 
 Status: research, December 2026. Nothing here is in the product. Branch `research/live-view`.
 
-**Paused (2026-12-10)** until the DJI Mimo capture (Appendix A): live view works (720p30 H.264, ≈ 115
-ms), but control during it cannot use a separate Bluetooth link on the A5P, so it points to option B,
-control over the datalink ([Control during live view](#control-during-live-view-2026-12-10)). The
-wrap-up (PROTOCOL.md §4.10, done; "Proposed API", drafted; the PR into main) resumes after the
-capture: **no PR before it** (decision of 2026-12-10).
+**DJI Mimo capture analysed (2026-12-11):** Mimo uses Bluetooth only to wake the camera's Wi-Fi and
+controls everything over the datalink, as single DUML requests. The six frames for record, photo and
+the video/photo/slow-motion modes are approved as a narrow profile (`safety.CheckLiveControl`,
+PROTOCOL.md §8.2); a test run on the camera with `liverecv --dl-control` comes next. See
+[DJI Mimo capture](#dji-mimo-capture-2026-12-11). (Paused 2026-12-10 until this capture; no PR before
+the control part is settled.)
 
 Before merging into main (decision of 2026-12-10): the names of other protocol projects and their
 file references are taken out of this document, as the repository's self-contained rule requires;
@@ -586,11 +587,137 @@ frames on the datalink, as DJI Mimo most likely uses while it shows the live vie
   `internal/safety` (today `0x02/0x02`, `0x02/0xE1`, `0x02/0x01` are refused in every direction),
   with exact templates and tests, approved byte for byte before the first send.
 
+## DJI Mimo capture (2026-12-11)
+
+Recorded with the Mac's Wi-Fi sniffer (monitor mode on the camera's channel, decrypted in Wireshark) and
+the phone's Bluetooth HCI snoop log, because PCAPdroid's VPN stopped DJI Mimo from reaching the camera.
+The camera was power-cycled just before Mimo connected. Files and analysis scripts stay outside the
+repository (they contain the camera's Wi-Fi password, MAC address and serial number). All **known**
+(seen in the capture) unless marked.
+
+**Transport.** Mimo connects over Bluetooth only to wake the camera's Wi-Fi: `0x00/0x2b`, `0x07/0x45`,
+`0x07/0xBA`, `0x00/0x32`, `0x02/0x8E`, `0x07/0x39`, `0x07/0x48`, then SSID, password and MAC
+(`0x07/0x07`, `0x07/0x0e`, `0x07/0x0c`), about 1.5 s, and closes the link itself about 4 s later (HCI
+reason `0x16`), in all three sessions of the log. No control and no R-SDK frame goes over Bluetooth.
+Everything else is DUML on the datalink, in the same framing as ours (datalink header, 12-byte routing
+header, DUML frame; Mimo alternates byte 10 of the routing header between `00` and `60`).
+
+**Control.** Each action is one request from the app (`02`) to the camera (`01`), flags `40`, answered
+with flags `c0` and payload `00`:
+
+| t (s) | action | request | answer after |
+|---|---|---|---|
+| 16.9 | record start | `02/02` `01` | 460 ms |
+| 23.8 | record stop (a 7 s clip) | `02/02` `00` | 18 ms |
+| 31.4 | 1080p60 → 4K60 | `02/18` `10 06 00 00 00` | 315 ms |
+| 37.9 | → 1080p60 | `02/18` `0a 06 00 00 00` | 390 ms |
+| 45.2 | → 1080p30 | `02/18` `0a 03 00 00 00` | 330 ms |
+| 53.0 | → 1080p60 | `02/18` `0a 06 00 00 00` | 310 ms |
+| 57.8 | mode photo | `02/E1` `05` | 460 ms |
+| 62.8 | photo | `02/01` `01` | 9 ms |
+| 68.7 | mode video | `02/E1` `01` | 480 ms |
+| 73.9 | mode slow motion | `02/E1` `00` | 460 ms |
+| 81.0 | mode video | `02/E1` `01` | 510 ms |
+
+- The mode codes are R-SDK's (PROTOCOL.md §10.5). The `02/18` resolution codes are R-SDK's too: `0a`
+  1080p, `10` 4K, `2d` 2.7K, `67` 4K 4:3, `5f` 2.7K 4:3 (the 4:3 names inferred from R-SDK's list);
+  frame rate `03` 30, `06` 60, `07` 120 (inferred), `08` 240 (inferred). The camera came up at 1080p60
+  after the power cycle, so the first format change went to 4K.
+- In an earlier short test Mimo sent a mode command a second time with the same DUML seq when the answer
+  was late (≈ 470 ms); the camera answered both copies.
+- The preview kept flowing through every action, with a pause of 0.3–1 s at each command (about 0.5 s for
+  a mode or format change, 1 s for the photo). In photo mode it is 960×720 (4:3), otherwise 1280×720.
+- Nothing in the capture shows a refusal, so the camera's refusal codes are unknown.
+
+**Status.** Two sources:
+
+1. The `0x02/0x80` push (10 Hz), which our sessions already receive: recording state, photo capture,
+   mode, recording time and time left (layout in PROTOCOL.md §8.2). Enough to confirm record, photo and
+   mode. Resolution and frame rate are not in it.
+2. Named key-value pushes, `0x00/0x99` from `0x28` (about 50 a second): `cam_status`,
+   `cam_video_param_v2` (`[resolution][frame rate]` as in `02/18`), `cam_record_time`, `cam_storage`,
+   `cam_photo_param_new`, `cam_fov` and more, about 20 keys. Our sessions never receive them; see
+   [Named status messages](#named-status-messages-0x000x99).
+
+**Mimo's other traffic**, none of which we send or need for the profile: `0x07/0xBA` and `0x07/0xBD`
+(Wi-Fi module key-value messages), `0x00/0x99` capability queries (`camcap_*`), `0x00/0x74`,
+`0x00/0x76`, `0x00/0x32` (serial number), `0x00/0x6A` (clock, with the phone's time zone), `0x00/0x26`
+(media list and thumbnails over HTTP), `0x02/0x68 [08]`, `0x09/0xA8`, `0xEE/0x05`, `0xEE/0x06`,
+`0xEE/0x2F`, 1 Hz beats (`0x00/0x4F`, `0x00/0x51`, `0x00/0x81`, `0x00/0x82`, `0x02/0x61`, `0x07/0x44`)
+and `0x02/0x8E` polling at 14 Hz. TCP 7001 stays open with a one-byte `00` every second. Whether the
+camera accepts control from a session without them is what the test run settles.
+
+### Control over the datalink: test run
+
+Approved 2026-12-11: the six frames of PROTOCOL.md §8.2 under `safety.CheckLiveControl`, and one try
+each of timelapse (`02`), hyperlapse (`0A`) and SuperNight (`28`) under `CheckLiveControlTrial`.
+`liverecv --dl-control` runs, one command at a time, each confirmed by its answer and the `0x02/0x80`
+status before the next:
+
+preview 5 s → (video, if the camera is in another mode) → record start → 5 s → record stop → photo
+mode → photo → video → slow motion → video → timelapse → video → hyperlapse → video → SuperNight →
+video → preview 5 s
+
+It stops at the first answer that is not `00`, a missing answer (5 s; a record or mode command is sent
+once more with the same DUML seq after 1.5 s, a photo never), a status that does not confirm (6–8 s),
+or a stalled preview. Then it stops a recording it started and switches back to video, and Wi-Fi is
+restored as after any run. It leaves one short clip and one photo on the card.
+
+```bash
+go build -o ~/osmo-captures/liverecv ./docs/research/live-view/liverecv
+~/osmo-captures/liverecv --dl-control --out ~/osmo-captures/dlctl1
+```
+
+`--trial-modes=false` skips the three trial modes; `--pause` sets the wait between steps (3 s).
+
+### Named status messages (`0x00/0x99`)
+
+How Mimo gets them (**known** from the capture, cause **inferred**):
+
+- The `cam_*` keys arrive as plain pushes (flags `00`, nothing to answer) from the moment Mimo's first
+  `0x07/0xBA` is answered: 68 ms after it on the datalink, and 9–145 ms after it on Bluetooth in all
+  three sessions of the log. Mimo's per-key `0x00/0x99` requests start later (0.3 s) and so are not what
+  turns them on.
+- Our own Bluetooth wake sends `0x00/0x2b [04 00]` as Mimo does and receives no `0x00/0x99` at all, and
+  neither does any datalink session of ours: so `0x07/0xBA` is the one frame that comes right before
+  the pushes in every Mimo session and never in ours.
+- The camera answers `0x07/0xBA` with `e0`, which elsewhere means a refusal; the pushes start anyway.
+- The per-key requests (`02 02 00 00 <id u16> 00×4 00 <len u16> <name len u16> <name> 00×4` to `0x28`)
+  fetch the capability lists (`camcap_*`, for example the resolution and frame-rate pairs each mode
+  offers). Those arrive with flags `40` and want an answer, which our policy never sends over UDP.
+
+`0x07/0xBA` (to the Wi-Fi module `0x07`) carries `01 <op> 01 <counter> 00 45 33 a0 <len u16>` and then
+`[key u16][len u8][value]` items. Mimo sends it in two forms: op `02` with keys 6, 7, 8 and 9 and no
+values (by its shape a read: guess), on Bluetooth in every session and twice on the datalink; and, once
+on the datalink, op `00` with key 0x0A set to a 15-digit string (by its shape a write of an identifier:
+guess). Both were followed by the pushes.
+
+**Parked candidate for reading the video parameters (decision of 2026-12-11: not now; to be decided
+together with `02/18`).** Never sent. The read form only, on the datalink, once after registration,
+byte for byte as Mimo sent it at 0.77 s:
+
+```
+55 23 04 2e 02 07 SS SS 40 07 ba 01 02 01 a2 00 45 33 a0 0c 00 06 00 00 07 00 00 08 00 00 09 00 00 CC CC
+Mimo: 55 23 04 2e 02 07 ce f6 40 07 ba 01 02 01 a2 00 45 33 a0 0c 00 06 00 00 07 00 00 08 00 00 09 00 00 30 bd
+```
+
+App to Wi-Fi module `0x07`, flags `40`, 35 bytes, only the DUML seq and CRC16 varying. Expected: answer
+`e0`, then `cam_status` and `cam_video_param_v2` pushes within about 150 ms. Risk: the meaning of keys
+6–9 is unknown, and it is a Wi-Fi module command, so it would be a read-only exception to "no Wi-Fi
+settings" by its shape, not by documentation. If it does not start the pushes, the next candidate would
+be the write form, which I would not propose. With the pushes, a `02/18` change could be confirmed by
+`cam_video_param_v2`. Which pairs are allowed would come from the capture's `camcap_video_format`,
+hard-coded, since asking for it needs answers over UDP. In video mode it lists the resolutions `10`
+(4K), `67` (4K 4:3), `2d` (2.7K), `5f` (2.7K 4:3) and `0a` (1080p), each at the rates `01 02 03 04 05 06
+0a 07`, and 1080p also at `13` and `08` (read as 24, 25, 30, 48, 50, 60, 100, 120, 200 and 240 fps:
+inferred from `03` = 30 and `06` = 60); in slow motion only `10`/`07`, `2d`/`07`, `0a`/`08` and
+`0a`/`07`.
+
 ## Open questions after Step 1
 
 - **Control during live view:** no second Bluetooth connection is possible during the session (runs
   1 and 2, [Control during live view](#control-during-live-view-2026-12-10)); option B (control over
-  the datalink) waits for the DJI Mimo capture.
+  the datalink) is confirmed by the DJI Mimo capture; the test run of our own frames is next.
 - **DJI Mimo latency baseline** (skipped for now, decision of 2026-12-10).
 - **Behaviour at distance or through a wall** (skipped for now, decision of 2026-12-10).
 - How the preview reacts to mode and resolution changes (new SPS, aspect ratio).
@@ -915,7 +1042,7 @@ never talks to a camera.
 time, default 10 s), `--out` (folder), `--skip` (bytes dropped per `0x02` datagram in `stream.bin`,
 default 8), `--pipe` (complete H.264 frames to stdout, from the first IDR on, without SEI and the `0xff` NAL),
 `--pipe-raw` (with `--pipe`: frames exactly as received), `--ack` (receive slice between ACKs, default
-30 ms), `--camera`, `--debug` (the osmo-sync hex-dump log; large, since every `0x02` datagram is
+30 ms), `--dl-control` (the control test, with `--trial-modes` and `--pause`), `--camera`, `--debug` (the osmo-sync hex-dump log; large, since every `0x02` datagram is
 dumped) and `--replay <capture.pcap>` (no camera: rerun a capture through the recorder). Output:
 `capture.pcap`, `stream.bin` (raw payloads), `stream.h264` (reassembled frames), `frames.csv` (per
 frame: id, fragments, bytes, first and last arrival in ms, IDR) and `rate.csv`. It takes the camera

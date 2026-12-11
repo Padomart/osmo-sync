@@ -83,3 +83,15 @@ func ShortenCacheStat() (restore func()) {
 	cacheStat = 0
 	return func() { cacheStat = s }
 }
+
+// ShortenLiveTimers shortens the live view's checks: lost (no frame received),
+// grace (the same while a photo is saved or after a mode change), start (for the
+// first frame) and stall (state stalled).
+func ShortenLiveTimers(lost, grace, start, stall time.Duration) (restore func()) {
+	t, l, g, s, st, mp := liveTick, liveLostAfter, livePauseGrace, liveStartGrace, liveStallAfter, liveModePause
+	liveTick, liveLostAfter, livePauseGrace, liveStartGrace, liveStallAfter = 10*time.Millisecond, lost, grace, start, stall
+	liveModePause = min(mp, grace)
+	return func() {
+		liveTick, liveLostAfter, livePauseGrace, liveStartGrace, liveStallAfter, liveModePause = t, l, g, s, st, mp
+	}
+}

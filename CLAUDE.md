@@ -20,6 +20,10 @@ The protocol is described in `docs/PROTOCOL.md`; code comments refer to its sect
   datalink; they pass only `safety.CheckLiveControl` (`docs/PROTOCOL.md` §8.2), exact 14-byte templates,
   called only by the live-view session. `Policy` keeps refusing them. A new frame there needs the exact
   bytes approved first and a test in `internal/safety`.
+- **Live view only on request.** `StartLiveView` runs only on an explicit user action (front ends never
+  start it implicitly, e.g. on connect or at start-up); it takes this computer off the internet, so it
+  always ends on idle, on a maximum duration and on exit, with Wi-Fi restored. Media operations never end
+  a live view on their own: only with `EndLiveView`, set after asking the user.
 - **Privacy.** Never log the camera's Wi-Fi password, the names of the user's Wi-Fi networks, or the
   names of non-camera Bluetooth devices. The config file and debug logs are created with mode `0600`.
 - **Self-contained.** The repository does not reference or depend on other protocol projects. The only

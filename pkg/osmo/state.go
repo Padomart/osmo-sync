@@ -28,6 +28,8 @@ type State struct {
 	// Status is the camera's last known status: live from an open control link, else
 	// the one seen last (possibly by an earlier run, see Seen).
 	Status *KnownStatus `json:"status,omitempty"`
+	// LiveView is the live view's state (StartLiveView).
+	LiveView LiveState `json:"live_view"`
 }
 
 // Link is the connection to the camera.
@@ -37,6 +39,19 @@ const (
 	LinkNone    Link = "none"
 	LinkControl Link = "ble_control"   // the Bluetooth remote link (status, control)
 	LinkMedia   Link = "media_session" // Wi-Fi and the datalink (list, pull, sync)
+	LinkLive    Link = "live_view"     // Wi-Fi and the datalink out of playback (live view)
+)
+
+// LiveState is the state of the live view (StartLiveView).
+type LiveState string
+
+const (
+	LiveOff             LiveState = "off"
+	LiveStarting        LiveState = "starting"         // waking the camera, joining its Wi-Fi
+	LiveWaitingKeyframe LiveState = "waiting_keyframe" // the datalink is up; no picture yet
+	LiveRunning         LiveState = "live"             // frames are coming
+	LiveStalled         LiveState = "stalled"          // no frame for a second (a photo being saved, a mode change, or trouble)
+	LiveEnding          LiveState = "ending"           // closing the datalink, restoring Wi-Fi
 )
 
 // WiFiState is where this computer's Wi-Fi is.
@@ -74,6 +89,8 @@ const (
 	OpControl OpKind = "control"
 	OpProbe   OpKind = "probe"
 	OpBattery OpKind = "battery"
+	// OpLiveView is a live view (StartLiveView), for as long as it runs.
+	OpLiveView OpKind = "live_view"
 	// OpDisconnect ends an idle media session (Options.IdleDisconnect).
 	OpDisconnect OpKind = "disconnect"
 )
@@ -207,7 +224,7 @@ func (s State) coarse() State {
 func (s State) sameCoarse(o State) bool {
 	a, b := s.coarse(), o.coarse()
 	return ptrEq(a.Camera, b.Camera) && a.Link == b.Link && a.WiFi == b.WiFi && a.Control == b.Control &&
-		opEq(a.Op, b.Op) && ptrEq(a.Status, b.Status)
+		opEq(a.Op, b.Op) && ptrEq(a.Status, b.Status) && a.LiveView == b.LiveView
 }
 
 func ptrEq[T comparable](a, b *T) bool {
@@ -345,6 +362,20 @@ func (s *State) reduce(e Event, ref OpRef, now time.Time) {
 		}
 	case StatusReport:
 		s.Status = &KnownStatus{CameraStatus: e.Status, Seen: now, Live: true}
+	case LiveViewStarted:
+		s.Link = LinkLive
+		s.LiveView = LiveWaitingKeyframe
+		phase(PhaseLive)
+	case LiveViewState:
+		s.LiveView = e.State
+	case LiveViewEnded:
+		s.LiveView = LiveOff
+		if s.Link == LinkLive {
+			s.Link = LinkNone
+		}
+		if s.Status != nil {
+			s.Status.Live = false
+		}
 	case Failure:
 		approved()
 	}

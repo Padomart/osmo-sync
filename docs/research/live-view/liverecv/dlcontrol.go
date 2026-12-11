@@ -75,15 +75,14 @@ type camStatus struct {
 }
 
 func parseStatus(p []byte, at time.Time) (camStatus, bool) {
-	if len(p) < 58 {
+	ls, ok := datalink.ParseLiveStatus(p, at)
+	if !ok {
 		return camStatus{}, false
 	}
 	return camStatus{
-		state: p[0], busy: p[2],
-		photosLeft: binary.LittleEndian.Uint16(p[13:]),
-		recLeft:    binary.LittleEndian.Uint16(p[17:]),
-		recTime:    binary.LittleEndian.Uint16(p[29:]),
-		mode:       p[57], at: at,
+		state: ls.State, busy: ls.Busy,
+		photosLeft: uint16(ls.PhotosLeft), recLeft: uint16(ls.RecordLeft), recTime: uint16(ls.Recorded),
+		mode: ls.Mode, at: at,
 	}, true
 }
 

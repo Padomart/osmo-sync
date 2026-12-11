@@ -67,8 +67,17 @@ func frag(seq uint16, id uint8, index, count int, data []byte) []byte {
 	return append(append(raw, fh...), data...)
 }
 
+// media puts the 16-byte media header (docs/PROTOCOL.md §4.10) before an access unit.
+func media(ts uint32, au ...byte) []byte {
+	h := []byte{0, 0, 1, 0xff, 0, 0, 0, 0, 0x90, 0x11, 0xa6, 0, 0, 0, 0, 0}
+	binary.LittleEndian.PutUint32(h[4:], uint32(len(au)))
+	binary.LittleEndian.PutUint32(h[12:], ts)
+	return append(h, au...)
+}
+
 // TestReassembly: a complete frame, one missing a fragment (dropped when the next
-// frame starts), and one whose fragments arrive out of order.
+// frame starts), and one whose fragments arrive out of order (not decodable: the
+// frame before it was lost).
 func TestReassembly(t *testing.T) {
 	dir := t.TempDir()
 	r, err := newRecorder(dir, datalink.HeaderLen, false)
@@ -76,42 +85,30 @@ func TestReassembly(t *testing.T) {
 		t.Fatal(err)
 	}
 	t0 := time.Now()
-	idr := []byte{0, 0, 0, 1, 0x67, 0x64, 0, 0, 0, 1, 0x65, 0x88}
-	p := []byte{0, 0, 0, 1, 0x41, 0x9a}
+	idr := []byte{0, 0, 0, 1, 0x67, 0x64, 0, 0, 0, 1, 0x65, 0x88, 1, 2, 3}
+	p := []byte{0, 0, 0, 1, 0x41, 0x9a, 9}
+	f5, f7 := media(0, idr...), media(67, p...)
 	for i, raw := range [][]byte{
-		frag(0, 5, 0, 3, idr), frag(8, 5, 1, 3, []byte{1, 2}), frag(16, 5, 2, 3, []byte{3}),
-		frag(24, 6, 0, 2, p), // index 1 lost
-		frag(40, 7, 1, 2, []byte{9}), frag(32, 7, 0, 2, p),
+		frag(0, 5, 0, 3, f5[:10]), frag(8, 5, 1, 3, f5[10:20]), frag(16, 5, 2, 3, f5[20:]),
+		frag(24, 6, 0, 2, media(33, p...)[:10]), // index 1 lost
+		frag(40, 7, 1, 2, f7[10:]), frag(32, 7, 0, 2, f7[:10]),
 	} {
 		r.datagram(datalink.Datagram{At: t0.Add(time.Duration(i) * time.Millisecond), Raw: raw})
 	}
 	r.summary(dir)
 	r.close()
-	if r.nFrames != 2 || r.nDropped != 1 || r.nIDR != 1 {
-		t.Fatalf("frames %d, dropped %d, idr %d", r.nFrames, r.nDropped, r.nIDR)
+	if r.nFrames != 2 || r.asm.Lost != 1 || r.nIDR != 1 {
+		t.Fatalf("frames %d, lost %d, idr %d", r.nFrames, r.asm.Lost, r.nIDR)
 	}
 	es, _ := os.ReadFile(filepath.Join(dir, "stream.h264"))
-	want := append(append(append(append([]byte{}, idr...), 1, 2, 3), p...), 9)
+	want := append(append([]byte{}, idr...), p...)
 	if string(es) != string(want) {
 		t.Fatalf("stream.h264 % x, want % x", es, want)
 	}
 	csv, _ := os.ReadFile(filepath.Join(dir, "frames.csv"))
-	if n := len(strings.Split(strings.TrimSpace(string(csv)), "\n")); n != 3 || !strings.Contains(string(csv), ",5,3,15,") {
+	if n := len(strings.Split(strings.TrimSpace(string(csv)), "\n")); n != 3 || !strings.Contains(string(csv), ",5,3,31,") ||
+		!strings.Contains(string(csv), ",0,true\n") || !strings.Contains(string(csv), ",67,false\n") {
 		t.Fatalf("frames.csv:\n%s", csv)
-	}
-}
-
-func TestCleanAU(t *testing.T) {
-	au := []byte{
-		0, 0, 0, 1, 0x06, 0x00, 0x19, 0, 0, 0, 0x80, // SEI
-		0, 0, 0, 1, 0x09, 0x10, // AUD
-		0, 0, 0, 1, 0xff, 0x84, 0x43, 0, 0, 0x90, // DJI metadata
-		0, 0, 1, 0x41, 0xee, 0x27, 0x00, // slice (3-byte start code), then a trailing zero byte
-		0, 0, 0, 1, 0x41, 0x9a,
-	}
-	want := []byte{0, 0, 0, 1, 0x09, 0x10, 0, 0, 0, 1, 0x41, 0xee, 0x27, 0, 0, 0, 1, 0x41, 0x9a}
-	if got := cleanAU(au); string(got) != string(want) {
-		t.Fatalf("got  % x\nwant % x", got, want)
 	}
 }
 
@@ -122,7 +119,7 @@ func TestPhases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := []byte{0, 0, 0, 1, 0x41, 0x9a}
+	p := media(0, 0, 0, 0, 1, 0x41, 0x9a)
 	r.mark("a")
 	r.datagram(datalink.Datagram{At: time.Now(), Raw: frag(0, 1, 0, 1, p)})
 	r.datagram(datalink.Datagram{At: time.Now(), Raw: frag(8, 2, 0, 1, p)})

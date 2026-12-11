@@ -701,7 +701,7 @@ Not planned for now, but the natural next steps for the Wi-Fi layer:
 
 The protocol is based on reverse engineering by Konrad Iturbe ([Osmosis](https://github.com/KonradIT/osmosis), MIT) and Dmytro Antonov ([dji-remote](https://github.com/dimadesu/dji-remote), MIT); the remote protocol used
 by `status` on Rhönschrat's [DJI-Remote](https://github.com/rhoenschrat/DJI-Remote) (MIT) and DJI's
-[Osmo-GPS-Controller-Demo](https://github.com/dji-sdk/Osmo-GPS-Controller-Demo) (MIT); the license texts are in [`THIRD_PARTY_LICENSES`](THIRD_PARTY_LICENSES).
+[Osmo-GPS-Controller-Demo](https://github.com/dji-sdk/Osmo-GPS-Controller-Demo) (MIT); the live-preview frame header was first described by Brian Merchant's [Kaze for DJI](https://github.com/brianmerchant/Kaze-for-DJI) (MIT); the license texts are in [`THIRD_PARTY_LICENSES`](THIRD_PARTY_LICENSES).
 
 ## License
 

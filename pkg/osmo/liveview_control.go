@@ -11,6 +11,10 @@ import (
 // live view (1.4 s measured on the A5P; a variable for tests).
 var recordStopConfirm = 8 * time.Second
 
+// liveStatusStale: a command is not checked against a status older than this (the
+// camera sends one about ten times a second).
+const liveStatusStale = 3 * time.Second
+
 // Record starts or stops a recording over the datalink (the live-view control
 // profile). It checks the camera's status first and sends nothing if the command
 // does not fit (ErrAlreadyRecording, ErrNotRecording, ErrWrongMode: photo mode,
@@ -155,6 +159,9 @@ func (v *LiveView) command(ctx context.Context, name, mode string, check func(Li
 	}()
 	if !have {
 		return CameraStatus{}, withKind(ErrNoStatus, errors.New("no status from the camera yet"))
+	}
+	if age := time.Since(before.At); age > liveStatusStale {
+		return before.CameraStatus, withKind(ErrNoStatus, fmt.Errorf("no status from the camera for %s", age.Round(time.Second)))
 	}
 	if err := check(before); err != nil {
 		if errors.Is(err, errSame) {

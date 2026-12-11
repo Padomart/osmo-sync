@@ -80,6 +80,10 @@ static OSStatus vt_decode(vtdec *d, void *avcc, size_t len) {
 		return st;
 	}
 	d->status = noErr;
+	if (d->image) { // so that a frame the decoder drops never returns the previous picture
+		CFRelease(d->image);
+		d->image = NULL;
+	}
 	VTDecodeInfoFlags info = 0;
 	st = VTDecompressionSessionDecodeFrame(d->session, sample, 0, NULL, &info);
 	if (st == noErr) {

@@ -109,28 +109,40 @@ func runLive(ctx context.Context, a *app, scan, max time.Duration, out string) e
 		for {
 			select {
 			case l := <-lines:
-				liveCommand(ctx, a, c, v, l)
+				liveCommand(ctx, a, v, l)
 			case <-v.Done():
 				return
 			}
 		}
 	}()
 
-	var writeErr error
-	for f := range v.Frames() {
-		if writeErr != nil {
-			continue // until Stop closes Frames
+	// The writer may block on a player that stopped reading without closing the
+	// pipe; then the live view still ends (--max, Ctrl-C) and the command returns
+	// without it.
+	written := make(chan struct{})
+	go func() {
+		defer close(written)
+		var writeErr error
+		for f := range v.Frames() {
+			if writeErr != nil {
+				continue // until Stop closes Frames
+			}
+			if _, err := w.Write(f.AU); err != nil {
+				writeErr = err
+				a.say("the video output closed (%v); ending the live view", err)
+				go v.Stop()
+				continue
+			}
+			v.Touch()
 		}
-		if _, err := w.Write(f.AU); err != nil {
-			writeErr = err
-			a.say("the video output closed (%v); ending the live view", err)
-			go v.Stop()
-			continue
-		}
-		v.Touch()
-	}
+	}()
 	<-v.Done()
 	<-worked
+	select {
+	case <-written:
+	case <-time.After(2 * time.Second):
+		a.say("the video output is not reading; leaving it")
+	}
 	st := v.Stats()
 	a.result("live", map[string]any{"reason": v.Reason(), "frames": st.Frames, "dropped": st.Dropped, "lost": st.Lost})
 	if s, ok := v.Status(); ok && s.Recording {
@@ -143,9 +155,9 @@ func runLive(ctx context.Context, a *app, scan, max time.Duration, out string) e
 	return v.Err()
 }
 
-// liveCommand runs one line from stdin. The Client routes record, photo, mode
-// and shutter over the live view's datalink.
-func liveCommand(ctx context.Context, a *app, c *osmo.Client, v *osmo.LiveView, line string) {
+// liveCommand runs one line from stdin on the live view (not through the Client,
+// which would fall back to Bluetooth once the live view has ended).
+func liveCommand(ctx context.Context, a *app, v *osmo.LiveView, line string) {
 	f := strings.Fields(strings.ToLower(line))
 	if len(f) == 0 {
 		return
@@ -164,14 +176,14 @@ func liveCommand(ctx context.Context, a *app, c *osmo.Client, v *osmo.LiveView, 
 		if f[1] == "stop" {
 			action = osmo.RecordStop
 		}
-		st, err = c.Record(ctx, action)
+		st, err = v.Record(ctx, action)
 		did = map[osmo.RecordAction]string{osmo.RecordStart: "recording", osmo.RecordStop: "stopped"}[action]
 	case f[0] == "photo" && len(f) == 1:
-		st, err = c.Photo(ctx)
+		st, err = v.Photo(ctx)
 		did = "photo taken"
 	case f[0] == "shutter" && len(f) == 1:
 		var act osmo.ShutterAction
-		act, st, err = c.Shutter(ctx)
+		act, st, err = v.Shutter(ctx)
 		did = act.String()
 	case f[0] == "mode" && len(f) == 2:
 		mode, perr := osmo.ParseMode(f[1])
@@ -183,7 +195,7 @@ func liveCommand(ctx context.Context, a *app, c *osmo.Client, v *osmo.LiveView, 
 			a.say("  cannot select mode %q during live view; it can select: %s", f[1], strings.Join(names, ", "))
 			return
 		}
-		st, err = c.SetMode(ctx, mode)
+		st, err = v.SetMode(ctx, mode)
 		did = "mode"
 	default:
 		a.say("  unknown command %q; commands: %s", line, liveHelp)

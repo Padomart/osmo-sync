@@ -137,6 +137,23 @@ func TestAssemblerSkippedFrames(t *testing.T) {
 	}
 }
 
+// A pause of 128 frames or more wraps the 8-bit id "backwards": the assembler
+// starts over instead of taking every later fragment for a late piece.
+func TestAssemblerIDJump(t *testing.T) {
+	var dgs [][]byte
+	dgs = append(dgs, fragments(200, frame(0, true, 100))...)
+	dgs = append(dgs, fragments(201, frame(33, false, 3000))...)
+	dgs = append(dgs, fragments(199, frame(0, false, 100))...)    // late: dropped
+	dgs = append(dgs, fragments(150, frame(5000, false, 100))...) // 51 behind 201: a jump
+	dgs = append(dgs, fragments(151, frame(5033, true, 100))...)
+	dgs = append(dgs, fragments(152, frame(5066, false, 100))...)
+	a := &Assembler{}
+	res := feed(a, dgs)
+	if len(res) != 5 || res[2].id != 150 || res[2].dec || !res[3].dec || !res[4].dec || a.Lost != 1 {
+		t.Errorf("frames %+v, Lost %d", res, a.Lost)
+	}
+}
+
 func TestAssemblerBadMediaHeader(t *testing.T) {
 	bad := frame(0, true, 100)
 	binary.LittleEndian.PutUint32(bad[4:], 99) // wrong length

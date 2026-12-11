@@ -73,6 +73,10 @@ type Assembler struct {
 	Lost int
 }
 
+// lateWindow: a fragment up to this many frame ids behind is a late piece of an
+// earlier frame; further back, the ids jumped.
+const lateWindow = 4
+
 // Add takes one received datagram and returns the frame it completes, if any.
 // Datagrams other than 0x02 fragments are ignored.
 func (a *Assembler) Add(at time.Time, raw []byte) (VideoFrame, bool) {
@@ -82,6 +86,14 @@ func (a *Assembler) Add(at time.Time, raw []byte) (VideoFrame, bool) {
 	}
 	if a.havePrev {
 		switch d := int8(f.FrameID - a.prevID); {
+		case d < -lateWindow:
+			// Too far back to be late: the ids jumped (a pause of 128 frames or
+			// more wraps the 8-bit id). Start over from this frame.
+			if a.active {
+				a.lose()
+			}
+			a.Lost++
+			a.synced = false
 		case d < 0:
 			return VideoFrame{}, false // a late piece of an earlier frame
 		case d == 0:

@@ -221,7 +221,7 @@ func (l *realLive) command(ctx context.Context, name string, id, arg uint8, rese
 		case <-retry:
 			retry = nil
 			if err := l.s.T.ResendLiveControl(raw); err != nil {
-				return err
+				return withKind(ErrDatalink, fmt.Errorf("resend %s: %w", name, err))
 			}
 			l.log.Eventf("live view: %s not answered within %s: resent", name, liveResendWait)
 		case <-deadline.C:

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Padomart/osmo-sync/pkg/osmo/osmotest"
 )
@@ -103,5 +104,27 @@ func TestLivePlayerQuits(t *testing.T) {
 	if code != 0 || !strings.Contains(errOut.String(), "the video output closed") ||
 		!strings.Contains(errOut.String(), "live view ended (user)") || ft.OnCameraNetwork() {
 		t.Errorf("exit %d\n%s", code, errOut.String())
+	}
+}
+
+// blockingWriter is a player that stops reading but keeps the pipe open.
+type blockingWriter struct{ n int }
+
+func (w *blockingWriter) Write(p []byte) (int, error) {
+	if w.n++; w.n > 3 {
+		select {}
+	}
+	return len(p), nil
+}
+
+// A stuck player does not keep osmo-sync from ending the live view and exiting.
+func TestLivePlayerStuck(t *testing.T) {
+	ft := fakeCamera(t)
+	var errOut bytes.Buffer
+	start := time.Now()
+	code := run([]string{"live", "--max", "500ms"}, env{stdout: &blockingWriter{}, stderr: &errOut, transport: ft})
+	if code != 0 || time.Since(start) > 6*time.Second || !strings.Contains(errOut.String(), "not reading") ||
+		!strings.Contains(errOut.String(), "live view ended (max_duration)") || ft.OnCameraNetwork() {
+		t.Errorf("exit %d after %s\n%s", code, time.Since(start), errOut.String())
 	}
 }

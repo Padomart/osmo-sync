@@ -317,6 +317,21 @@ func (v *LiveView) onStatus(s LiveStatus) {
 	v.mu.Unlock()
 }
 
+// recordingStatus is the camera's status if it records (or is starting to) by the
+// live view's status, or by the client's last known one before the first.
+func (v *LiveView) recordingStatus() (CameraStatus, bool) {
+	v.mu.Lock()
+	st, have := v.status, v.haveStatus && time.Since(v.status.At) < liveStatusStale
+	v.mu.Unlock()
+	if have {
+		return st.CameraStatus, st.Recording || st.Starting
+	}
+	if cs, ok := v.c.recentStatus(recordingAge); ok && cs.Recording {
+		return cs, true
+	}
+	return CameraStatus{}, false
+}
+
 // supervise reports state and status changes and ends the live view when it must.
 func (v *LiveView) supervise(ctx context.Context) {
 	defer close(v.supDone)

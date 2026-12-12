@@ -26,6 +26,11 @@ Consumers should ignore unknown types and fields: new ones may be added. **Strin
 consumers must tolerate values they do not know; new ones (a thumbnail operation, live view, …) will
 come.
 
+### Changes in 0.4.2
+
+- **A `list`, `pull` or `sync` asking to end a live view while the camera records** fails with
+  `camera_busy` and leaves the live view running; it used to end the live view first.
+
 ### Changes in 0.4.1
 
 - **`camera_status` during a live view now has the battery** (`battery_percent`, 0 until its first

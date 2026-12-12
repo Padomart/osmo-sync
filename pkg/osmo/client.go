@@ -84,6 +84,8 @@ type ListOptions struct {
 	Dump io.Writer
 	// EndLiveView ends a running live view (reason media_operation) instead of
 	// failing with ErrLiveViewActive. Front ends set it only after asking the user.
+	// While the camera records, the operation fails with ErrCameraBusy and the live
+	// view keeps running.
 	EndLiveView bool
 }
 
@@ -488,6 +490,12 @@ func (c *Client) beginOp(kind OpKind, err *error, endLive bool) (func(), error) 
 		if !endLive || !kind.media() {
 			// Like ErrBusy: the operation never started, so no Failure event.
 			*err = withKind(ErrLiveViewActive, fmt.Errorf("%s: live view is running; stop it first", kind))
+			return nil, *err
+		}
+		// Refuse before ending it what would be refused after: the live view stays.
+		if st, ok := v.recordingStatus(); ok {
+			*err = withKind(ErrCameraBusy, fmt.Errorf("the camera is recording (%s); stop the recording first", Clock(st.RecordTime)))
+			c.fail(kind, *err)
 			return nil, *err
 		}
 		v.end(EndMediaOperation, nil)

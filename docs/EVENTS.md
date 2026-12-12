@@ -26,6 +26,24 @@ Consumers should ignore unknown types and fields: new ones may be added. **Strin
 consumers must tolerate values they do not know; new ones (a thumbnail operation, live view, …) will
 come.
 
+### Changes in 0.4.1
+
+- **`camera_status` during a live view now has the battery** (`battery_percent`, 0 until its first
+  push, within a second) and the new `storage_total_mb`, omitted when not known.
+
+### Changes with live view
+
+- **New operation `live_view`** (`state.op.kind`), for as long as a live view runs (`StartLiveView`;
+  the `live` command). Meanwhile `list`, `pull`, `sync`, `connect` and the Bluetooth operations fail with
+  the new error kind `live_view_active` (nothing sent, no `error` event: like `busy`, the operation never
+  started), unless a media operation asks to end the live view first.
+- **New state field `live_view`** and the link value `live_view` (Wi-Fi and the datalink outside
+  playback mode).
+- **New events:** `live_view_started`, `live_view_state`, `live_view_ended`. `camera_status` also comes
+  during a live view (from the datalink, about once a second while something changes).
+- **Frames are never events**: they have no JSON form. The `live` command writes the video to stdout
+  and its events (with `--json`, these JSON lines) to **stderr**.
+
 ### Changes with client state
 
 - **`op_id` and `op_kind` on every event**, so that events of the control link and of a media
@@ -52,24 +70,6 @@ come.
   (equal to every `file_started.count`) and `total_bytes`. `file_skipped` events for files already
   there now come before it. `considered` keeps its meaning (candidates after the date filter), so it
   can be larger than `to_download`.
-
-### Changes after 0.4.0
-
-- **`camera_status` during a live view now has the battery** (`battery_percent`, 0 until its first
-  push, within a second) and the new `storage_total_mb`, omitted when not known.
-
-### Changes with live view
-
-- **New operation `live_view`** (`state.op.kind`), for as long as a live view runs (`StartLiveView`;
-  the `live` command). Meanwhile `list`, `pull`, `sync`, `connect` and the Bluetooth operations fail with
-  the new error kind `live_view_active` (nothing sent, no `error` event: like `busy`, the operation never
-  started), unless a media operation asks to end the live view first.
-- **New state field `live_view`** and the link value `live_view` (Wi-Fi and the datalink outside
-  playback mode).
-- **New events:** `live_view_started`, `live_view_state`, `live_view_ended`. `camera_status` also comes
-  during a live view (from the datalink, about once a second while something changes).
-- **Frames are never events**: they have no JSON form. The `live` command writes the video to stdout
-  and its events (with `--json`, these JSON lines) to **stderr**.
 
 ### Changes with Camera control
 

@@ -489,9 +489,11 @@ func (m *Model) statusBar() string {
 			left += " · last sync " + k.History.LastSync.Local().Format("2006-01-02 15:04")
 		}
 		if st := m.client.State(); st.Status != nil && st.Camera != nil && st.Camera.ID == k.ID {
-			left += fmt.Sprintf(" · battery %d%%", st.Status.Battery)
-			if !st.Status.Live {
-				left += dimStyle.Render(" (" + ago(time.Since(st.Status.Seen)) + ")")
+			if st.Status.Battery > 0 { // 0: not known yet (a live view's first second)
+				left += fmt.Sprintf(" · battery %d%%", st.Status.Battery)
+				if !st.Status.Live {
+					left += dimStyle.Render(" (" + ago(time.Since(st.Status.Seen)) + ")")
+				}
 			}
 		}
 	}

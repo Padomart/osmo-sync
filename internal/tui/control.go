@@ -243,7 +243,11 @@ func (c *controlModel) view(m *Model) string {
 		state = "taking a photo"
 	}
 	row("State", state)
-	row("Battery", fmt.Sprintf("%d%%", st.Battery))
+	battery := "—" // not known yet
+	if st.Battery > 0 {
+		battery = fmt.Sprintf("%d%%", st.Battery)
+	}
+	row("Battery", battery)
 	row("Storage", fmt.Sprintf("%d MB free · %s left", st.StorageFreeMB, st.Left()))
 	if st.Overheat > 0 {
 		row("Heat", warnStyle.Render([]string{"", "warm", "too hot to record", "overheating"}[min(st.Overheat, 3)]))

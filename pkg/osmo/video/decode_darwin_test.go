@@ -5,6 +5,7 @@ package video
 import (
 	"context"
 	"os"
+	"runtime"
 	"testing"
 	"time"
 
@@ -15,7 +16,7 @@ import (
 
 // frames splits a test stream at its access-unit delimiters into frames, as the
 // live view delivers them (h264.Clean).
-func frames(t *testing.T, path string) []osmo.Frame {
+func frames(t testing.TB, path string) []osmo.Frame {
 	t.Helper()
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -155,6 +156,65 @@ func TestVideoToolboxDecodesDemo(t *testing.T) {
 			}
 		case <-time.After(5 * time.Second):
 			t.Fatalf("frame %d did not come", i)
+		}
+	}
+}
+
+// DecodeInto fills the planes it is given, so that a live view recycling a few
+// pictures allocates a bounded number of plane buffers: 60 s at 30 frames a second
+// allocate about the size of the pictures recycled, not 1800 of them.
+func TestDecodeIntoReuses(t *testing.T) {
+	fr := frames(t, "testdata/testsrc-720p.h264")
+	d, err := NewDecoder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	var pics [3]Picture
+	decode := func(i int, f osmo.Frame) {
+		if ok, err := d.DecodeInto(f, &pics[i%len(pics)]); err != nil || !ok {
+			t.Fatalf("frame %d: %v %v", i, ok, err)
+		}
+	}
+	for i, f := range fr[:len(pics)] {
+		decode(i, f)
+	}
+	luma := &pics[0].Planes[0][0]
+	n := 60 * 30
+	if testing.Short() {
+		n = 10 * 30
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for i := len(pics); i < n; i++ {
+		decode(i, fr[i%len(fr)])
+	}
+	runtime.ReadMemStats(&after)
+	if &pics[0].Planes[0][0] != luma {
+		t.Error("the luma plane was not reused")
+	}
+	if p := pics[(n-1)%len(pics)]; p.Width != 1280 || p.Height != 720 || p.Seq != fr[(n-1)%len(fr)].Seq {
+		t.Errorf("last picture: %d×%d seq %d", p.Width, p.Height, p.Seq)
+	}
+	picture := 1280 * 720 * 3 / 2
+	if got := after.TotalAlloc - before.TotalAlloc; got > uint64(4*picture) {
+		t.Errorf("%d frames allocated %d bytes, more than 4 pictures (%d)", n-len(pics), got, 4*picture)
+	}
+}
+
+func BenchmarkDecodeInto(b *testing.B) {
+	fr := frames(b, "testdata/testsrc-720p.h264")
+	d, err := NewDecoder()
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer d.Close()
+	var pics [3]Picture
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := d.DecodeInto(fr[i%len(fr)], &pics[i%len(pics)]); err != nil {
+			b.Fatal(err)
 		}
 	}
 }

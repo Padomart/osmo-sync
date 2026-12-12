@@ -36,6 +36,8 @@ come.
 - **New `live_view_state` values `saving` and `switching`** (also in the state's `live_view`): the
   picture paused for a photo being saved (or a video finished) or for a mode change, from the app or
   the camera's buttons. `stalled` now means only a pause with no known cause.
+- **`camera_status` during a live view keeps `mode_name` and `mode_params`** of the last Bluetooth
+  status while the mode stays the same; they used to be empty for the whole live view.
 
 ### Changes in 0.4.1
 
@@ -143,7 +145,7 @@ What a consumer written against the earlier events must know:
 | `mode` | string | `slow_motion`, `video`, `timelapse`, `photo`, `hyperlapse`, `live`, `uvc`, `supernight`, `tracking`, or `mode_0x..` for an unknown code |
 | `mode_code` | int | the camera's mode code |
 | `mode_name` | string | omitted; the mode as the camera shows it, e.g. `VIDEO` |
-| `mode_params` | string | omitted; e.g. `4K 60fps` |
+| `mode_params` | string | omitted; e.g. `4K 60fps`. During a live view (whose datalink lacks both), `mode_name` and `mode_params` are those of the last Bluetooth status (at most 5 minutes old) while the mode stays, omitted after a mode change |
 | `state` | string | `screen_off`, `idle`, `playback`, `capturing`, `pre_recording`, or `state_0x..` |
 | `recording` | bool | capturing or pre-recording outside photo mode |
 | `record_time_ns` | int | length of the current recording |

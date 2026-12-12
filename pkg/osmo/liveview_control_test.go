@@ -265,3 +265,44 @@ func TestLiveModePauseIsSwitching(t *testing.T) {
 		t.Errorf("no cause: switching %v, stalled %v", sw, st)
 	}
 }
+
+// The datalink status has no mode name or parameters: the live view keeps those of
+// the last Bluetooth status while the mode stays, and drops them on a mode change.
+func TestLiveKeepsModeFormat(t *testing.T) {
+	c, _, rec := newClient(t, osmotest.Camera{StatusEvery: 20 * time.Millisecond}, nil)
+	defer rec.stop()
+	ctx := context.Background()
+	if st, err := c.Status(ctx); err != nil || st.ModeParams != "4K 60fps" {
+		t.Fatalf("status over Bluetooth: %v %+v", err, st)
+	}
+	v, err := c.StartLiveView(ctx, osmo.LiveViewOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	drain(v)
+	defer v.Stop()
+	for end := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if s := c.State().Status; s != nil && s.Live && s.StorageTotalMB != 0 { // a datalink status
+			if s.ModeName != "VIDEO" || s.ModeParams != "4K 60fps" {
+				t.Errorf("State().Status during the live view: %q %q", s.ModeName, s.ModeParams)
+			}
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("no datalink status in State")
+		}
+	}
+	if s, _ := v.Status(); s.ModeParams != "4K 60fps" {
+		t.Errorf("LiveView.Status: %q", s.ModeParams)
+	}
+	if _, err := v.SetMode(ctx, osmo.ModePhoto); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.SetMode(ctx, osmo.ModeVideo); err != nil { // back: still not known
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond) // a status tick and a report
+	if s := c.State().Status; s == nil || s.Mode != osmo.ModeVideo || s.ModeName != "" || s.ModeParams != "" {
+		t.Errorf("after a mode change: %+v", s)
+	}
+}

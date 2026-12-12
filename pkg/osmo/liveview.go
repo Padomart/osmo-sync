@@ -80,6 +80,10 @@ var (
 	liveModePause  = 3 * time.Second  // how long after a mode command the grace applies
 )
 
+// liveFormatAge: a full status (Bluetooth) at most this old gives the live view the
+// mode's name and parameters, which the datalink status lacks.
+const liveFormatAge = 5 * time.Minute
+
 // LiveView is a running live view (StartLiveView). Its methods may be called from
 // any goroutine.
 type LiveView struct {
@@ -105,16 +109,19 @@ type LiveView struct {
 	status        LiveStatus
 	haveStatus    bool
 	ready         chan struct{} // closed on the first status
-	emitted       CameraStatus
-	haveEmitted   bool
-	touched       time.Time
-	modeAt        time.Time       // the last mode command
-	sub           chan LiveStatus // the running command's, nil otherwise
-	stats         LiveStats
-	ending        bool
-	reason        EndReason
-	err           error // why it ended (nil for user, idle, max_duration)
-	restoreErr    error
+	// format: the mode's name and parameters from the last full status before the
+	// live view (the datalink status lacks them), kept while the mode stays formatMode.
+	format      *CameraStatus
+	emitted     CameraStatus
+	haveEmitted bool
+	touched     time.Time
+	modeAt      time.Time       // the last mode command
+	sub         chan LiveStatus // the running command's, nil otherwise
+	stats       LiveStats
+	ending      bool
+	reason      EndReason
+	err         error // why it ended (nil for user, idle, max_duration)
+	restoreErr  error
 
 	cmd     sync.Mutex // one command at a time
 	stop    chan struct{}
@@ -171,6 +178,9 @@ func (c *Client) StartLiveView(ctx context.Context, opts LiveViewOptions) (*Live
 		return fail(withKind(ErrMediaConnected, errors.New("a media session is held: disconnect first")), nil)
 	}
 	c.mutate(func(s *State) { s.LiveView = LiveStarting })
+	if st, ok := c.recentStatus(liveFormatAge); ok && (st.ModeName != "" || st.ModeParams != "") {
+		v.format = &st
+	}
 	cam, err := c.find(ctx)
 	if err != nil {
 		return fail(err, nil)
@@ -220,6 +230,9 @@ func (v *LiveView) Touch() {
 }
 
 // Status is the camera's latest status over the datalink; false before the first.
+// The datalink carries no ModeName and ModeParams: they are kept from the last
+// Bluetooth status (at most 5 minutes old) while the mode stays the same, and
+// empty after a mode change.
 func (v *LiveView) Status() (CameraStatus, bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -311,6 +324,13 @@ func (v *LiveView) onStatus(s LiveStatus) {
 	v.mu.Lock()
 	if !v.haveStatus {
 		close(v.ready)
+	}
+	if f := v.format; f != nil {
+		if s.Mode == f.Mode {
+			s.ModeName, s.ModeParams = f.ModeName, f.ModeParams
+		} else {
+			v.format = nil // a new mode: its format is not known until a full status says it
+		}
 	}
 	if v.haveStatus && s.Mode != v.status.Mode {
 		v.modeAt = time.Now() // changed on the camera too: the preview pauses

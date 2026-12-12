@@ -51,7 +51,7 @@ type Decoder interface {
 	// allocates new ones and puts them in dst), so that a caller can recycle a few
 	// pictures instead of leaving about 1.4 MB a frame to the garbage collector. It
 	// reports whether dst holds a new picture; with false and no error, dst is
-	// unchanged.
+	// unchanged; after an error, dst's pixels are undefined.
 	DecodeInto(f osmo.Frame, dst *Picture) (bool, error)
 	// Latest is the newest decoded picture. Its planes are shared with the picture
 	// Decode or DecodeInto returned: a caller that recycles pictures with

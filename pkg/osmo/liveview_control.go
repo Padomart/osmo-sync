@@ -107,14 +107,22 @@ func (v *LiveView) SetMode(ctx context.Context, mode CameraMode) (CameraStatus, 
 }
 
 // Shutter does what the camera's shutter button does now (CameraStatus.ShutterAction):
-// Photo in photo mode, else Record stop while recording or Record start.
+// Photo in photo mode, else Record stop while recording or Record start. Without
+// a status from the camera within 2 s of the start it fails with ErrNoStatus and
+// action 0.
 func (v *LiveView) Shutter(ctx context.Context) (ShutterAction, CameraStatus, error) {
 	v.awaitStatus(ctx)
-	act := v.statusNow().ShutterAction()
-	var (
-		st  CameraStatus
-		err error
-	)
+	st, ok := v.Status()
+	if !ok { // the action is unknown without a status; Record would only wait again
+		err := withKind(ErrNoStatus, fmt.Errorf("no status from the camera within %s", liveFirstStatus))
+		if cerr := ctx.Err(); cerr != nil {
+			err = cerr
+		}
+		v.c.emitAs(v.ref(), Failure{Op: "shutter", Err: err.Error(), Kind: ErrorKind(err), Hint: Hint(err)})
+		return 0, st, err
+	}
+	act := st.ShutterAction()
+	var err error
 	switch act {
 	case ShutterTakePhoto:
 		st, err = v.Photo(ctx)

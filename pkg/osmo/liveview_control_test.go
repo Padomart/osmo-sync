@@ -201,6 +201,10 @@ func TestLiveControlBeforeFirstStatus(t *testing.T) {
 	if _, err := v2.Photo(ctx); !errors.Is(err, osmo.ErrNoStatus) {
 		t.Errorf("photo without a status: %v", err)
 	}
+	start := time.Now()
+	if act, _, err := v2.Shutter(ctx); !errors.Is(err, osmo.ErrNoStatus) || act != 0 || time.Since(start) > time.Second {
+		t.Errorf("shutter without a status: %s %v after %s (one wait only)", act, err, time.Since(start))
+	}
 	if n := len(ft2.Commands()); n != 0 {
 		t.Errorf("%d commands sent: %v", n, ft2.Commands())
 	}
@@ -304,5 +308,53 @@ func TestLiveKeepsModeFormat(t *testing.T) {
 	time.Sleep(200 * time.Millisecond) // a status tick and a report
 	if s := c.State().Status; s == nil || s.Mode != osmo.ModeVideo || s.ModeName != "" || s.ModeParams != "" {
 		t.Errorf("after a mode change: %+v", s)
+	}
+
+	// A later live view takes them only from a Bluetooth status, not from what the
+	// previous live view reported (State.Status, refreshed by every live status).
+	defer osmo.ShortenLiveFormatAge(300 * time.Millisecond)()
+	if _, err := v.SetMode(ctx, osmo.ModePhoto); err != nil {
+		t.Fatal(err)
+	}
+	v.Stop()
+	if _, err := c.Status(ctx); err != nil { // a fresh Bluetooth status: photo mode, no format (the fake clears it)
+		t.Fatal(err)
+	}
+	c2, ft2, rec2 := newClient(t, osmotest.Camera{StatusEvery: 20 * time.Millisecond}, nil)
+	defer rec2.stop()
+	if _, err := c2.Status(ctx); err != nil {
+		t.Fatal(err)
+	}
+	v2, err := c2.StartLiveView(ctx, osmo.LiveViewOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	drain(v2)
+	time.Sleep(400 * time.Millisecond) // past the format age since the Bluetooth status
+	st := ft2.CameraStatus()
+	st.Battery-- // a change, reported with the kept format and a fresh Seen
+	ft2.SetStatus(st)
+	for end := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if s := c2.State().Status; s != nil && s.Battery == st.Battery {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("the change was not reported")
+		}
+	}
+	v2.Stop()
+	// State.Status still says 4K 60fps, seen just now (the live view's last report).
+	if s := c2.State().Status; s == nil || s.ModeParams != "4K 60fps" || time.Since(s.Seen) > 200*time.Millisecond {
+		t.Fatalf("State().Status after the first live view: %+v", s)
+	}
+	v3, err := c2.StartLiveView(ctx, osmo.LiveViewOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	drain(v3)
+	defer v3.Stop()
+	time.Sleep(100 * time.Millisecond)
+	if s, ok := v3.Status(); !ok || s.ModeParams != "" {
+		t.Errorf("second live view took the format from the first one's reports: %q (status %v)", s.ModeParams, ok)
 	}
 }

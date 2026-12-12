@@ -148,13 +148,17 @@ type Client struct {
 
 	// emitMu serializes the events, so that they and the StateChanged snapshots go
 	// out in the order the state changed. stmu guards state, ctlOp and mediaOp.
-	emitMu  sync.Mutex
-	stmu    sync.Mutex
-	state   State
-	cache   *statusCache // each camera's last status, on disk
-	ctlOp   *Operation   // the control link's operation, while it is open
-	mediaOp *Operation   // the running operation's, in State
-	live    *LiveView    // the running live view (it holds op), guarded by smu
+	emitMu sync.Mutex
+	stmu   sync.Mutex
+	state  State
+	// btFormat: the last status with a mode name or parameters this client got
+	// over Bluetooth (not from a live view, whose datalink lacks them), and when.
+	btFormat   CameraStatus
+	btFormatAt time.Time
+	cache      *statusCache // each camera's last status, on disk
+	ctlOp      *Operation   // the control link's operation, while it is open
+	mediaOp    *Operation   // the running operation's, in State
+	live       *LiveView    // the running live view (it holds op), guarded by smu
 
 	mu   sync.Mutex // guards conn and writes to cfg
 	conn *connection
@@ -303,6 +307,9 @@ func (c *Client) emitAs(ref OpRef, e Event) {
 		e = tag(e, ref)
 	}
 	before := c.state.clone()
+	if sr, ok := e.(StatusReport); ok && ref.OpKind != OpLiveView && (sr.Status.ModeName != "" || sr.Status.ModeParams != "") {
+		c.btFormat, c.btFormatAt = sr.Status, time.Now()
+	}
 	c.state.reduce(e, ref, time.Now())
 	snap, changed := c.settle(before)
 	var cam string

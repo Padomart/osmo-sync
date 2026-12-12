@@ -80,9 +80,9 @@ var (
 	liveModePause  = 3 * time.Second  // how long after a mode command the grace applies
 )
 
-// liveFormatAge: a full status (Bluetooth) at most this old gives the live view the
-// mode's name and parameters, which the datalink status lacks.
-const liveFormatAge = 5 * time.Minute
+// liveFormatAge: a Bluetooth status this client got at most this long ago gives
+// the live view the mode's name and parameters, which the datalink status lacks.
+var liveFormatAge = 5 * time.Minute // a variable for tests
 
 // LiveView is a running live view (StartLiveView). Its methods may be called from
 // any goroutine.
@@ -178,9 +178,12 @@ func (c *Client) StartLiveView(ctx context.Context, opts LiveViewOptions) (*Live
 		return fail(withKind(ErrMediaConnected, errors.New("a media session is held: disconnect first")), nil)
 	}
 	c.mutate(func(s *State) { s.LiveView = LiveStarting })
-	if st, ok := c.recentStatus(liveFormatAge); ok && (st.ModeName != "" || st.ModeParams != "") {
+	c.stmu.Lock()
+	if !c.btFormatAt.IsZero() && time.Since(c.btFormatAt) <= liveFormatAge {
+		st := c.btFormat
 		v.format = &st
 	}
+	c.stmu.Unlock()
 	cam, err := c.find(ctx)
 	if err != nil {
 		return fail(err, nil)
@@ -231,8 +234,8 @@ func (v *LiveView) Touch() {
 
 // Status is the camera's latest status over the datalink; false before the first.
 // The datalink carries no ModeName and ModeParams: they are kept from the last
-// Bluetooth status (at most 5 minutes old) while the mode stays the same, and
-// empty after a mode change.
+// Bluetooth status this Client got (at most 5 minutes before the live view
+// started) while the mode stays the same, and empty after a mode change.
 func (v *LiveView) Status() (CameraStatus, bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()

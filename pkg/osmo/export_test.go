@@ -102,3 +102,11 @@ func ShortenLiveFirstStatus(d time.Duration) (restore func()) {
 	liveFirstStatus = d
 	return func() { liveFirstStatus = old }
 }
+
+// ShortenLiveFormatAge sets how old a Bluetooth status may be to give a live view
+// the mode's name and parameters.
+func ShortenLiveFormatAge(d time.Duration) (restore func()) {
+	old := liveFormatAge
+	liveFormatAge = d
+	return func() { liveFormatAge = old }
+}

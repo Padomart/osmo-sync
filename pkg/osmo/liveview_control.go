@@ -65,7 +65,7 @@ func (v *LiveView) Record(ctx context.Context, action RecordAction) (CameraStatu
 // ErrNoStorage, ErrNoStatus). The command is sent once, never repeated. It waits
 // for the camera to accept it (ErrNotAcked) and for the status to show the capture
 // (ErrNotConfirmed). The preview pauses while the camera saves the photo (about 2 s
-// on the A5P): the live view goes stalled meanwhile, not lost.
+// on the A5P): the live view goes saving meanwhile, not stalled or lost.
 func (v *LiveView) Photo(ctx context.Context) (CameraStatus, error) {
 	return v.command(ctx, "photo", "", func(st LiveStatus) error {
 		switch {
@@ -86,7 +86,7 @@ func (v *LiveView) Photo(ctx context.Context) (CameraStatus, error) {
 // Nothing is sent if the camera is in that mode already (no error), or while it
 // records or saves (ErrCameraBusy). It waits for the camera to accept the switch
 // (ErrNotAcked) and for the status to show the mode (ErrNotConfirmed). The preview
-// pauses for about half a second and restarts with a keyframe.
+// pauses for about half a second (state switching) and restarts with a keyframe.
 func (v *LiveView) SetMode(ctx context.Context, mode CameraMode) (CameraStatus, error) {
 	return v.command(ctx, "mode", mode.String(), func(st LiveStatus) error {
 		switch {

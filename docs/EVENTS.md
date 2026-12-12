@@ -33,6 +33,9 @@ come.
 - **A command right after a live view starts** (`live_record`, `live_photo`, `live_mode`, `live_shutter`)
   waits up to 2 s for the camera's first status over the datalink instead of failing at once with
   `no_status`.
+- **New `live_view_state` values `saving` and `switching`** (also in the state's `live_view`): the
+  picture paused for a photo being saved (or a video finished) or for a mode change, from the app or
+  the camera's buttons. `stalled` now means only a pause with no known cause.
 
 ### Changes in 0.4.1
 
@@ -163,7 +166,7 @@ What a consumer written against the earlier events must know:
 | `control` | string | the control link: `closed`, `opening`, `live`, `suspended` |
 | `op` | object | omitted when idle: the running operation, else the open control link. `id` (also in every event's `op`, see below), `kind` (`scan`, `pair`, `connect`, `list`, `pull`, `sync`, `status`, `control`, `probe`, `battery`, `disconnect`, `live_view`), `phase` (`starting`, `finding`, `pairing`, `joining_wifi`, `opening_datalink`, `connected`, `listing`, `downloading`, `restoring_wifi`, `suspending_control`, `resuming_control`, `connecting_remote`, `live`, `command`), `started`, `progress` (omitted: `list_page`, `files_done`, `files_total`, `bytes_done`, `bytes_total`, `file`, `file_done`, `file_size`, `bytes_per_sec`), `approval` (omitted: `code`, `until`: the camera waits for confirmation on its screen) |
 | `status` | object | omitted if never seen: the camera's last known CameraStatus, plus `seen` (time) and `live` (bool: from an open control link right now). When not live it may come from an earlier run or another osmo-sync (kept per camera in the config directory); its age is the time since `seen`. A status another process saw changes `Client.State()` without a `state_changed` |
-| `live_view` | string | `off`, `starting` (waking the camera, joining its Wi-Fi), `waiting_keyframe` (the datalink is up, no picture yet), `live`, `stalled` (no frame for a second: a photo being saved, a mode change, or trouble), `ending` (closing the datalink, restoring Wi-Fi) |
+| `live_view` | string | `off`, `starting` (waking the camera, joining its Wi-Fi), `waiting_keyframe` (the datalink is up, no picture yet), `live`, `saving` (no frame for a second while the camera takes or saves a photo, or finishes a video), `switching` (no frame for a second after a mode change), `stalled` (no frame for a second, for no known reason), `ending` (closing the datalink, restoring Wi-Fi) |
 
 **PullSummary**: `saved` (int), `saved_bytes` (int), `skipped` (int, already downloaded), `no_proxy`
 (int, videos without a proxy), `failed` (array of file names, omitted).
@@ -213,7 +216,7 @@ then every change. A recording started with `record start` goes on after osmo-sy
 | type | fields | when |
 |---|---|---|
 | `live_view_started` [LiveViewStarted] | `camera`, `ssid`, `interface`, `no_internet` (bool, always true), `idle_timeout_ns`, `max_duration_ns` | the live view's datalink is up; frames follow. **No internet from here until `wifi_restored`** |
-| `live_view_state` [LiveViewState] | `state` (`waiting_keyframe`, `live`, `stalled`) | the picture started, stopped or came back |
+| `live_view_state` [LiveViewState] | `state` (`waiting_keyframe`, `live`, `saving`, `switching`, `stalled`) | the picture started, stopped or came back |
 | `live_view_ended` [LiveViewEnded] | `reason`, `error` (omitted), `duration_ns`, `frames` (delivered), `dropped` (received, not delivered: before a keyframe, or the reader was slow), `lost` (never arrived whole), `recording` (bool: the camera was recording; the recording goes on) | the live view is over; Wi-Fi was restored before it (`wifi_restoring`, `wifi_restored`) |
 
 `reason` is one of `user` (stopped), `idle` (nobody watched for `idle_timeout_ns`), `max_duration`,
@@ -226,8 +229,9 @@ while it runs, then `wifi_restoring`, `wifi_restored`, `live_view_ended`.
 During a live view, record, photo, mode and shutter go over the camera's Wi-Fi datalink instead of
 Bluetooth: their `control_acked`, `control_done` and `error` events carry `op_kind` `live_view`, and the
 same checks apply (nothing is sent when the status says the command does not fit). A photo pauses the
-preview while the camera saves it (`live_view_state` `stalled`, then `live`); a mode change pauses it
-for about half a second. Only the modes `video`, `photo`, `slow_motion`, `timelapse`, `hyperlapse` and
+preview while the camera saves it (`live_view_state` `saving`, then `live`); a mode change pauses it
+for about half a second (`switching`, then `live`), whether the command or the camera's own buttons made
+it. `stalled` means the picture stopped for no known reason. Only the modes `video`, `photo`, `slow_motion`, `timelapse`, `hyperlapse` and
 `supernight` can be selected then.
 
 ### Listing

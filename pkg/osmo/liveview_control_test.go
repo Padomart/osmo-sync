@@ -119,7 +119,7 @@ func TestLiveControlRefusedAndUnconfirmed(t *testing.T) {
 }
 
 // The preview pauses while a photo is saved, longer than the lost time: the live
-// view goes stalled, not camera_lost.
+// view goes saving (the reason is known), not stalled or camera_lost.
 func TestLivePhotoPauseIsNotLost(t *testing.T) {
 	t.Cleanup(osmo.ShortenLiveTimers(300*time.Millisecond, 2*time.Second, time.Second, 100*time.Millisecond)) // after the live view's cleanup
 	c, _, rec, v := startLive(t, osmotest.Camera{PhotoTime: 50 * time.Millisecond, LivePhotoPause: 600 * time.Millisecond,
@@ -133,15 +133,16 @@ func TestLivePhotoPauseIsNotLost(t *testing.T) {
 	if v.Reason() != "" {
 		t.Fatalf("ended during the photo pause: %s %v", v.Reason(), v.Err())
 	}
-	var stalled, back bool
+	var saving, stalled, back bool
 	for _, e := range rec.events() {
 		if s, ok := e.(osmo.LiveViewState); ok {
+			saving = saving || s.State == osmo.LiveSaving
 			stalled = stalled || s.State == osmo.LiveStalled
-			back = back || stalled && s.State == osmo.LiveRunning
+			back = back || saving && s.State == osmo.LiveRunning
 		}
 	}
-	if !stalled || !back {
-		t.Errorf("stalled %v, back to live %v", stalled, back)
+	if !saving || stalled || !back {
+		t.Errorf("saving %v, stalled %v, back to live %v", saving, stalled, back)
 	}
 }
 
@@ -202,5 +203,65 @@ func TestLiveControlBeforeFirstStatus(t *testing.T) {
 	}
 	if n := len(ft2.Commands()); n != 0 {
 		t.Errorf("%d commands sent: %v", n, ft2.Commands())
+	}
+}
+
+// A mode change pauses the preview: the live view goes switching, not stalled,
+// whether the app or the camera's own button changed the mode.
+func TestLiveModePauseIsSwitching(t *testing.T) {
+	t.Cleanup(osmo.ShortenLiveTimers(2*time.Second, time.Second, time.Second, 100*time.Millisecond)) // mode pause 1 s
+	c, ft, rec, v := startLive(t, osmotest.Camera{StatusEvery: 20 * time.Millisecond})
+	from := 0
+	states := func() (switching, stalled bool) {
+		for _, e := range rec.events()[from:] {
+			if s, ok := e.(osmo.LiveViewState); ok {
+				switching = switching || s.State == osmo.LiveSwitching
+				stalled = stalled || s.State == osmo.LiveStalled
+			}
+		}
+		return
+	}
+	waitLive := func() {
+		for end := time.Now().Add(3 * time.Second); v.State() != osmo.LiveRunning; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("not live again: %s", v.State())
+			}
+		}
+	}
+	waitLive()
+	ft.StopVideo()
+	if _, err := c.SetMode(context.Background(), osmo.ModePhoto); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(400 * time.Millisecond)
+	ft.StartVideo()
+	waitLive()
+	if sw, st := states(); !sw || st {
+		t.Errorf("mode command: switching %v, stalled %v", sw, st)
+	}
+
+	// The camera's own button: the status shows the new mode.
+	time.Sleep(1100 * time.Millisecond) // past the mode pause
+	from = len(rec.events())
+	ft.StopVideo()
+	st := ft.CameraStatus()
+	st.Mode = osmo.ModeVideo
+	ft.SetStatus(st)
+	time.Sleep(400 * time.Millisecond)
+	ft.StartVideo()
+	waitLive()
+	if sw, st := states(); !sw || st {
+		t.Errorf("camera button: switching %v, stalled %v", sw, st)
+	}
+
+	// No known cause: stalled.
+	time.Sleep(1100 * time.Millisecond) // past the mode pause
+	from = len(rec.events())
+	ft.StopVideo()
+	time.Sleep(400 * time.Millisecond)
+	ft.StartVideo()
+	waitLive()
+	if sw, st := states(); sw || !st {
+		t.Errorf("no cause: switching %v, stalled %v", sw, st)
 	}
 }

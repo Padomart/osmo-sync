@@ -134,7 +134,7 @@ type LiveView struct {
 // stays suspended. ctx bounds the whole live view: when it ends, so does the live
 // view (reason canceled). It ends as well on Stop, after IdleTimeout without
 // Touch, after MaxDuration, when the picture stops for 3 s (10 s while a photo is
-// saved), or when the datalink fails; every end closes the datalink and restores
+// saved or after a mode change), or when the datalink fails; every end closes the datalink and restores
 // Wi-Fi, then reports LiveViewEnded. A recording the camera makes goes on.
 //
 // A held media session (Connect) must be ended first (ErrMediaConnected).
@@ -226,8 +226,9 @@ func (v *LiveView) Status() (CameraStatus, bool) {
 	return v.status.CameraStatus, v.haveStatus
 }
 
-// State is the live view's state: waiting_keyframe, live, stalled, ending, or off
-// once it ended.
+// State is the live view's state: waiting_keyframe, live, saving or switching
+// (the picture paused for a photo being saved or a mode change), stalled (paused
+// for no known reason), ending, or off once it ended.
 func (v *LiveView) State() LiveState {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -311,6 +312,9 @@ func (v *LiveView) onStatus(s LiveStatus) {
 	if !v.haveStatus {
 		close(v.ready)
 	}
+	if v.haveStatus && s.Mode != v.status.Mode {
+		v.modeAt = time.Now() // changed on the camera too: the preview pauses
+	}
 	v.status, v.haveStatus = s, true
 	if v.sub != nil {
 		select {
@@ -319,6 +323,12 @@ func (v *LiveView) onStatus(s LiveStatus) {
 		}
 	}
 	v.mu.Unlock()
+}
+
+// pausesPreview: the camera takes or saves a photo, or finishes a video, which
+// pauses its preview.
+func (s LiveStatus) pausesPreview() bool {
+	return s.SavingPhoto || s.FinishingVideo || s.State == StateCapturing && !s.Recording
 }
 
 // recordingStatus is the camera's status if it records (or is starting to) by the
@@ -370,8 +380,9 @@ func (v *LiveView) check(now time.Time) bool {
 	if !v.gotFrame {
 		limit = liveStartGrace
 	}
-	saving := v.haveStatus && now.Sub(v.status.At) < liveStallAfter && (v.status.SavingPhoto || v.status.FinishingVideo)
-	if saving || now.Sub(v.modeAt) < liveModePause {
+	saving := v.haveStatus && now.Sub(v.status.At) < liveStallAfter && v.status.pausesPreview()
+	switching := now.Sub(v.modeAt) < liveModePause
+	if saving || switching {
 		limit = max(limit, livePauseGrace)
 	}
 	sinceFrame := now.Sub(v.lastFrame)
@@ -380,7 +391,16 @@ func (v *LiveView) check(now time.Time) bool {
 	case !v.delivered:
 		state = LiveWaitingKeyframe
 	case now.Sub(v.lastDelivered) > liveStallAfter:
-		state = LiveStalled
+		switch {
+		case saving:
+			state = LiveSaving
+		case switching:
+			state = LiveSwitching
+		case state == LiveSaving || state == LiveSwitching:
+			// The cause is over, the picture not back yet: keep saying why it stopped.
+		default:
+			state = LiveStalled
+		}
 	default:
 		state = LiveRunning
 	}

@@ -3,11 +3,14 @@
 package video
 
 import (
+	"context"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/Padomart/osmo-sync/internal/h264"
 	"github.com/Padomart/osmo-sync/pkg/osmo"
+	"github.com/Padomart/osmo-sync/pkg/osmo/osmotest"
 )
 
 // frames splits a test stream at its access-unit delimiters into frames, as the
@@ -118,4 +121,40 @@ func mean(b []byte) float64 {
 		s += int(v)
 	}
 	return float64(s) / float64(len(b))
+}
+
+// VideoToolbox decodes every frame of the demo camera's live view (osmotest.Demo),
+// past the end of its looped clip.
+func TestVideoToolboxDecodesDemo(t *testing.T) {
+	cam := osmotest.Demo(0.05)
+	defer cam.Close()
+	dir := t.TempDir()
+	if _, err := osmotest.SeedDemo(dir, cam); err != nil {
+		t.Fatal(err)
+	}
+	c, err := osmo.New(osmo.Options{Transport: cam, ConfigDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := c.StartLiveView(context.Background(), osmo.LiveViewOptions{Buffer: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Stop()
+	d, err := NewDecoder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	for i := 0; i < 95; i++ {
+		select {
+		case f := <-v.Frames():
+			pic, ok, err := d.Decode(f)
+			if err != nil || !ok || pic.Width != 1280 || pic.Height != 720 {
+				t.Fatalf("frame %d (seq %d, key %v): ok %v, %d×%d, %v", i, f.Seq, f.Keyframe, ok, pic.Width, pic.Height, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("frame %d did not come", i)
+		}
+	}
 }

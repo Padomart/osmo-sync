@@ -88,6 +88,12 @@ type Camera struct {
 	LiveKeyEvery   int
 	LivePhotoPause time.Duration
 	LiveErr        error
+	// LiveClip, if set, is an H.264 stream in Annex B form (access units split at
+	// their delimiters, an IDR slice in each keyframe) that the preview plays in a
+	// loop, in the camera's form, instead of stub frames a decoder rejects. Its own
+	// keyframes are the preview's (LiveKeyEvery is ignored); after a mode change it
+	// restarts at its first frame. DemoClip is one.
+	LiveClip []byte
 }
 
 // Transport is a fake osmo.Transport. Close it when done.

@@ -403,7 +403,7 @@ func (v *LiveView) check(now time.Time) bool {
 	if !v.gotFrame {
 		limit = liveStartGrace
 	}
-	saving := v.haveStatus && now.Sub(v.status.At) < liveStallAfter && v.status.pausesPreview()
+	saving := v.haveStatus && now.Sub(v.status.At) < liveStatusStale && v.status.pausesPreview()
 	switching := now.Sub(v.modeAt) < liveModePause
 	if saving || switching {
 		limit = max(limit, livePauseGrace)

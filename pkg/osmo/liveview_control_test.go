@@ -164,3 +164,43 @@ func TestLiveEndWhileRecording(t *testing.T) {
 		t.Errorf("command after the end: %v", err)
 	}
 }
+
+// A command sent as soon as the live view starts, before the camera's first status
+// over the datalink, waits for it instead of failing with ErrNoStatus.
+func TestLiveControlBeforeFirstStatus(t *testing.T) {
+	c, _, rec := newClient(t, osmotest.Camera{StatusEvery: 300 * time.Millisecond}, nil)
+	defer rec.stop()
+	ctx := context.Background()
+	v, err := c.StartLiveView(ctx, osmo.LiveViewOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	drain(v)
+	defer v.Stop()
+	if _, ok := v.Status(); ok {
+		t.Fatal("a status already: the test proves nothing")
+	}
+	if st, err := v.Record(ctx, osmo.RecordStart); err != nil || !st.Recording {
+		t.Fatalf("record right after the start: %v %+v", err, st)
+	}
+	if act, _, err := v.Shutter(ctx); err != nil || act != osmo.ShutterStopRecording {
+		t.Errorf("shutter: %s %v", act, err)
+	}
+
+	// No status at all: ErrNoStatus once the wait is over, and nothing sent.
+	defer osmo.ShortenLiveFirstStatus(50 * time.Millisecond)()
+	c2, ft2, rec2 := newClient(t, osmotest.Camera{StatusEvery: time.Hour}, nil)
+	defer rec2.stop()
+	v2, err := c2.StartLiveView(ctx, osmo.LiveViewOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	drain(v2)
+	defer v2.Stop()
+	if _, err := v2.Photo(ctx); !errors.Is(err, osmo.ErrNoStatus) {
+		t.Errorf("photo without a status: %v", err)
+	}
+	if n := len(ft2.Commands()); n != 0 {
+		t.Errorf("%d commands sent: %v", n, ft2.Commands())
+	}
+}

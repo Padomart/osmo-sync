@@ -95,3 +95,10 @@ func ShortenLiveTimers(lost, grace, start, stall time.Duration) (restore func())
 		liveTick, liveLostAfter, livePauseGrace, liveStartGrace, liveStallAfter, liveModePause = t, l, g, s, st, mp
 	}
 }
+
+// ShortenLiveFirstStatus sets how long a live-view command waits for the first status.
+func ShortenLiveFirstStatus(d time.Duration) (restore func()) {
+	old := liveFirstStatus
+	liveFirstStatus = d
+	return func() { liveFirstStatus = old }
+}

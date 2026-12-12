@@ -11,6 +11,11 @@ import (
 // live view (1.4 s measured on the A5P; a variable for tests).
 var recordStopConfirm = 8 * time.Second
 
+// liveFirstStatus is how long a command right after StartLiveView waits for the
+// camera's first status over the datalink (the A5P sends one about every 100 ms;
+// a variable for tests).
+var liveFirstStatus = 2 * time.Second
+
 // liveStatusStale: a command is not checked against a status older than this (the
 // camera sends one about ten times a second).
 const liveStatusStale = 3 * time.Second
@@ -18,7 +23,8 @@ const liveStatusStale = 3 * time.Second
 // Record starts or stops a recording over the datalink (the live-view control
 // profile). It checks the camera's status first and sends nothing if the command
 // does not fit (ErrAlreadyRecording, ErrNotRecording, ErrWrongMode: photo mode,
-// ErrCameraBusy: capturing or saving, ErrNoStorage, ErrNoStatus: no status yet).
+// ErrCameraBusy: capturing or saving, ErrNoStorage). Right after StartLiveView it
+// waits up to 2 s for the camera's first status (then ErrNoStatus).
 // Then it waits for the camera to accept it (ErrNotAcked) and for the status to
 // show it (ErrNotConfirmed). A recording goes on after the live view ends.
 func (v *LiveView) Record(ctx context.Context, action RecordAction) (CameraStatus, error) {
@@ -103,6 +109,7 @@ func (v *LiveView) SetMode(ctx context.Context, mode CameraMode) (CameraStatus, 
 // Shutter does what the camera's shutter button does now (CameraStatus.ShutterAction):
 // Photo in photo mode, else Record stop while recording or Record start.
 func (v *LiveView) Shutter(ctx context.Context) (ShutterAction, CameraStatus, error) {
+	v.awaitStatus(ctx)
 	act := v.statusNow().ShutterAction()
 	var (
 		st  CameraStatus
@@ -117,6 +124,19 @@ func (v *LiveView) Shutter(ctx context.Context) (ShutterAction, CameraStatus, er
 		st, err = v.Record(ctx, RecordStart)
 	}
 	return act, st, err
+}
+
+// awaitStatus waits up to liveFirstStatus for the camera's first status, so that
+// a command sent as soon as the picture shows does not fail with ErrNoStatus.
+func (v *LiveView) awaitStatus(ctx context.Context) {
+	t := time.NewTimer(liveFirstStatus)
+	defer t.Stop()
+	select {
+	case <-v.ready:
+	case <-t.C:
+	case <-v.done:
+	case <-ctx.Done():
+	}
 }
 
 // errSame: the command is already done (SetMode to the current mode).
@@ -142,6 +162,10 @@ func (v *LiveView) command(ctx context.Context, name, mode string, check func(Li
 		return v.statusNow(), withKind(ErrBusy, errors.New("another command is running"))
 	}
 	defer v.cmd.Unlock()
+	v.awaitStatus(ctx)
+	if err := ctx.Err(); err != nil {
+		return v.statusNow(), err
+	}
 	sub := make(chan LiveStatus, 64)
 	v.mu.Lock()
 	if v.ending {
@@ -158,7 +182,7 @@ func (v *LiveView) command(ctx context.Context, name, mode string, check func(Li
 		v.mu.Unlock()
 	}()
 	if !have {
-		return CameraStatus{}, withKind(ErrNoStatus, errors.New("no status from the camera yet"))
+		return CameraStatus{}, withKind(ErrNoStatus, fmt.Errorf("no status from the camera within %s", liveFirstStatus))
 	}
 	if age := time.Since(before.At); age > liveStatusStale {
 		return before.CameraStatus, withKind(ErrNoStatus, fmt.Errorf("no status from the camera for %s", age.Round(time.Second)))

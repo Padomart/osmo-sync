@@ -104,6 +104,7 @@ type LiveView struct {
 	delivered     bool
 	status        LiveStatus
 	haveStatus    bool
+	ready         chan struct{} // closed on the first status
 	emitted       CameraStatus
 	haveEmitted   bool
 	touched       time.Time
@@ -139,7 +140,7 @@ type LiveView struct {
 // A held media session (Connect) must be ended first (ErrMediaConnected).
 func (c *Client) StartLiveView(ctx context.Context, opts LiveViewOptions) (*LiveView, error) {
 	v := &LiveView{c: c, state: LiveStarting, waitKey: true, stop: make(chan struct{}),
-		supDone: make(chan struct{}), done: make(chan struct{})}
+		supDone: make(chan struct{}), done: make(chan struct{}), ready: make(chan struct{})}
 	end, err := c.begin(OpLiveView, &v.opErr)
 	if err != nil {
 		return nil, err
@@ -307,6 +308,9 @@ func (v *LiveView) onFrame(f LiveFrame) {
 // onStatus takes a status from the transport's receive loop; it never blocks.
 func (v *LiveView) onStatus(s LiveStatus) {
 	v.mu.Lock()
+	if !v.haveStatus {
+		close(v.ready)
+	}
 	v.status, v.haveStatus = s, true
 	if v.sub != nil {
 		select {

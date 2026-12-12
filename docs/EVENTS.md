@@ -30,6 +30,9 @@ come.
 
 - **A `list`, `pull` or `sync` asking to end a live view while the camera records** fails with
   `camera_busy` and leaves the live view running; it used to end the live view first.
+- **A command right after a live view starts** (`live_record`, `live_photo`, `live_mode`, `live_shutter`)
+  waits up to 2 s for the camera's first status over the datalink instead of failing at once with
+  `no_status`.
 
 ### Changes in 0.4.1
 

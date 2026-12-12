@@ -110,11 +110,11 @@ func (l *realLive) datagram(dg datalink.Datagram) {
 	}
 	for _, f := range dg.Frames {
 		switch {
-		case f.Sender != duml.AddrCamera:
-		case f.CmdSet == 0x0D && f.CmdID == 0x02:
+		case f.CmdSet == 0x0D && f.CmdID == 0x02 && f.Sender == duml.AddrBattery: // not from the camera (0x01)
 			if b, ok := ble.DecodeBattery(f.Payload); ok {
 				l.battery = &b
 			}
+		case f.Sender != duml.AddrCamera:
 		case f.CmdSet == 0x02 && f.CmdID == 0x80:
 			if ls, ok := datalink.ParseLiveStatus(f.Payload, dg.At); ok && l.req.Status != nil {
 				l.req.Status(liveStatusOf(ls, l.battery))
@@ -138,7 +138,7 @@ func liveStatusOf(ls datalink.LiveStatus, battery *ble.Battery) LiveStatus {
 	st := CameraStatus{
 		Mode: CameraMode(ls.Mode), ModeCode: ls.Mode, State: StateIdle,
 		Recording:  ls.State&0x80 != 0, // recording or stopping
-		RecordTime: time.Duration(ls.Recorded) * time.Second, StorageFreeMB: ls.StorageMiB,
+		RecordTime: time.Duration(ls.Recorded) * time.Second, StorageFreeMB: ls.StorageMiB, StorageTotalMB: ls.TotalMiB,
 		PhotosLeft: ls.PhotosLeft, TimeLeft: time.Duration(ls.RecordLeft) * time.Second,
 	}
 	switch {

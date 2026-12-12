@@ -108,9 +108,14 @@ type CameraStatus struct {
 	// Recording: capturing or pre-recording in a mode other than Photo.
 	Recording bool `json:"recording"`
 	// RecordTime: how long the current recording runs, pre-recording included.
-	RecordTime    time.Duration `json:"record_time_ns"`
-	Battery       int           `json:"battery_percent"`
-	StorageFreeMB int           `json:"storage_free_mb"`
+	RecordTime time.Duration `json:"record_time_ns"`
+	// Battery is 0 while not known yet (during a live view, until the battery's
+	// first push, within a second).
+	Battery       int `json:"battery_percent"`
+	StorageFreeMB int `json:"storage_free_mb"`
+	// StorageTotalMB: the capacity of the storage StorageFreeMB is about; 0 if
+	// not known (known during a live view).
+	StorageTotalMB int `json:"storage_total_mb,omitempty"`
 	// PhotosLeft and TimeLeft: the camera reports only the one for its mode (photos
 	// in photo mode, recording time in the others); the other is 0.
 	PhotosLeft int           `json:"photos_left"`
@@ -152,7 +157,10 @@ func (s CameraStatus) Summary() string {
 	default:
 		b.WriteString(", " + strings.ReplaceAll(s.State.String(), "_", " "))
 	}
-	fmt.Fprintf(&b, ", battery %d%%, %d MB free, %s left", s.Battery, s.StorageFreeMB, s.Left())
+	if s.Battery > 0 {
+		fmt.Fprintf(&b, ", battery %d%%", s.Battery)
+	}
+	fmt.Fprintf(&b, ", %d MB free, %s left", s.StorageFreeMB, s.Left())
 	if s.Overheat > 0 {
 		b.WriteString(", " + []string{"", "warm", "too hot to record", "overheating"}[min(s.Overheat, 3)])
 	}

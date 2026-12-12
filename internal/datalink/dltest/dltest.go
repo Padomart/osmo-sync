@@ -54,6 +54,7 @@ type Camera struct {
 	mode     uint8 // live control: the mode code (@57 of 0x02/0x80)
 	photos   uint16
 	refuse   map[uint8]bool // live control: modes answered with 01
+	battery  time.Time      // the last 0x0D/0x02 push
 
 	peer       *net.UDPAddr  // the last handshake's sender
 	video      bool          // StreamVideo: preview on
@@ -276,6 +277,26 @@ func (c *Camera) status(to *net.UDPAddr) {
 	c.send(to, datalink.TypeData, p)
 }
 
+// BatteryPayload is a 0x0D/0x02 payload captured from an Action 5 Pro during a
+// live view: 3910 mV, -449 mA, 55 %.
+var BatteryPayload = []byte{0x00, 0x46, 0x0f, 0x00, 0x00, 0x3f, 0xfe, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x54, 0x01, 0x00, 0x37, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x20, 0x04, 0x00, 0x00, 0x00, 0x00, 0x01}
+
+// pushBattery sends the battery's push about once a second, as the camera does:
+// from the battery (0x05), not from the camera.
+func (c *Camera) pushBattery(to *net.UDPAddr) {
+	c.mu.Lock()
+	due := time.Since(c.battery) >= time.Second
+	if due {
+		c.battery = time.Now()
+	}
+	c.mu.Unlock()
+	if due {
+		fr := duml.Frame{Sender: duml.AddrBattery, Receiver: 0x02, Flags: duml.FlagPush, CmdSet: 0x0D, CmdID: 0x02, Payload: BatteryPayload}
+		c.send(to, typeReply, fr.MustEncode())
+	}
+}
+
 func (c *Camera) push80(to *net.UDPAddr) {
 	p := make([]byte, 60)
 	c.mu.Lock()
@@ -373,6 +394,7 @@ func (c *Camera) serve() {
 		case datalink.TypeAck:
 			c.status(from)
 			c.push80(from)
+			c.pushBattery(from)
 		case datalink.TypeCommand:
 			fr := p.Frame
 			if fr.Cmd() == "02/0c" {

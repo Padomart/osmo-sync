@@ -6,7 +6,8 @@ Osmo wire protocol (DUML framing, CRC parameters, BLE pairing flow, UDP datalink
 media-list format) comes from Osmosis, which in turn builds on dji-remote. Its
 knowledge of the camera's remote-control protocol (R-SDK: framing, CRCs, connection,
 status, recording and mode commands) comes from DJI-Remote, Osmo-GPS-Controller-Demo
-and Osmosis. Its reading of the live-preview frame header comes from Kaze for DJI.
+and Osmosis. Its reading of the live-preview frame header and of the storage-list
+push comes from Kaze for DJI.
 No program source code from these projects is included, but osmo-sync
 does contain material copied from or derived from them, listed below. Their
 licenses are reproduced in full. DJI's protocol documents, which DJI offers under
@@ -61,6 +62,11 @@ Material derived from the projects
   the Pocket 3 protocol, docs/POCKET3_DUML_PROTOCOL.md (MIT License), and checked
   against Osmo Action 5 Pro captures (where the counter runs at 1000 Hz). The code is
   osmo-sync's own.
+
+- docs/PROTOCOL.md §4.7: the layout of the 0x02/0xDC storage-list push (a store count,
+  then per store the total and free space) and the reading of byte 32 of the 0x0D/0x02
+  battery push as charging are taken from the same description, and checked against
+  Osmo Action 5 Pro captures where marked.
 
 --------------------------------------------------------------------------------
 Osmosis — https://github.com/KonradIT/osmosis
@@ -182,8 +188,8 @@ SOFTWARE.
 
 --------------------------------------------------------------------------------
 Kaze for DJI — https://github.com/brianmerchant/Kaze-for-DJI
-Used as a reference for the live-preview media header described above
-(docs/POCKET3_DUML_PROTOCOL.md). License text from the repository's LICENSE file,
+Used as a reference for the live-preview media header and the storage and battery
+pushes described above (docs/POCKET3_DUML_PROTOCOL.md). License text from the repository's LICENSE file,
 commit 341a35de18493ff61f97c93b8b10161a7512aa36.
 --------------------------------------------------------------------------------
 

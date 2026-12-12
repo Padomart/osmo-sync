@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,9 +16,44 @@ import (
 
 func runLiveCLI(t *testing.T, ft *osmotest.Transport, stdout *bytes.Buffer, stdin string, args ...string) (stderr string, code int) {
 	t.Helper()
-	var errOut bytes.Buffer
-	code = run(args, env{stdout: stdout, stderr: &errOut, stdin: strings.NewReader(stdin), transport: ft})
+	errOut := &syncBuffer{}
+	code = run(args, env{stdout: stdout, stderr: errOut, stdin: &typist{r: strings.NewReader(stdin), out: errOut}, transport: ft})
 	return errOut.String(), code
+}
+
+// syncBuffer is a bytes.Buffer that the CLI writes and the typist reads at once.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+func (s *syncBuffer) String() string { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
+
+// typist holds the commands back until the picture is reported live, as a person
+// would wait for it: the fake camera answers so fast that they could otherwise all
+// be done before then. It gives up waiting after 5 s (the test then fails on what
+// is missing).
+type typist struct {
+	r       io.Reader
+	out     *syncBuffer
+	started bool
+}
+
+func (t *typist) Read(p []byte) (int, error) {
+	if !t.started {
+		t.started = true
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if s := t.out.String(); strings.Contains(s, "picture: live") || strings.Contains(s, `"state":"live"`) {
+				break
+			}
+		}
+	}
+	return t.r.Read(p)
 }
 
 // live writes the H.264 stream to stdout and everything else to stderr; the

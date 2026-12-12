@@ -15,6 +15,7 @@ type LiveStatus struct {
 	Busy       uint8
 	Playback   bool  // bit 30 of the u32 at 0
 	StorageMiB int   // free, @9
+	TotalMiB   int   // capacity, @5 (the active storage, as StorageMiB)
 	PhotosLeft int   // @13, photo mode only
 	RecordLeft int   // @17, seconds of recording left (video modes)
 	Recorded   int   // @29, seconds recorded
@@ -45,6 +46,9 @@ func ParseLiveStatus(p []byte, at time.Time) (LiveStatus, bool) {
 	}
 	if free := int(binary.LittleEndian.Uint32(p[9:])); free <= 50_000_000 {
 		s.StorageMiB = free
+	}
+	if total := int(binary.LittleEndian.Uint32(p[5:])); total <= 50_000_000 {
+		s.TotalMiB = total
 	}
 	return s, true
 }

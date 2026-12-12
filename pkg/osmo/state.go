@@ -50,7 +50,9 @@ const (
 	LiveStarting        LiveState = "starting"         // waking the camera, joining its Wi-Fi
 	LiveWaitingKeyframe LiveState = "waiting_keyframe" // the datalink is up; no picture yet
 	LiveRunning         LiveState = "live"             // frames are coming
-	LiveStalled         LiveState = "stalled"          // no frame for a second (a photo being saved, a mode change, or trouble)
+	LiveStalled         LiveState = "stalled"          // no frame for a second, for no known reason
+	LiveSaving          LiveState = "saving"           // no frame for a second while the camera takes or saves a photo, or finishes a video
+	LiveSwitching       LiveState = "switching"        // no frame for a second after a mode change
 	LiveEnding          LiveState = "ending"           // closing the datalink, restoring Wi-Fi
 )
 

@@ -331,7 +331,8 @@ type LiveViewStarted struct {
 }
 
 // LiveViewState: the live view moved to State: waiting_keyframe (no picture yet),
-// live, or stalled (no frame for a second).
+// live, or no frame for a second: saving (a photo being taken or saved, or a
+// video finished), switching (a mode change) or stalled (no known cause).
 type LiveViewState struct {
 	OpRef
 	State LiveState `json:"state"`

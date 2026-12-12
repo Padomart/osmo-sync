@@ -32,7 +32,8 @@ type Picture struct {
 	Width, Height int
 	Format        Format
 	// Planes and Strides: luma, then chroma (NV12 uses two planes). Each plane is
-	// Strides[i] bytes per row; it is the receiver's to keep.
+	// Strides[i] bytes per row; it is the receiver's to keep (or to give back to
+	// DecodeInto).
 	Planes  [3][]byte
 	Strides [3]int
 	// From the frame: Seq, Timestamp (the camera's clock), Arrived.
@@ -46,7 +47,15 @@ type Decoder interface {
 	// Decode decodes f. It returns no picture (and no error) until a keyframe has
 	// set the decoder up. A new picture size in an SPS is followed without a call.
 	Decode(f osmo.Frame) (Picture, bool, error)
-	// Latest is the newest decoded picture.
+	// DecodeInto is Decode into dst's planes when they are large enough (else it
+	// allocates new ones and puts them in dst), so that a caller can recycle a few
+	// pictures instead of leaving about 1.4 MB a frame to the garbage collector. It
+	// reports whether dst holds a new picture; with false and no error, dst is
+	// unchanged; after an error, dst's pixels are undefined.
+	DecodeInto(f osmo.Frame, dst *Picture) (bool, error)
+	// Latest is the newest decoded picture. Its planes are shared with the picture
+	// Decode or DecodeInto returned: a caller that recycles pictures with
+	// DecodeInto should not use Latest.
 	Latest() (Picture, bool)
 	Close() error
 }

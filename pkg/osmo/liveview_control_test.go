@@ -119,7 +119,7 @@ func TestLiveControlRefusedAndUnconfirmed(t *testing.T) {
 }
 
 // The preview pauses while a photo is saved, longer than the lost time: the live
-// view goes stalled, not camera_lost.
+// view goes saving (the reason is known), not stalled or camera_lost.
 func TestLivePhotoPauseIsNotLost(t *testing.T) {
 	t.Cleanup(osmo.ShortenLiveTimers(300*time.Millisecond, 2*time.Second, time.Second, 100*time.Millisecond)) // after the live view's cleanup
 	c, _, rec, v := startLive(t, osmotest.Camera{PhotoTime: 50 * time.Millisecond, LivePhotoPause: 600 * time.Millisecond,
@@ -133,15 +133,16 @@ func TestLivePhotoPauseIsNotLost(t *testing.T) {
 	if v.Reason() != "" {
 		t.Fatalf("ended during the photo pause: %s %v", v.Reason(), v.Err())
 	}
-	var stalled, back bool
+	var saving, stalled, back bool
 	for _, e := range rec.events() {
 		if s, ok := e.(osmo.LiveViewState); ok {
+			saving = saving || s.State == osmo.LiveSaving
 			stalled = stalled || s.State == osmo.LiveStalled
-			back = back || stalled && s.State == osmo.LiveRunning
+			back = back || saving && s.State == osmo.LiveRunning
 		}
 	}
-	if !stalled || !back {
-		t.Errorf("stalled %v, back to live %v", stalled, back)
+	if !saving || stalled || !back {
+		t.Errorf("saving %v, stalled %v, back to live %v", saving, stalled, back)
 	}
 }
 
@@ -162,5 +163,198 @@ func TestLiveEndWhileRecording(t *testing.T) {
 	}
 	if _, err := v.Record(context.Background(), osmo.RecordStop); !errors.Is(err, osmo.ErrDatalink) {
 		t.Errorf("command after the end: %v", err)
+	}
+}
+
+// A command sent as soon as the live view starts, before the camera's first status
+// over the datalink, waits for it instead of failing with ErrNoStatus.
+func TestLiveControlBeforeFirstStatus(t *testing.T) {
+	c, _, rec := newClient(t, osmotest.Camera{StatusEvery: 300 * time.Millisecond}, nil)
+	defer rec.stop()
+	ctx := context.Background()
+	v, err := c.StartLiveView(ctx, osmo.LiveViewOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	drain(v)
+	defer v.Stop()
+	if _, ok := v.Status(); ok {
+		t.Fatal("a status already: the test proves nothing")
+	}
+	if st, err := v.Record(ctx, osmo.RecordStart); err != nil || !st.Recording {
+		t.Fatalf("record right after the start: %v %+v", err, st)
+	}
+	if act, _, err := v.Shutter(ctx); err != nil || act != osmo.ShutterStopRecording {
+		t.Errorf("shutter: %s %v", act, err)
+	}
+
+	// No status at all: ErrNoStatus once the wait is over, and nothing sent.
+	defer osmo.ShortenLiveFirstStatus(50 * time.Millisecond)()
+	c2, ft2, rec2 := newClient(t, osmotest.Camera{StatusEvery: time.Hour}, nil)
+	defer rec2.stop()
+	v2, err := c2.StartLiveView(ctx, osmo.LiveViewOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	drain(v2)
+	defer v2.Stop()
+	if _, err := v2.Photo(ctx); !errors.Is(err, osmo.ErrNoStatus) {
+		t.Errorf("photo without a status: %v", err)
+	}
+	start := time.Now()
+	if act, _, err := v2.Shutter(ctx); !errors.Is(err, osmo.ErrNoStatus) || act != 0 || time.Since(start) > time.Second {
+		t.Errorf("shutter without a status: %s %v after %s (one wait only)", act, err, time.Since(start))
+	}
+	if n := len(ft2.Commands()); n != 0 {
+		t.Errorf("%d commands sent: %v", n, ft2.Commands())
+	}
+}
+
+// A mode change pauses the preview: the live view goes switching, not stalled,
+// whether the app or the camera's own button changed the mode.
+func TestLiveModePauseIsSwitching(t *testing.T) {
+	t.Cleanup(osmo.ShortenLiveTimers(2*time.Second, time.Second, time.Second, 100*time.Millisecond)) // mode pause 1 s
+	c, ft, rec, v := startLive(t, osmotest.Camera{StatusEvery: 20 * time.Millisecond})
+	from := 0
+	states := func() (switching, stalled bool) {
+		for _, e := range rec.events()[from:] {
+			if s, ok := e.(osmo.LiveViewState); ok {
+				switching = switching || s.State == osmo.LiveSwitching
+				stalled = stalled || s.State == osmo.LiveStalled
+			}
+		}
+		return
+	}
+	waitLive := func() {
+		for end := time.Now().Add(3 * time.Second); v.State() != osmo.LiveRunning; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("not live again: %s", v.State())
+			}
+		}
+	}
+	waitLive()
+	ft.StopVideo()
+	if _, err := c.SetMode(context.Background(), osmo.ModePhoto); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(400 * time.Millisecond)
+	ft.StartVideo()
+	waitLive()
+	if sw, st := states(); !sw || st {
+		t.Errorf("mode command: switching %v, stalled %v", sw, st)
+	}
+
+	// The camera's own button: the status shows the new mode.
+	time.Sleep(1100 * time.Millisecond) // past the mode pause
+	from = len(rec.events())
+	ft.StopVideo()
+	st := ft.CameraStatus()
+	st.Mode = osmo.ModeVideo
+	ft.SetStatus(st)
+	time.Sleep(400 * time.Millisecond)
+	ft.StartVideo()
+	waitLive()
+	if sw, st := states(); !sw || st {
+		t.Errorf("camera button: switching %v, stalled %v", sw, st)
+	}
+
+	// No known cause: stalled.
+	time.Sleep(1100 * time.Millisecond) // past the mode pause
+	from = len(rec.events())
+	ft.StopVideo()
+	time.Sleep(400 * time.Millisecond)
+	ft.StartVideo()
+	waitLive()
+	if sw, st := states(); sw || !st {
+		t.Errorf("no cause: switching %v, stalled %v", sw, st)
+	}
+}
+
+// The datalink status has no mode name or parameters: the live view keeps those of
+// the last Bluetooth status while the mode stays, and drops them on a mode change.
+func TestLiveKeepsModeFormat(t *testing.T) {
+	c, _, rec := newClient(t, osmotest.Camera{StatusEvery: 20 * time.Millisecond}, nil)
+	defer rec.stop()
+	ctx := context.Background()
+	if st, err := c.Status(ctx); err != nil || st.ModeParams != "4K 60fps" {
+		t.Fatalf("status over Bluetooth: %v %+v", err, st)
+	}
+	v, err := c.StartLiveView(ctx, osmo.LiveViewOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	drain(v)
+	defer v.Stop()
+	for end := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if s := c.State().Status; s != nil && s.Live && s.StorageTotalMB != 0 { // a datalink status
+			if s.ModeName != "VIDEO" || s.ModeParams != "4K 60fps" {
+				t.Errorf("State().Status during the live view: %q %q", s.ModeName, s.ModeParams)
+			}
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("no datalink status in State")
+		}
+	}
+	if s, _ := v.Status(); s.ModeParams != "4K 60fps" {
+		t.Errorf("LiveView.Status: %q", s.ModeParams)
+	}
+	if _, err := v.SetMode(ctx, osmo.ModePhoto); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.SetMode(ctx, osmo.ModeVideo); err != nil { // back: still not known
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond) // a status tick and a report
+	if s := c.State().Status; s == nil || s.Mode != osmo.ModeVideo || s.ModeName != "" || s.ModeParams != "" {
+		t.Errorf("after a mode change: %+v", s)
+	}
+
+	// A later live view takes them only from a Bluetooth status, not from what the
+	// previous live view reported (State.Status, refreshed by every live status).
+	defer osmo.ShortenLiveFormatAge(300 * time.Millisecond)()
+	if _, err := v.SetMode(ctx, osmo.ModePhoto); err != nil {
+		t.Fatal(err)
+	}
+	v.Stop()
+	if _, err := c.Status(ctx); err != nil { // a fresh Bluetooth status: photo mode, no format (the fake clears it)
+		t.Fatal(err)
+	}
+	c2, ft2, rec2 := newClient(t, osmotest.Camera{StatusEvery: 20 * time.Millisecond}, nil)
+	defer rec2.stop()
+	if _, err := c2.Status(ctx); err != nil {
+		t.Fatal(err)
+	}
+	v2, err := c2.StartLiveView(ctx, osmo.LiveViewOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	drain(v2)
+	time.Sleep(400 * time.Millisecond) // past the format age since the Bluetooth status
+	st := ft2.CameraStatus()
+	st.Battery-- // a change, reported with the kept format and a fresh Seen
+	ft2.SetStatus(st)
+	for end := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if s := c2.State().Status; s != nil && s.Battery == st.Battery {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("the change was not reported")
+		}
+	}
+	v2.Stop()
+	// State.Status still says 4K 60fps, seen just now (the live view's last report).
+	if s := c2.State().Status; s == nil || s.ModeParams != "4K 60fps" || time.Since(s.Seen) > 200*time.Millisecond {
+		t.Fatalf("State().Status after the first live view: %+v", s)
+	}
+	v3, err := c2.StartLiveView(ctx, osmo.LiveViewOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	drain(v3)
+	defer v3.Stop()
+	time.Sleep(100 * time.Millisecond)
+	if s, ok := v3.Status(); !ok || s.ModeParams != "" {
+		t.Errorf("second live view took the format from the first one's reports: %q (status %v)", s.ModeParams, ok)
 	}
 }

@@ -80,6 +80,10 @@ var (
 	liveModePause  = 3 * time.Second  // how long after a mode command the grace applies
 )
 
+// liveFormatAge: a Bluetooth status this client got at most this long ago gives
+// the live view the mode's name and parameters, which the datalink status lacks.
+var liveFormatAge = 5 * time.Minute // a variable for tests
+
 // LiveView is a running live view (StartLiveView). Its methods may be called from
 // any goroutine.
 type LiveView struct {
@@ -104,16 +108,20 @@ type LiveView struct {
 	delivered     bool
 	status        LiveStatus
 	haveStatus    bool
-	emitted       CameraStatus
-	haveEmitted   bool
-	touched       time.Time
-	modeAt        time.Time       // the last mode command
-	sub           chan LiveStatus // the running command's, nil otherwise
-	stats         LiveStats
-	ending        bool
-	reason        EndReason
-	err           error // why it ended (nil for user, idle, max_duration)
-	restoreErr    error
+	ready         chan struct{} // closed on the first status
+	// format: the mode's name and parameters from the last full status before the
+	// live view (the datalink status lacks them), kept while the mode stays formatMode.
+	format      *CameraStatus
+	emitted     CameraStatus
+	haveEmitted bool
+	touched     time.Time
+	modeAt      time.Time       // the last mode command
+	sub         chan LiveStatus // the running command's, nil otherwise
+	stats       LiveStats
+	ending      bool
+	reason      EndReason
+	err         error // why it ended (nil for user, idle, max_duration)
+	restoreErr  error
 
 	cmd     sync.Mutex // one command at a time
 	stop    chan struct{}
@@ -133,13 +141,13 @@ type LiveView struct {
 // stays suspended. ctx bounds the whole live view: when it ends, so does the live
 // view (reason canceled). It ends as well on Stop, after IdleTimeout without
 // Touch, after MaxDuration, when the picture stops for 3 s (10 s while a photo is
-// saved), or when the datalink fails; every end closes the datalink and restores
+// saved or after a mode change), or when the datalink fails; every end closes the datalink and restores
 // Wi-Fi, then reports LiveViewEnded. A recording the camera makes goes on.
 //
 // A held media session (Connect) must be ended first (ErrMediaConnected).
 func (c *Client) StartLiveView(ctx context.Context, opts LiveViewOptions) (*LiveView, error) {
 	v := &LiveView{c: c, state: LiveStarting, waitKey: true, stop: make(chan struct{}),
-		supDone: make(chan struct{}), done: make(chan struct{})}
+		supDone: make(chan struct{}), done: make(chan struct{}), ready: make(chan struct{})}
 	end, err := c.begin(OpLiveView, &v.opErr)
 	if err != nil {
 		return nil, err
@@ -170,6 +178,12 @@ func (c *Client) StartLiveView(ctx context.Context, opts LiveViewOptions) (*Live
 		return fail(withKind(ErrMediaConnected, errors.New("a media session is held: disconnect first")), nil)
 	}
 	c.mutate(func(s *State) { s.LiveView = LiveStarting })
+	c.stmu.Lock()
+	if !c.btFormatAt.IsZero() && time.Since(c.btFormatAt) <= liveFormatAge {
+		st := c.btFormat
+		v.format = &st
+	}
+	c.stmu.Unlock()
 	cam, err := c.find(ctx)
 	if err != nil {
 		return fail(err, nil)
@@ -219,14 +233,18 @@ func (v *LiveView) Touch() {
 }
 
 // Status is the camera's latest status over the datalink; false before the first.
+// The datalink carries no ModeName and ModeParams: they are kept from the last
+// Bluetooth status this Client got (at most 5 minutes before the live view
+// started) while the mode stays the same, and empty after a mode change.
 func (v *LiveView) Status() (CameraStatus, bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return v.status.CameraStatus, v.haveStatus
 }
 
-// State is the live view's state: waiting_keyframe, live, stalled, ending, or off
-// once it ended.
+// State is the live view's state: waiting_keyframe, live, saving or switching
+// (the picture paused for a photo being saved or a mode change), stalled (paused
+// for no known reason), ending, or off once it ended.
 func (v *LiveView) State() LiveState {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -307,6 +325,19 @@ func (v *LiveView) onFrame(f LiveFrame) {
 // onStatus takes a status from the transport's receive loop; it never blocks.
 func (v *LiveView) onStatus(s LiveStatus) {
 	v.mu.Lock()
+	if !v.haveStatus {
+		close(v.ready)
+	}
+	if f := v.format; f != nil {
+		if s.Mode == f.Mode {
+			s.ModeName, s.ModeParams = f.ModeName, f.ModeParams
+		} else {
+			v.format = nil // a new mode: its format is not known until a full status says it
+		}
+	}
+	if v.haveStatus && s.Mode != v.status.Mode {
+		v.modeAt = time.Now() // changed on the camera too: the preview pauses
+	}
 	v.status, v.haveStatus = s, true
 	if v.sub != nil {
 		select {
@@ -315,6 +346,27 @@ func (v *LiveView) onStatus(s LiveStatus) {
 		}
 	}
 	v.mu.Unlock()
+}
+
+// pausesPreview: the camera takes or saves a photo, or finishes a video, which
+// pauses its preview.
+func (s LiveStatus) pausesPreview() bool {
+	return s.SavingPhoto || s.FinishingVideo || s.State == StateCapturing && !s.Recording
+}
+
+// recordingStatus is the camera's status if it records (or is starting to) by the
+// live view's status, or by the client's last known one before the first.
+func (v *LiveView) recordingStatus() (CameraStatus, bool) {
+	v.mu.Lock()
+	st, have := v.status, v.haveStatus && time.Since(v.status.At) < liveStatusStale
+	v.mu.Unlock()
+	if have {
+		return st.CameraStatus, st.Recording || st.Starting
+	}
+	if cs, ok := v.c.recentStatus(recordingAge); ok && cs.Recording {
+		return cs, true
+	}
+	return CameraStatus{}, false
 }
 
 // supervise reports state and status changes and ends the live view when it must.
@@ -351,8 +403,9 @@ func (v *LiveView) check(now time.Time) bool {
 	if !v.gotFrame {
 		limit = liveStartGrace
 	}
-	saving := v.haveStatus && now.Sub(v.status.At) < liveStallAfter && (v.status.SavingPhoto || v.status.FinishingVideo)
-	if saving || now.Sub(v.modeAt) < liveModePause {
+	saving := v.haveStatus && now.Sub(v.status.At) < liveStatusStale && v.status.pausesPreview()
+	switching := now.Sub(v.modeAt) < liveModePause
+	if saving || switching {
 		limit = max(limit, livePauseGrace)
 	}
 	sinceFrame := now.Sub(v.lastFrame)
@@ -361,7 +414,16 @@ func (v *LiveView) check(now time.Time) bool {
 	case !v.delivered:
 		state = LiveWaitingKeyframe
 	case now.Sub(v.lastDelivered) > liveStallAfter:
-		state = LiveStalled
+		switch {
+		case saving:
+			state = LiveSaving
+		case switching:
+			state = LiveSwitching
+		case state == LiveSaving || state == LiveSwitching:
+			// The cause is over, the picture not back yet: keep saying why it stopped.
+		default:
+			state = LiveStalled
+		}
 	default:
 		state = LiveRunning
 	}

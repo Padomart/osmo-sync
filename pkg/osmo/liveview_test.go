@@ -176,6 +176,52 @@ func TestLiveViewExcludesOperations(t *testing.T) {
 	}
 }
 
+// A media operation that would be refused anyway (the camera records) leaves the
+// live view running instead of ending it first.
+func TestLiveViewEndRefusedWhileRecording(t *testing.T) {
+	files, _ := a5pFiles(t)
+	c, ft, rec := newClient(t, osmotest.Camera{Files: files}, nil)
+	defer rec.stop()
+	ctx := context.Background()
+	v, err := c.StartLiveView(ctx, osmo.LiveViewOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	drain(v)
+	defer v.Stop()
+	st := ft.CameraStatus()
+	st.Recording, st.State, st.RecordTime = true, osmo.StateCapturing, 42*time.Second
+	ft.SetStatus(st)
+	deadline := time.Now().Add(5 * time.Second)
+	for s, _ := v.Status(); !s.Recording; s, _ = v.Status() {
+		if time.Now().After(deadline) {
+			t.Fatal("the live status never showed the recording")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := c.Sync(ctx, osmo.SyncOptions{Dest: t.TempDir(), EndLiveView: true}); !errors.Is(err, osmo.ErrCameraBusy) {
+		t.Errorf("sync while recording: %v", err)
+	}
+	if _, err := c.List(ctx, osmo.ListOptions{EndLiveView: true}); !errors.Is(err, osmo.ErrCameraBusy) {
+		t.Errorf("list while recording: %v", err)
+	}
+	if v.Reason() != "" || v.State() == osmo.LiveOff || ft.LiveSessions() != 1 || ft.OpenSessions() != 0 {
+		t.Fatalf("the live view was touched: reason %q, state %s, live %d, open %d", v.Reason(), v.State(), ft.LiveSessions(), ft.OpenSessions())
+	}
+	st.Recording, st.State, st.RecordTime = false, osmo.StateIdle, 0
+	ft.SetStatus(st)
+	deadline = time.Now().Add(5 * time.Second)
+	for s := c.State().Status; s == nil || s.Recording; s = c.State().Status { // reported on the next tick
+		if time.Now().After(deadline) {
+			t.Fatal("the state never showed the stop")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := c.List(ctx, osmo.ListOptions{EndLiveView: true}); err != nil || v.Reason() != osmo.EndMediaOperation {
+		t.Errorf("list after the recording: %v, reason %q", err, v.Reason())
+	}
+}
+
 func TestLiveViewIdleAndTouch(t *testing.T) {
 	c, ft, rec := newClient(t, osmotest.Camera{}, nil)
 	defer rec.stop()

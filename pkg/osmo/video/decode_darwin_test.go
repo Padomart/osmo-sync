@@ -3,16 +3,20 @@
 package video
 
 import (
+	"context"
 	"os"
+	"runtime"
 	"testing"
+	"time"
 
 	"github.com/Padomart/osmo-sync/internal/h264"
 	"github.com/Padomart/osmo-sync/pkg/osmo"
+	"github.com/Padomart/osmo-sync/pkg/osmo/osmotest"
 )
 
 // frames splits a test stream at its access-unit delimiters into frames, as the
 // live view delivers them (h264.Clean).
-func frames(t *testing.T, path string) []osmo.Frame {
+func frames(t testing.TB, path string) []osmo.Frame {
 	t.Helper()
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -118,4 +122,111 @@ func mean(b []byte) float64 {
 		s += int(v)
 	}
 	return float64(s) / float64(len(b))
+}
+
+// VideoToolbox decodes every frame of the demo camera's live view (osmotest.Demo),
+// past the end of its looped clip.
+func TestVideoToolboxDecodesDemo(t *testing.T) {
+	cam := osmotest.Demo(0.05)
+	defer cam.Close()
+	dir := t.TempDir()
+	if _, err := osmotest.SeedDemo(dir, cam); err != nil {
+		t.Fatal(err)
+	}
+	c, err := osmo.New(osmo.Options{Transport: cam, ConfigDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := c.StartLiveView(context.Background(), osmo.LiveViewOptions{Buffer: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Stop()
+	d, err := NewDecoder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	for i := 0; i < 95; i++ {
+		select {
+		case f := <-v.Frames():
+			pic, ok, err := d.Decode(f)
+			if err != nil || !ok || pic.Width != 1280 || pic.Height != 720 {
+				t.Fatalf("frame %d (seq %d, key %v): ok %v, %d×%d, %v", i, f.Seq, f.Keyframe, ok, pic.Width, pic.Height, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("frame %d did not come", i)
+		}
+	}
+}
+
+// DecodeInto fills the planes it is given, so that a live view recycling a few
+// pictures allocates a bounded number of plane buffers: 60 s at 30 frames a second
+// allocate about the size of the pictures recycled, not 1800 of them.
+func TestDecodeIntoReuses(t *testing.T) {
+	fr := frames(t, "testdata/testsrc-720p.h264")
+	d, err := NewDecoder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	var pics [3]Picture
+	var failed int
+	decode := func(i int, f osmo.Frame) {
+		ok, err := d.DecodeInto(f, &pics[i%len(pics)])
+		switch {
+		case err != nil && i >= len(pics):
+			// CI's virtual Macs' VideoToolbox fails a frame now and then; the decoder
+			// sets itself up again from the next keyframe.
+			failed++
+		case err != nil:
+			t.Fatalf("frame %d: %v", i, err)
+		case !ok && failed == 0:
+			t.Fatalf("frame %d: no picture", i)
+		}
+	}
+	for i, f := range fr[:len(pics)] {
+		decode(i, f)
+	}
+	luma := &pics[0].Planes[0][0]
+	n := 60 * 30
+	if testing.Short() {
+		n = 10 * 30
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for i := len(pics); i < n; i++ {
+		decode(i, fr[i%len(fr)])
+	}
+	runtime.ReadMemStats(&after)
+	if &pics[0].Planes[0][0] != luma {
+		t.Error("the luma plane was not reused")
+	}
+	if failed > n/100 {
+		t.Errorf("%d of %d frames failed", failed, n)
+	}
+	if p := pics[(n-1)%len(pics)]; failed == 0 && (p.Width != 1280 || p.Height != 720 || p.Seq != fr[(n-1)%len(fr)].Seq) {
+		t.Errorf("last picture: %d×%d seq %d", p.Width, p.Height, p.Seq)
+	}
+	picture := 1280 * 720 * 3 / 2
+	if got := after.TotalAlloc - before.TotalAlloc; got > uint64(4*picture) {
+		t.Errorf("%d frames allocated %d bytes, more than 4 pictures (%d)", n-len(pics), got, 4*picture)
+	}
+}
+
+func BenchmarkDecodeInto(b *testing.B) {
+	fr := frames(b, "testdata/testsrc-720p.h264")
+	d, err := NewDecoder()
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer d.Close()
+	var pics [3]Picture
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := d.DecodeInto(fr[i%len(fr)], &pics[i%len(pics)]); err != nil {
+			b.Fatal(err)
+		}
+	}
 }

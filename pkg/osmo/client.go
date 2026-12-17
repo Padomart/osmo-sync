@@ -84,6 +84,8 @@ type ListOptions struct {
 	Dump io.Writer
 	// EndLiveView ends a running live view (reason media_operation) instead of
 	// failing with ErrLiveViewActive. Front ends set it only after asking the user.
+	// While the camera records, the operation fails with ErrCameraBusy and the live
+	// view keeps running.
 	EndLiveView bool
 }
 
@@ -146,13 +148,17 @@ type Client struct {
 
 	// emitMu serializes the events, so that they and the StateChanged snapshots go
 	// out in the order the state changed. stmu guards state, ctlOp and mediaOp.
-	emitMu  sync.Mutex
-	stmu    sync.Mutex
-	state   State
-	cache   *statusCache // each camera's last status, on disk
-	ctlOp   *Operation   // the control link's operation, while it is open
-	mediaOp *Operation   // the running operation's, in State
-	live    *LiveView    // the running live view (it holds op), guarded by smu
+	emitMu sync.Mutex
+	stmu   sync.Mutex
+	state  State
+	// btFormat: the last status with a mode name or parameters this client got
+	// over Bluetooth (not from a live view, whose datalink lacks them), and when.
+	btFormat   CameraStatus
+	btFormatAt time.Time
+	cache      *statusCache // each camera's last status, on disk
+	ctlOp      *Operation   // the control link's operation, while it is open
+	mediaOp    *Operation   // the running operation's, in State
+	live       *LiveView    // the running live view (it holds op), guarded by smu
 
 	mu   sync.Mutex // guards conn and writes to cfg
 	conn *connection
@@ -301,6 +307,9 @@ func (c *Client) emitAs(ref OpRef, e Event) {
 		e = tag(e, ref)
 	}
 	before := c.state.clone()
+	if sr, ok := e.(StatusReport); ok && ref.OpKind != OpLiveView && (sr.Status.ModeName != "" || sr.Status.ModeParams != "") {
+		c.btFormat, c.btFormatAt = sr.Status, time.Now()
+	}
 	c.state.reduce(e, ref, time.Now())
 	snap, changed := c.settle(before)
 	var cam string
@@ -488,6 +497,12 @@ func (c *Client) beginOp(kind OpKind, err *error, endLive bool) (func(), error) 
 		if !endLive || !kind.media() {
 			// Like ErrBusy: the operation never started, so no Failure event.
 			*err = withKind(ErrLiveViewActive, fmt.Errorf("%s: live view is running; stop it first", kind))
+			return nil, *err
+		}
+		// Refuse before ending it what would be refused after: the live view stays.
+		if st, ok := v.recordingStatus(); ok {
+			*err = withKind(ErrCameraBusy, fmt.Errorf("the camera is recording (%s); stop the recording first", Clock(st.RecordTime)))
+			c.fail(kind, *err)
 			return nil, *err
 		}
 		v.end(EndMediaOperation, nil)

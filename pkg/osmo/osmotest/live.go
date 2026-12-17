@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Padomart/osmo-sync/internal/h264"
 	"github.com/Padomart/osmo-sync/pkg/osmo"
 )
 
@@ -93,6 +94,8 @@ func (l *liveSession) run() {
 	if keyEvery <= 0 {
 		keyEvery = 10
 	}
+	clip := splitClip(l.t.cam.LiveClip)
+	pos := 0 // the next clip frame
 	frames := time.NewTicker(every)
 	defer frames.Stop()
 	status := time.NewTicker(l.t.cam.StatusEvery)
@@ -125,12 +128,20 @@ func (l *liveSession) run() {
 			}
 			t.mu.Unlock()
 			if restart {
-				ts, sinceKey = 0, keyEvery
+				ts, sinceKey, pos = 0, keyEvery, 0
 			}
 			if off || saving {
 				continue
 			}
-			key := sinceKey >= keyEvery-1 || n == 0
+			var au []byte
+			var key bool
+			if len(clip) > 0 {
+				au, key = clip[pos].au, clip[pos].key
+				pos = (pos + 1) % len(clip)
+			} else {
+				key = sinceKey >= keyEvery-1 || n == 0
+				au = liveAU(key, n+1)
+			}
 			if key {
 				sinceKey = 0
 			} else {
@@ -148,12 +159,65 @@ func (l *liveSession) run() {
 				decodable = true
 			}
 			if l.req.Frame != nil {
-				l.req.Frame(osmo.LiveFrame{AU: liveAU(key, n), Keyframe: key, Decodable: decodable,
+				l.req.Frame(osmo.LiveFrame{AU: au, Keyframe: key, Decodable: decodable,
 					Timestamp: fts, Arrived: now, Lost: lost})
 			}
 			lost = 0
 		}
 	}
+}
+
+// clipFrame is one access unit of a LiveClip, in the camera's form.
+type clipFrame struct {
+	au  []byte
+	key bool
+}
+
+// splitClip cuts an Annex B stream into access units at its delimiters and puts
+// each in the camera's form: SPS and PPS before every IDR slice, the slices, then
+// an SEI and a delimiter. Its own SEIs are left out. A stream that does not start
+// with a keyframe is cut to its first one.
+func splitClip(b []byte) []clipFrame {
+	var frames []clipFrame
+	var sps, pps []byte
+	var cur [][]byte
+	key := false
+	flush := func() {
+		if len(cur) == 0 || len(frames) == 0 && !key {
+			cur, key = nil, false
+			return
+		}
+		var au []byte
+		nal := func(n []byte) { au = append(append(au, 0, 0, 0, 1), n...) }
+		if key {
+			nal(sps)
+			nal(pps)
+		}
+		for _, n := range cur {
+			nal(n)
+		}
+		nal([]byte{0x06, 0x00, 0x01, 0x80})
+		nal([]byte{0x09, 0xf0})
+		frames = append(frames, clipFrame{au: au, key: key})
+		cur, key = nil, false
+	}
+	for _, n := range h264.NALs(b) {
+		switch h264.Type(n) {
+		case h264.TypeAUD:
+			flush()
+		case h264.TypeSPS:
+			sps = n
+		case h264.TypePPS:
+			pps = n
+		case h264.TypeIDR:
+			key = sps != nil && pps != nil
+			cur = append(cur, n)
+		case h264.TypeSlice:
+			cur = append(cur, n)
+		}
+	}
+	flush()
+	return frames
 }
 
 // liveAU is a frame's access unit as the camera sends it: SPS, PPS and an IDR slice

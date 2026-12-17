@@ -141,6 +141,7 @@ type vtDecoder struct {
 	mu       sync.Mutex
 	d        *C.vtdec // C memory
 	sps, pps []byte
+	avcc     []byte // reused for each frame
 	ready    bool
 	latest   Picture
 	have     bool
@@ -156,13 +157,19 @@ func newDecoder() (Decoder, error) {
 }
 
 func (v *vtDecoder) Decode(f osmo.Frame) (Picture, bool, error) {
+	var pic Picture
+	ok, err := v.DecodeInto(f, &pic)
+	return pic, ok, err
+}
+
+func (v *vtDecoder) DecodeInto(f osmo.Frame, dst *Picture) (bool, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if v.closed {
-		return Picture{}, false, errors.New("video: decoder closed")
+		return false, errors.New("video: decoder closed")
 	}
 	var sps, pps []byte
-	var avcc []byte
+	avcc := v.avcc[:0]
 	for _, n := range h264.NALs(f.AU) {
 		switch h264.Type(n) {
 		case h264.TypeSPS:
@@ -174,35 +181,44 @@ func (v *vtDecoder) Decode(f osmo.Frame) (Picture, bool, error) {
 			avcc = append(avcc, n...)
 		}
 	}
+	v.avcc = avcc
 	if sps != nil && pps != nil && (!v.ready || !bytes.Equal(sps, v.sps) || !bytes.Equal(pps, v.pps)) {
 		if err := v.setup(sps, pps); err != nil {
-			return Picture{}, false, err
+			return false, err
 		}
 	}
 	if !v.ready || len(avcc) == 0 {
-		return Picture{}, false, nil // waiting for a keyframe
+		return false, nil // waiting for a keyframe
 	}
 	buf := C.CBytes(avcc)
 	st := C.vt_decode(v.d, buf, C.size_t(len(avcc)))
 	C.free(buf)
 	if st != 0 {
 		v.ready = false // set up again from the next keyframe
-		return Picture{}, false, fmt.Errorf("video: VideoToolbox could not decode the frame (status %d)", int32(st))
+		return false, fmt.Errorf("video: VideoToolbox could not decode the frame (status %d)", int32(st))
 	}
 	var w, h C.int
 	var ys, uvs C.size_t
 	if C.vt_size(v.d, &w, &h, &ys, &uvs) == 0 {
-		return Picture{}, false, nil // decoded nothing to show
+		return false, nil // decoded nothing to show
 	}
-	y := make([]byte, int(ys)*int(h))
-	uv := make([]byte, int(uvs)*((int(h)+1)/2))
+	y := plane(dst.Planes[0], int(ys)*int(h))
+	uv := plane(dst.Planes[1], int(uvs)*((int(h)+1)/2))
 	if C.vt_copy(v.d, (*C.uint8_t)(unsafe.Pointer(&y[0])), (*C.uint8_t)(unsafe.Pointer(&uv[0]))) == 0 {
-		return Picture{}, false, errors.New("video: could not read the decoded picture")
+		return false, errors.New("video: could not read the decoded picture")
 	}
-	pic := Picture{Width: int(w), Height: int(h), Format: NV12, Planes: [3][]byte{y, uv}, Strides: [3]int{int(ys), int(uvs)},
+	*dst = Picture{Width: int(w), Height: int(h), Format: NV12, Planes: [3][]byte{y, uv}, Strides: [3]int{int(ys), int(uvs)},
 		Seq: f.Seq, Timestamp: f.Timestamp, Arrived: f.Arrived}
-	v.latest, v.have = pic, true
-	return pic, true, nil
+	v.latest, v.have = *dst, true
+	return true, nil
+}
+
+// plane is b resliced to n bytes if it can hold them, else a new one.
+func plane(b []byte, n int) []byte {
+	if cap(b) >= n {
+		return b[:n]
+	}
+	return make([]byte, n)
 }
 
 func (v *vtDecoder) setup(sps, pps []byte) error {

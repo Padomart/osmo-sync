@@ -1,6 +1,7 @@
 package osmotest_test
 
 import (
+	"bytes"
 	"context"
 	"testing"
 	"time"
@@ -72,5 +73,48 @@ func TestBytesPerSec(t *testing.T) {
 	}
 	if el := time.Since(start); el < 180*time.Millisecond || el > 2*time.Second {
 		t.Errorf("4 MiB at 20 MiB/s took %v, want about 200ms", el)
+	}
+}
+
+// The demo camera's live view plays DemoClip in the camera's form: a keyframe a
+// second (every 30 frames) with its parameter sets, 1280×720, real slices.
+func TestDemoLiveView(t *testing.T) {
+	cam := osmotest.Demo(0.05)
+	defer cam.Close()
+	dir := t.TempDir()
+	if _, err := osmotest.SeedDemo(dir, cam); err != nil {
+		t.Fatal(err)
+	}
+	c, err := osmo.New(osmo.Options{Transport: cam, ConfigDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := c.StartLiveView(context.Background(), osmo.LiveViewOptions{Buffer: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Stop()
+	var keys []uint64
+	for i := 0; i < 95; i++ { // past the end of the 90-frame clip
+		select {
+		case f := <-v.Frames():
+			if i == 0 && (!f.Keyframe || f.Width != 1280 || f.Height != 720) {
+				t.Fatalf("first frame: key %v, %d×%d", f.Keyframe, f.Width, f.Height)
+			}
+			if f.Keyframe {
+				if !bytes.HasPrefix(f.AU, []byte{0, 0, 0, 1, 0x67}) || !bytes.Contains(f.AU, []byte{0, 0, 0, 1, 0x65}) {
+					t.Errorf("keyframe %d: no SPS first or no IDR slice", f.Seq)
+				}
+				keys = append(keys, f.Seq)
+			}
+			if len(f.AU) < 100 {
+				t.Errorf("frame %d: %d bytes, a stub", f.Seq, len(f.AU))
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("frame %d did not come", i)
+		}
+	}
+	if len(keys) != 4 || keys[1]-keys[0] != 30 || keys[3]-keys[2] != 30 {
+		t.Errorf("keyframes at %v, want every 30", keys)
 	}
 }
